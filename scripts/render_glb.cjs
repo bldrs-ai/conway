@@ -73,7 +73,43 @@ function parseGlb(buf) {
   return { json, bin }
 }
 
-/** Read an accessor into a flat JS number array. */
+/**
+ * The JSON chunk of a GLB, read without reading its BIN chunk: a large
+ * model's chunk files are sized first (countTriangleFloats) so that their
+ * triangles can go into one preallocated array.
+ *
+ * @param {string} glbPath
+ * @returns {any} the parsed glTF JSON
+ */
+function readGlbJson(glbPath) {
+  const fd = fs.openSync(glbPath, 'r')
+  try {
+    const header = Buffer.alloc(20)
+    fs.readSync(fd, header, 0, 20, 0)
+    if (header.readUInt32LE(0) !== 0x46546C67) {
+      throw new Error('not a GLB (bad magic)')
+    }
+    // glTF 2.0 §4.4.3: the JSON chunk must be the first chunk.
+    if (header.readUInt32LE(16) !== 0x4E4F534A) {
+      throw new Error('GLB missing JSON or BIN chunk')
+    }
+    const jsonLength = header.readUInt32LE(12)
+    const body = Buffer.alloc(jsonLength)
+    fs.readSync(fd, body, 0, jsonLength, 20)
+    return JSON.parse(body.toString('utf8'))
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+/**
+ * Read an accessor into a flat Float64Array.
+ *
+ * Typed, not a JS array: a primitive of tens of millions of vertices
+ * (D3D224, conway#807) runs past V8's maximum JS array length. Every
+ * component type here converts to a double exactly, so the values — and
+ * the renders — are the same as the JS array held.
+ */
 function readAccessor(json, bin, accessorIndex) {
   const acc = json.accessors[accessorIndex]
   const view = json.bufferViews[acc.bufferView]
@@ -81,7 +117,7 @@ function readAccessor(json, bin, accessorIndex) {
   const compCount = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }[acc.type]
   const stride = view.byteStride || compBytes * compCount
   const base = (view.byteOffset || 0) + (acc.byteOffset || 0)
-  const out = new Array(acc.count * compCount)
+  const out = new Float64Array(acc.count * compCount)
   for (let i = 0; i < acc.count; i++) {
     const at = base + i * stride
     for (let c = 0; c < compCount; c++) {
@@ -137,15 +173,10 @@ function nodeLocalMatrix(node) {
 }
 
 /**
- * Walk the scene graph and gather world-space triangles.
- *
- * @returns {Float64Array} xyz triples, 9 numbers per triangle
+ * Call `onPrimitive(prim, world)` for every triangle primitive the scene
+ * draws, in scene order, once per node that instances its mesh.
  */
-function collectTriangles(json, bin) {
-  const tris = []
-  const positionCache = new Map()
-  const indexCache = new Map()
-
+function walkTrianglePrimitives(json, onPrimitive) {
   const visit = (nodeIndex, parentMatrix) => {
     const node = json.nodes[nodeIndex]
     const world = mat4Multiply(parentMatrix, nodeLocalMatrix(node))
@@ -158,32 +189,7 @@ function collectTriangles(json, bin) {
         if (prim.attributes.POSITION === undefined) {
           continue
         }
-        let pos = positionCache.get(prim.attributes.POSITION)
-        if (!pos) {
-          pos = readAccessor(json, bin, prim.attributes.POSITION)
-          positionCache.set(prim.attributes.POSITION, pos)
-        }
-        let idx
-        if (prim.indices !== undefined) {
-          idx = indexCache.get(prim.indices)
-          if (!idx) {
-            idx = readAccessor(json, bin, prim.indices)
-            indexCache.set(prim.indices, idx)
-          }
-        } else {
-          idx = Array.from({ length: pos.length / 3 }, (_, i) => i)
-        }
-        const m = world
-        for (let i = 0; i + 2 < idx.length; i += 3) {
-          for (const vi of [idx[i], idx[i + 1], idx[i + 2]]) {
-            const x = pos[vi * 3]; const y = pos[vi * 3 + 1]; const z = pos[vi * 3 + 2]
-            tris.push(
-                m[0] * x + m[4] * y + m[8] * z + m[12],
-                m[1] * x + m[5] * y + m[9] * z + m[13],
-                m[2] * x + m[6] * y + m[10] * z + m[14],
-            )
-          }
-        }
+        onPrimitive(prim, world)
       }
     }
     for (const child of node.children || []) {
@@ -195,7 +201,68 @@ function collectTriangles(json, bin) {
   for (const root of scene.nodes) {
     visit(root, MAT4_IDENTITY)
   }
-  return Float64Array.from(tris)
+}
+
+/**
+ * How many numbers collectTriangles writes for this glTF: 3 per corner of
+ * every whole triangle it draws. Read from the accessor counts alone, so a
+ * caller can size the output before reading any BIN.
+ */
+function countTriangleFloats(json) {
+  let floats = 0
+  walkTrianglePrimitives(json, (prim) => {
+    const corners = prim.indices !== undefined ?
+      json.accessors[prim.indices].count :
+      json.accessors[prim.attributes.POSITION].count
+    floats += (corners - (corners % 3)) * 3
+  })
+  return floats
+}
+
+/**
+ * Walk the scene graph and write world-space triangles into `out` from
+ * `offset` on: xyz triples, 9 numbers per triangle.
+ *
+ * Into a caller-sized Float64Array rather than a growing JS array: D3D224's
+ * GLBs (conway#807) hold over 160 million of these numbers per chunk, past
+ * V8's maximum JS array length ("Invalid array length"). The values and
+ * their order are what the JS array held, so renders do not change.
+ *
+ * @returns {number} the offset after the last number written
+ */
+function collectTriangles(json, bin, out, offset) {
+  const positionCache = new Map()
+  const indexCache = new Map()
+  let at = offset
+
+  walkTrianglePrimitives(json, (prim, world) => {
+    let pos = positionCache.get(prim.attributes.POSITION)
+    if (!pos) {
+      pos = readAccessor(json, bin, prim.attributes.POSITION)
+      positionCache.set(prim.attributes.POSITION, pos)
+    }
+    let idx
+    if (prim.indices !== undefined) {
+      idx = indexCache.get(prim.indices)
+      if (!idx) {
+        idx = readAccessor(json, bin, prim.indices)
+        indexCache.set(prim.indices, idx)
+      }
+    } else {
+      idx = Array.from({ length: pos.length / 3 }, (_, i) => i)
+    }
+    const m = world
+    for (let i = 0; i + 2 < idx.length; i += 3) {
+      for (let k = 0; k < 3; k++) {
+        const vi = idx[i + k]
+        const x = pos[vi * 3]; const y = pos[vi * 3 + 1]; const z = pos[vi * 3 + 2]
+        out[at++] = m[0] * x + m[4] * y + m[8] * z + m[12]
+        out[at++] = m[1] * x + m[5] * y + m[9] * z + m[13]
+        out[at++] = m[2] * x + m[6] * y + m[10] * z + m[14]
+      }
+    }
+  })
+  return at
 }
 
 // ---------------------------------------------------------------------------
@@ -516,24 +583,24 @@ function resolveGlbPaths(spec) {
 
 /** Load one comma-separated GLB list into a single world-space soup. */
 function loadTriangles(glbPathList) {
-  const soups = resolveGlbPaths(glbPathList).map((glbPath) => {
-    const { json, bin } = parseGlb(fs.readFileSync(glbPath))
-    return collectTriangles(json, bin)
-  })
-  if (soups.length === 1) {
-    return soups[0]
-  }
+  const paths = resolveGlbPaths(glbPathList)
+  // Sized from every chunk's JSON first, then filled chunk by chunk, so
+  // the triangles exist once: no per-chunk arrays to merge, and only one
+  // chunk's file in memory at a time (conway#807).
   let total = 0
-  for (const s of soups) {
-    total += s.length
+  for (const glbPath of paths) {
+    total += countTriangleFloats(readGlbJson(glbPath))
   }
-  const merged = new Float64Array(total)
+  const tris = new Float64Array(total)
   let at = 0
-  for (const s of soups) {
-    merged.set(s, at)
-    at += s.length
+  for (const glbPath of paths) {
+    const { json, bin } = parseGlb(fs.readFileSync(glbPath))
+    at = collectTriangles(json, bin, tris, at)
   }
-  return merged
+  if (at !== total) {
+    throw new Error(`GLB triangle count mismatch: sized ${total}, wrote ${at}`)
+  }
+  return tris
 }
 
 function main() {
@@ -603,4 +670,6 @@ if (require.main === module) {
   }
 }
 
-module.exports = { diffPixels, resolveGlbPaths }
+module.exports = {
+  diffPixels, resolveGlbPaths, countTriangleFloats, collectTriangles, loadTriangles,
+}

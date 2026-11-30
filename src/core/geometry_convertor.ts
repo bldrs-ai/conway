@@ -2,6 +2,7 @@ import {
   ConwayGeometry,
   GeometryObject,
   ResultsGltf,
+  StdVector,
 } from '../../dependencies/conway-geom'
 import { AggregatedNativeGeometry } from './geometry_aggregator'
 import { NativeVectorGeometryCollection, NativeVectorMaterial } from './native_types'
@@ -76,6 +77,37 @@ export default class GeometryConvertor {
 
         ++currentChunkIndex
       }
+    }
+  }
+
+  /**
+   * Run `visit` on a zero-copy view of one buffer of a toGltf result, then
+   * free the native copy the view points into.
+   *
+   * `buffers.get(index)` is embind's register_vector `get`, which returns a
+   * COPY of the native vector wrapped in a new handle. Unless that handle is
+   * deleted, every buffer read this way stays on the wasm heap until the JS
+   * wrapper happens to be garbage collected, which an export never waits for:
+   * on D3D224 (bldrs-ai/conway#807) each 600-750 MB GLB chunk's copy stayed
+   * resident, and the next export in the same process ran the 4 GB heap out
+   * with std::bad_alloc. The view is only valid inside `visit`.
+   *
+   * @param buffers The `buffers` of a successful toGltf result.
+   * @param index Which buffer to read.
+   * @param visit Called with a view of the buffer's bytes.
+   * @return Whatever `visit` returns.
+   */
+  public withBufferView< T >(
+      buffers: StdVector< StdVector< number > >,
+      index: number,
+      visit: ( bytes: Uint8Array ) => T ): T {
+
+    const nativeBuffer = buffers.get( index )
+
+    try {
+      return visit( this.wasmModule.wasmModule.getUint8Array( nativeBuffer ) )
+    } finally {
+      nativeBuffer.delete()
     }
   }
 

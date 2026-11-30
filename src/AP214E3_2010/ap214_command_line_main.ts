@@ -382,12 +382,11 @@ function serializeGeometry(
       for (let uriIndex = 0; uriIndex < glbResult.bufferUris.size(); uriIndex++) {
         const uri = glbResult.bufferUris.get(uriIndex)
 
-        // Create a (zero copy!) memory view from the native vector
-        const managedBuffer: Uint8Array =
-          conwaywasm.wasmModule.getUint8Array(glbResult.buffers.get(uriIndex))
-
         try {
-          fs.writeFileSync(uri, managedBuffer)
+          // A view of the native buffer, freed after the write — see
+          // GeometryConvertor.withBufferView (conway#807).
+          convertor.withBufferView(glbResult.buffers, uriIndex, (managedBuffer) =>
+            fs.writeFileSync(uri, managedBuffer))
         } catch (err) {
           Logger.error(`Error writing to file: ${err}`)
           process.exitCode = 1
@@ -427,12 +426,11 @@ function serializeGeometry(
       for (let uriIndex = 0; uriIndex < glbDracoResult.bufferUris.size(); uriIndex++) {
         const uri = glbDracoResult.bufferUris.get(uriIndex)
 
-        // Create a (zero copy!) memory view from the native vector
-        const managedBuffer: Uint8Array =
-          conwaywasm.wasmModule.getUint8Array(glbDracoResult.buffers.get(uriIndex))
-
         try {
-          fs.writeFileSync(uri, managedBuffer)
+          // A view of the native buffer, freed after the write — see
+          // GeometryConvertor.withBufferView (conway#807).
+          convertor.withBufferView(glbDracoResult.buffers, uriIndex, (managedBuffer) =>
+            fs.writeFileSync(uri, managedBuffer))
         } catch (err) {
           Logger.error(`Error writing to file: ${err}`)
           process.exitCode = 1
@@ -471,13 +469,11 @@ function serializeGeometry(
       for (let uriIndex = 0; uriIndex < gltfResult.bufferUris.size(); uriIndex++) {
         const uri = gltfResult.bufferUris.get(uriIndex)
 
-        // Create a memory view from the native vector
-        const managedBuffer: Uint8Array =
-          conwaywasm.wasmModule.
-              getUint8Array(gltfResult.buffers.get(uriIndex))
-
         try {
-          fs.writeFileSync(uri, managedBuffer)
+          // A view of the native buffer, freed after the write — see
+          // GeometryConvertor.withBufferView (conway#807).
+          convertor.withBufferView(gltfResult.buffers, uriIndex, (managedBuffer) =>
+            fs.writeFileSync(uri, managedBuffer))
         } catch (err) {
           Logger.error(`Error writing to file: ${err}`)
           process.exitCode = 1
@@ -516,13 +512,11 @@ function serializeGeometry(
       for (let uriIndex = 0; uriIndex < gltfResultDraco.bufferUris.size(); uriIndex++) {
         const uri = gltfResultDraco.bufferUris.get(uriIndex)
 
-        // Create a memory view from the native vector
-        const managedBuffer: Uint8Array =
-          conwaywasm.wasmModule.
-              getUint8Array(gltfResultDraco.buffers.get(uriIndex))
-
         try {
-          fs.writeFileSync(uri, managedBuffer)
+          // A view of the native buffer, freed after the write — see
+          // GeometryConvertor.withBufferView (conway#807).
+          convertor.withBufferView(gltfResultDraco.buffers, uriIndex, (managedBuffer) =>
+            fs.writeFileSync(uri, managedBuffer))
         } catch (err) {
           Logger.error(`Error writing to file: ${err}`)
           process.exitCode = 1
