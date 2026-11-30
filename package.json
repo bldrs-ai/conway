@@ -154,7 +154,7 @@
     "build-test-conway_geom:win32": "cd ./dependencies/conway-geom/ && .\\build_win.bat test"
   },
   "engines": {
-    "node": ">=16.0.0"
+    "node": ">=18.3.0"
   },
   "dependencies": {
     "gl-matrix": "3.4.3",
