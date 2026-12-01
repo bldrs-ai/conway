@@ -405,14 +405,7 @@ const POLYGONAL_INDEX_SINK_CAPACITY = 65536
 const POLYGONAL_FACE_SINK_CAPACITY = 16384
 
 
-/**
- * Exit status for a CLI or regression run whose walk read a geometry after
- * {@link IfcGeometryExtraction.releaseCanonicalTopology} released it
- * (conway#818). Its own code, so the regression batch's failed.csv row says
- * what happened instead of reading as an ordinary crash, and so the run
- * fails outright rather than passing with a changed digest.
- */
-export const RELEASED_TOPOLOGY_EXIT_CODE = 3
+export { RELEASED_TOPOLOGY_EXIT_CODE } from './released_topology_exit'
 
 export class IfcGeometryExtraction {
   /* Reused across polygonal-faceset extractions; see extractPolygonalFaceSet. */
@@ -10035,7 +10028,25 @@ export class IfcGeometryExtraction {
    */
   private prepareTopologyRelease_(): void {
 
-    // The violation counter is process-wide; start this walk's count at 0.
+    // The gate a consumer checks after the walk reads conway-geom's refusal
+    // counter. An engine with releaseTopology but not the counter would let
+    // the release run and the gate read 0, so require both, or release
+    // nothing (conway#818 review). Engines that have the counter have the
+    // method too: they arrived in the same change.
+    if ( typeof this.conwayModel.wasmModule?.getReleasedTopologyViolations !== 'function' ) {
+
+      Logger.warning(
+          'Canonical topology release disabled: this engine has no released-topology ' +
+          'counter to gate on (conway#818)' )
+
+      return
+    }
+
+    // The counter is process-wide; start this walk's count at 0. That makes
+    // the count per walk only while walks do not overlap: two release-on
+    // walks interleaved in one process (async drivers) would share it, and
+    // the second reset would erase the first's count. Neither main does
+    // that; a library consumer that does should snapshot and diff instead.
     this.conwayModel.resetReleasedTopologyViolations()
 
     const operands = new Set< number >()

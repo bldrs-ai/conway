@@ -171,8 +171,12 @@ DATA;
 #100= IFCPRODUCTDEFINITIONSHAPE($,$,(#99));
 #101= IFCBUILDINGELEMENTPROXY('0000000000000000000101',$,'Outer',$,$,#9,#100,$,.NOTDEFINED.);
 /* A boolean whose first operand is written inline, which the operand scan
-   cannot read off the record bytes and resolves through the entity. */
-#110= IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,IFCEXTRUDEDAREASOLID(#19,#6,#4,2.),#33);
+   cannot read off the record bytes and resolves through the entity. Its
+   half-space is its own, so nothing here is shared with #90. */
+#114= IFCAXIS2PLACEMENT3D(#30,#4,#5);
+#115= IFCPLANE(#114);
+#116= IFCHALFSPACESOLID(#115,.F.);
+#110= IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,IFCEXTRUDEDAREASOLID(#19,#6,#4,2.),#116);
 #111= IFCSHAPEREPRESENTATION(#7,'Body','Clipping',(#110));
 #112= IFCPRODUCTDEFINITIONSHAPE($,$,(#111));
 #113= IFCBUILDINGELEMENTPROXY('0000000000000000000113',$,'Inline',$,$,#9,#112,$,.NOTDEFINED.);
@@ -450,6 +454,26 @@ describe( 'releaseCanonicalTopology', () => {
     expect( glbOf( all( released ) ).equals( glbOf( all( kept ) ) ) ).toBe( true )
   })
 
+  test( 'an engine without the violation counter releases nothing', () => {
+
+    // Otherwise the release would run and the gate would read 0.
+    const module = conwayGeometry.wasmModule as unknown as Record< string, unknown >
+    const counter = module.getReleasedTopologyViolations
+
+    module.getReleasedTopologyViolations = void 0
+
+    try {
+
+      const stale = walk( true )
+
+      expect( stale.released.size ).toBe( 0 )
+      expect( stale.hashes ).toEqual( kept.hashes )
+
+    } finally {
+      module.getReleasedTopologyViolations = counter
+    }
+  })
+
   test( 'a released geometry refuses a canonical read instead of reading as empty', () => {
 
     const mesh = meshOf( released, 34 )
@@ -544,7 +568,38 @@ describe( 'releaseCanonicalTopology on mapped, nested and inline shapes', () => 
     expect( seams.booleanOperandLocalIDs_?.has( inlineOperand ) ).toBe( true )
   })
 
-  test( 'without the operand skip, the nested and inline clips both fail', () => {
+  test( 'with the fallback dropped, the inline operand is missing from the set', () => {
+
+    // The set-membership check above is the pin for the entity fallback: an
+    // inline operand has exactly one referencing boolean, so nothing re-reads
+    // it across products and a walk cannot show it missing. Show the check
+    // can fail: drop the fallback's records and the operand is absent.
+    const parser = IfcStepParser.Instance
+    const input = new ParsingBuffer( Buffer.from( SHAPES_FIXTURE, 'utf8' ) )
+
+    parser.parseHeader( input )
+
+    const [, model] = parser.parseDataToModel( input )
+    const forEachReference = model!.forEachReferenceInFieldOfTypes.bind( model! )
+
+    model!.forEachReferenceInFieldOfTypes = ( types, field, onReference, _onOther, targetType ) =>
+      forEachReference( types, field, onReference, () => {}, targetType )
+
+    const extraction = new IfcGeometryExtraction( conwayGeometry, model! )
+    const seams = extraction as unknown as ReleaseSeams
+
+    seams.prepareTopologyRelease_()
+
+    const inlineOperand =
+      model!.getElementByExpressID( 110 )!.extractReferenceLocalID( 1, 0, 2, false )!
+
+    expect( seams.booleanOperandLocalIDs_ ).toBeDefined()
+    expect( seams.booleanOperandLocalIDs_!.has( inlineOperand ) ).toBe( false )
+
+    model!.geometry.recordAdditions( false )
+  })
+
+  test( 'without the operand skip, the nested clip fails', () => {
 
     const broken = walk( true, ( extraction ) => {
 
@@ -559,6 +614,8 @@ describe( 'releaseCanonicalTopology on mapped, nested and inline shapes', () => 
 
     expect( broken.violations ).toBeGreaterThan( 0 )
     expect( broken.hashes.has( 95 ) ).toBe( false )
-    expect( broken.hashes.has( 110 ) ).toBe( false )
+
+    // The inline clip shares nothing, so it survives even this.
+    expect( broken.hashes.get( 110 ) ).toBe( shapesKept.hashes.get( 110 ) )
   })
 })

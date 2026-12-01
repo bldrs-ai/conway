@@ -607,6 +607,12 @@ function doWork() {
           const geomStartMs = Date.now()
           const scene = geometryExtraction(model)
           const geomEndMs = Date.now()
+
+          // No perf row or digest for a run the gate fails: it is a failure.
+          if ( failOnReleasedTopologyReads() ) {
+            displayErrors(ifcFile)
+            return
+          }
           const geometryTimeMs = geomEndMs - geomStartMs
 
           // The sum the `totalTimeMs` column used to hold. `geomStartMs` is
@@ -790,9 +796,41 @@ function doWork() {
             }
           }
 
+          failOnReleasedTopologyReads()
+
           displayErrors(ifcFile)
         })
         .help().argv
+}
+
+/** The extraction whose released-topology count the run gates on. */
+let releaseGate: IfcGeometryExtraction | undefined
+
+/**
+ * Fail the run if anything read a geometry's canonical topology after the
+ * walk released it (conway#818). Such a read threw, and the item catches
+ * logged it as an ordinary extraction error, so conway-geom's counter is the
+ * only place it shows. A distinct exit code turns it into a failed.csv row
+ * (the batch names it `released-topology`), the gate nobody re-blesses,
+ * instead of a changed digest. `process.exitCode`, not exit(), so the log
+ * line is not truncated in an exec child (this file's rule, see the
+ * top-level catch). Called after the walk and again at the end, after the
+ * digest and OBJ dumps, so a post-walk reader would be caught too.
+ *
+ * @return {boolean} True when the run has been failed.
+ */
+function failOnReleasedTopologyReads(): boolean {
+
+  const violations = releaseGate?.releasedTopologyViolations ?? 0
+
+  if ( violations === 0 ) {
+    return false
+  }
+
+  Logger.error( `Released canonical topology was read ${violations} time(s) (conway#818)` )
+  process.exitCode = RELEASED_TOPOLOGY_EXIT_CODE
+
+  return true
 }
 
 /**
@@ -830,18 +868,7 @@ function geometryExtraction(model: IfcStepModel): IfcSceneBuilder | undefined {
   const [extractionResult, scene] =
     conwayModel.extractIFCGeometryData()
 
-  // A wrong release threw inside the walk, and the item catches logged it as
-  // an ordinary extraction error; the counter is the only place it shows.
-  // Exit with its own code so the batch writes a failed.csv row — the gate
-  // nobody re-blesses — instead of letting the run pass with a changed
-  // digest (conway#818).
-  const violations = conwayModel.releasedTopologyViolations
-
-  if ( violations > 0 ) {
-    Logger.error(
-        `Released canonical topology was read ${violations} time(s) (conway#818)` )
-    exit( RELEASED_TOPOLOGY_EXIT_CODE )
-  }
+  releaseGate = conwayModel
 
   if (extractionResult !== ExtractResult.COMPLETE) {
     console.error('Could not extract geometry, exiting...')
