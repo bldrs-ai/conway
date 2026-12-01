@@ -100,8 +100,6 @@ import {
   IfcMappedItem,
   IfcNormalisedRatioMeasure,
   IfcObjectPlacement,
-  IfcOpeningElement,
-  IfcOpeningStandardCase,
   IfcPolygonalFaceSet,
   IfcProduct,
   IfcReflectanceMethodEnum,
@@ -9176,10 +9174,18 @@ export class IfcGeometryExtraction {
 
     this.scene.clearParentStack()
 
+    // Hidden-by-default products: spaces, and every subtraction feature —
+    // IfcOpeningElement (+ StandardCase), IfcVoidingFeature, and IFC4x3's
+    // IfcEarthworksCut all derive from IfcFeatureElementSubtraction. Their
+    // Body is a cutting volume that extractRelVoids subtracts from the
+    // host, not material the scene shows. Matching only the opening types
+    // drew IfcVoidingFeature cutters as solids (conway#810: Tekla exports
+    // edge/chamfer cuts as wedges authored ~7.8e12 mm long, which rendered
+    // as a line to apparent infinity). The flag hides the scene node only;
+    // the geometry is still extracted, so regression digests are unchanged.
     const isSpace =
-          product instanceof IfcOpeningElement ||
-          product instanceof IfcSpace ||
-          product instanceof IfcOpeningStandardCase
+          product instanceof IfcFeatureElementSubtraction ||
+          product instanceof IfcSpace
 
     if (this.deferDanglingPlacements) {
 
