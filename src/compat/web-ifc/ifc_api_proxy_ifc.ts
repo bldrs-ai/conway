@@ -3196,6 +3196,10 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
       }
     }
 
+    // Rel-void results later products replaced in the store: no later pump
+    // head would free the last batch's, so they go with the rest.
+    this.conwayGeometry_.releaseReplacedGeometry(true)
+
     // The GetGeometry map holds references to the now-freed natives —
     // clear it so lookups degrade to the dummy instead of touching them.
     this.model[3].clear()

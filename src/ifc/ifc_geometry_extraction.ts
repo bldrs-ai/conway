@@ -6737,16 +6737,15 @@ export class IfcGeometryExtraction {
       // A representation item several products share is voided once per
       // product and stored under the ITEM's local ID, so each product's
       // result replaces the last one's in the store (1,234 shared items,
-      // 4,214 replaced results on one large model). Nothing in the store or
-      // the residency accounting keeps a replaced result after this add —
-      // it was stored under this one key only — but a consumer may still
-      // hold its handle, or a heap view over its buffers, from when the
-      // earlier product was added (a scene listener, or a pump batch whose
-      // meshes have not been copied out yet). So it is not freed here: it
-      // waits for releaseReplacedGeometry, which runs where residency
-      // eviction does, at the end of the walk and at the start of the next
-      // pump batch (geometry_residency.ts's eviction rule). What the store
-      // ends up holding is unchanged.
+      // 4,214 replaced results on one large model; the per-product keying
+      // itself is #825). Nothing in the store or the residency accounting
+      // keeps a replaced result after this add — it was stored under this
+      // one key only — but something may still hold its handle or a heap
+      // view over its buffers from when the earlier product was added: a
+      // pump batch whose meshes have not been copied out yet, or a scene
+      // listener that cached it (SceneObject.getMeshItem). So it is not
+      // freed here but queued for releaseReplacedGeometry, which says when
+      // each of those is safe. What the store ends up holding is unchanged.
       const replaced = this.model.geometry.getByLocalID(from.localID)
 
       if (replaced !== void 0 && this.relVoidResults_.has(replaced.geometry)) {
@@ -8080,16 +8079,31 @@ export class IfcGeometryExtraction {
    * store (see {@link applyRelVoidToRepresentation}). Nothing in the store
    * references them any more, so this is the only place they are freed.
    *
-   * Call it where residency eviction runs, when no consumer can still be
-   * holding a mesh from an earlier product: the whole-model walk calls it
-   * at its end, and the web-ifc proxy's pumps at the start of each batch,
-   * after the embedder has copied out the previous batch's meshes.
+   * Pump consumers: called where residency eviction runs, after the
+   * embedder has copied out the meshes it was handed — at the head of each
+   * web-ifc proxy pump batch, after a whole-model ask, and at the end of
+   * the whole-model walk.
+   *
+   * Scene listeners are not re-notified when a mesh is replaced, and one
+   * may have cached a heap view of the replaced result (see
+   * IfcSceneBuilder.addSceneListener). So while any geometry listener is
+   * attached nothing is freed and the queue is kept — the leak this PR
+   * otherwise removes — unless `force` says the caller is freeing the
+   * model's geometry anyway (ReleaseModelGeometry, which frees the stored
+   * meshes a listener may be viewing too).
+   *
+   * @param force Free even while scene listeners are attached.
    */
-  public releaseReplacedGeometry(): void {
+  public releaseReplacedGeometry( force: boolean = false ): void {
 
     const replaced = this.replacedRelVoidResults_
 
     if ( replaced.length === 0 ) {
+      return
+    }
+
+    if ( !force &&
+      ( this.scene.hasGeometryListeners || this.voidScene.hasGeometryListeners ) ) {
       return
     }
 

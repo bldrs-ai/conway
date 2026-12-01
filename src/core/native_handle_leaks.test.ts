@@ -9,6 +9,7 @@ import { IfcGeometryExtraction } from '../ifc/ifc_geometry_extraction'
 import AP214StepParser from '../AP214E3_2010/ap214_step_parser'
 import { AP214GeometryExtraction } from '../AP214E3_2010/ap214_geometry_extraction'
 import { IfcProduct } from '../ifc/ifc4_gen'
+import { IfcAPI } from '../compat/web-ifc/ifc_api'
 
 
 /**
@@ -230,14 +231,32 @@ function trackHandles( wasmModule: any ) {
 
   return {
 
-    async orphans(): Promise< Record< string, number > > {
+    /**
+     * Collect and yield until the registry's cleanup tasks have reported
+     * `settled` (the caller's planted orphan), then a few rounds more for
+     * anything finalized behind it. Finalization is not promised to finish
+     * in one round, and on a busy machine it can take several.
+     *
+     * @param settled Whether what has been reported so far shows the
+     * collections ran.
+     * @return {Promise<Record<string, number>>} Orphans by origin.
+     */
+    async orphans(
+        settled: ( reported: Map< string, number > ) => boolean ):
+      Promise< Record< string, number > > {
 
-      // Collect, then yield so the registry's cleanup tasks can run. A few
-      // rounds: finalization is not promised to complete in one.
-      for ( let round = 0; round < 4; ++round ) {
+      const MAX_ROUNDS = 200
+      const ROUNDS_AFTER_SETTLED = 4
+      let after = -1
+
+      for ( let round = 0; round < MAX_ROUNDS && after < ROUNDS_AFTER_SETTLED; ++round ) {
 
         gc()
-        await new Promise( ( resolve ) => setTimeout( resolve, 0 ) )
+        await new Promise( ( resolve ) => setTimeout( resolve, round < 10 ? 0 : 10 ) )
+
+        if ( after >= 0 || settled( orphans ) ) {
+          ++after
+        }
       }
 
       return Object.fromEntries( orphans )
@@ -262,7 +281,10 @@ beforeAll( async () => {
 } )
 
 /** How a fixture is loaded. */
-type LoadPath = 'walk' | 'demand'
+type LoadPath = 'walk' | 'demand' | 'demand-evicting'
+
+/** A bound class nothing in conway constructs: the planted orphan's. */
+const SENTINEL_CLASS = 'VectorUint8'
 
 /**
  * Embind's messages for a handle used or deleted after its delete(). The
@@ -277,8 +299,9 @@ const DELETED_HANDLE_ERROR = /already deleted|deleted object/i
  *
  * @param path The fixture.
  * @param loadPath The classic whole-model walk, or (IFC) the per-product
- * demand path the web-ifc proxy's pumps run, with a one-byte geometry budget
- * evicting before every product.
+ * demand path the web-ifc proxy's pumps run, unbudgeted (so a shared voided
+ * item's results replace each other in the store) or with a one-byte
+ * geometry budget evicting before every product.
  * @return {Promise<object>} Orphans by origin, and deleted-handle messages.
  */
 async function orphansOfLoad( path: string, loadPath: LoadPath = 'walk' ):
@@ -299,9 +322,10 @@ async function orphansOfLoad( path: string, loadPath: LoadPath = 'walk' ):
   try {
 
     // A planted orphan per load, so a load whose finalizers never ran
-    // cannot pass as clean.
+    // cannot pass as clean. Of a class conway never constructs, so a real
+    // orphan cannot stand in for it.
     ( () => {
-      void new ( geometry.wasmModule as any ).Glmdmat4()
+      void new ( geometry.wasmModule as any )[ SENTINEL_CLASS ]()
     } )()
 
     const input = new ParsingBuffer( fs.readFileSync( path ) )
@@ -316,11 +340,14 @@ async function orphansOfLoad( path: string, loadPath: LoadPath = 'walk' ):
 
       const extraction = new IfcGeometryExtraction( geometry, model! )
 
-      if ( loadPath === 'demand' ) {
+      if ( loadPath !== 'walk' ) {
 
         const residency = model!.geometryResidency
 
-        residency.setBudgetBytes( 1 )
+        if ( loadPath === 'demand-evicting' ) {
+          residency.setBudgetBytes( 1 )
+        }
+
         extraction.prepareDemandExtraction()
 
         for ( const product of model!.types( IfcProduct ) ) {
@@ -337,6 +364,10 @@ async function orphansOfLoad( path: string, loadPath: LoadPath = 'walk' ):
       } else {
         extraction.extractIFCGeometryData()
       }
+
+      // A replaced rel-void result still queued is referenced, so the
+      // registry cannot see it; it would be orphaned all the same.
+      expect( ( extraction as any ).replacedRelVoidResults_.length ).toBe( 0 )
 
       kept = [ model, extraction ]
 
@@ -356,10 +387,11 @@ async function orphansOfLoad( path: string, loadPath: LoadPath = 'walk' ):
       kept = [ model, extraction ]
     }
 
-    const orphans = await tracker.orphans()
+    const orphans = await tracker.orphans(
+        ( reported ) => reported.has( `new ${SENTINEL_CLASS}` ) )
 
-    expect( orphans[ 'new Glmdmat4' ] ).toBe( 1 )
-    delete orphans[ 'new Glmdmat4' ]
+    expect( orphans[ `new ${SENTINEL_CLASS}` ] ).toBe( 1 )
+    delete orphans[ `new ${SENTINEL_CLASS}` ]
 
     return {
       orphans,
@@ -399,17 +431,22 @@ describe( 'native handles a load leaves behind (conway#816)', () => {
     expect( await orphansOfLoad( path ) ).toEqual( { orphans: {}, deletedHandleErrors: [] } )
   } )
 
-  // The per-product path Share's IFC loads run, under a budget that evicts
-  // everything before each product, freeing replaced rel-void results where
-  // the pump does. Shared voided items are replaced on this path too.
+  // The per-product path Share's IFC loads run, freeing replaced rel-void
+  // results where the pump does. Unbudgeted, the shared voided item's
+  // results replace each other in the store, so the release has something
+  // to free; with a budget evicting before every product, eviction frees
+  // the earlier result first.
   test.each( [
-    'data/native_handle_leaks.ifc',
-    'data/mapped_shared_representation.ifc',
-  ] )( '%s on the demand path leaves no orphaned handle', async ( path ) => {
+    [ 'data/native_handle_leaks.ifc', 'demand' ],
+    [ 'data/native_handle_leaks.ifc', 'demand-evicting' ],
+    [ 'data/mapped_shared_representation.ifc', 'demand' ],
+    [ 'data/mapped_shared_representation.ifc', 'demand-evicting' ],
+  ] as [ string, LoadPath ][] )( '%s on the %s path leaves no orphaned handle',
+      async ( path, loadPath ) => {
 
-    expect( await orphansOfLoad( path, 'demand' ) )
-        .toEqual( { orphans: {}, deletedHandleErrors: [] } )
-  } )
+        expect( await orphansOfLoad( path, loadPath ) )
+            .toEqual( { orphans: {}, deletedHandleErrors: [] } )
+      } )
 
   test( 'a planted orphan is reported, and a deleted one is not', async () => {
 
@@ -430,7 +467,7 @@ describe( 'native handles a load leaves behind (conway#816)', () => {
 
       surface.delete()
 
-      expect( await tracker.orphans() ).toEqual( {
+      expect( await tracker.orphans( ( reported ) => reported.size >= 3 ) ).toEqual( {
         'new Glmdmat4': 1,
         'IfcSurface.revolution.direction': 1,
         'IfcSurface.revolution.profile': 1,
@@ -478,6 +515,98 @@ describe( 'a replaced rel-void result outlives its product (conway#816)', () => 
 
     expect( ( resultA as any ).isDeleted() ).toBe( true )
     expect( ( resultB as any ).isDeleted() ).toBe( false )
+  } )
+
+  test( 'kept while a scene listener is attached, freed once it is gone', () => {
+    // A listener may cache a heap view of a mesh it was handed
+    // (SceneObject.getMeshItem), and is not re-notified on replacement.
+    const input = new ParsingBuffer( fs.readFileSync( 'data/native_handle_leaks.ifc' ) )
+    const parser = IfcStepParser.Instance
+    const [ header ] = parser.parseHeader( input )
+    const [ , model ] = parser.parseDataToModelForHeader( header, input )
+    const extraction = new IfcGeometryExtraction( geometry, model! )
+    const handed: any[] = []
+    const listener: any = {
+      onTransformAdded() { /* not needed */ },
+      onTransformRemoved() { /* not needed */ },
+      onGeometryAdded( node: any ) {
+        const mesh = model!.geometry.getByLocalID( node.localID )
+        if ( mesh !== void 0 ) {
+          handed.push( mesh.geometry )
+        }
+      },
+      onGeometryUpdated() { /* not needed */ },
+      onGeometryRemoved() { /* not needed */ },
+    }
+
+    extraction.scene.addSceneListener( listener )
+    extraction.extractIFCGeometryData()
+
+    // The walk's end did not free what the listener was handed.
+    expect( handed.length ).toBeGreaterThan( 0 )
+    expect( handed.every( ( handle ) => !handle.isDeleted() ) ).toBe( true )
+    expect( ( extraction as any ).replacedRelVoidResults_.length ).toBe( 1 )
+
+    extraction.scene.removeSceneListener( listener )
+    extraction.releaseReplacedGeometry()
+
+    expect( ( extraction as any ).replacedRelVoidResults_.length ).toBe( 0 )
+    expect( handed.filter( ( handle ) => handle.isDeleted() ).length ).toBe( 1 )
+  } )
+
+  /**
+   * Pump a deferred open of the shared-voids fixture through the web-ifc
+   * API until nothing remains, and return a reader of the extraction's
+   * queue of replaced results.
+   *
+   * @param batchSize Products per pump call.
+   * @return {Promise<object>} The API, the model ID and the queue reader.
+   */
+  async function pumpSharedVoids( batchSize: number ) {
+
+    const api = new IfcAPI()
+
+    await api.Init()
+
+    const modelID = await api.OpenModelStreamed(
+        new Uint8Array( fs.readFileSync( 'data/native_handle_leaks.ifc' ) ),
+        { COORDINATE_TO_ORIGIN: true, USE_FAST_BOOLS: true, DEFER_GEOMETRY: true } )
+
+    expect( modelID ).toBeGreaterThanOrEqual( 0 )
+
+    const queued = () =>
+      ( ( api as any ).models.get( modelID ).conwayGeometry_ as any )
+          .replacedRelVoidResults_.length as number
+
+    // Stops at `remaining === 0`, without the extra zero-work call Share's
+    // loop makes, so no batch head runs after the last batch.
+    while ( api.ExtractGeometryBatch( modelID, batchSize ).remaining > 0 ) {
+      // pump
+    }
+
+    return { api, modelID, queued }
+  }
+
+  test( 'the pump frees a replacement at its next batch head', async () => {
+    // One product per batch: wall B replaces wall A's result in one batch,
+    // and the next batch's head frees it.
+    const { api, modelID, queued } = await pumpSharedVoids( 1 )
+
+    expect( queued() ).toBe( 0 )
+
+    api.CloseModel( modelID )
+  } )
+
+  test( 'ReleaseModelGeometry frees a replacement the last batch made', async () => {
+    // Everything in one batch: no later batch head runs to free it.
+    const EVERY_PRODUCT = 100000
+    const { api, modelID, queued } = await pumpSharedVoids( EVERY_PRODUCT )
+
+    expect( queued() ).toBe( 1 )
+    expect( api.ReleaseModelGeometry( modelID ) ).toBe( true )
+    expect( queued() ).toBe( 0 )
+
+    api.CloseModel( modelID )
   } )
 } )
 
