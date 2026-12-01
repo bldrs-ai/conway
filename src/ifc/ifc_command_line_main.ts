@@ -786,6 +786,11 @@ function geometryExtraction(
       limitCSGDepth,
       maxCSGDepth)
 
+  // What this CLI does after the walk — the native GLB writer, statistics —
+  // reads only the reified stream, so the canonical copy of each geometry
+  // can go as its product finishes (conway#818).
+  conwayModel.releaseCanonicalTopology = true
+
   // parse + extract data model + geometry data
   const startTime = Date.now()
   const [extractionResult, scene] =

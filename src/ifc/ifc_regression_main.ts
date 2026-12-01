@@ -815,6 +815,15 @@ function geometryExtraction(model: IfcStepModel): IfcSceneBuilder | undefined {
 
   const conwayModel = new IfcGeometryExtraction(conwayGeom, model)
 
+  // Everything this main reads after the walk — the digest's dumpToOBJ,
+  // calculateGeometrySize — reads the reified stream, so the canonical copy
+  // can go product by product (conway#818). On here as well as in the CLI so
+  // the regression corpus exercises the release: a released geometry that
+  // something still needed throws, the item extraction logs the error, and
+  // the item's digest row goes missing or changes — a visible regression
+  // diff, where an unguarded empty read would have been a quiet one.
+  conwayModel.releaseCanonicalTopology = true
+
   RegressionCaptureState.memoization = MemoizationCapture.FULL
 
   // parse + extract data model + geometry data

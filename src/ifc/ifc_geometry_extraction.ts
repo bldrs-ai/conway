@@ -527,6 +527,58 @@ export class IfcGeometryExtraction {
    * nothing dangles, and keeps the classic lenient read. */
   public deferDanglingPlacements: boolean = false
 
+  /**
+   * When true, the full-model walk ({@link extractIFCGeometryData} and its
+   * async twin) frees each stored geometry's canonical topology — `dvec3`
+   * vertices, triangles, connectivity — once its product is done, keeping
+   * only the reified float stream (`Geometry::ReleaseTopology`, conway#818).
+   * Off by default. Set it before the walk starts.
+   *
+   * **What this is a statement about.** The consumer: that nothing it does
+   * after the walk reads canonical topology. The CLI and the regression
+   * mains qualify — the digest hashes `dumpToOBJ` (the stream), the native
+   * GLB writer reads the stream, and statistics read stream sizes. The
+   * web-ifc compat layer does NOT: its scene walk `normalize()`s and
+   * `getPoint(0)`s every placed geometry (geometry_recentre.ts,
+   * coordination_f64.ts), and both need the canonical form. A released
+   * geometry throws on those rather than answering as if empty, so a
+   * consumer that sets this wrongly gets an error, not geometry that is
+   * quietly wrong. (The JS side sees a native wasm exception, which the
+   * item-level catches log as "Unknown error extracting representation
+   * item"; the message naming conway#818 is on the C++ `std::logic_error`.)
+   *
+   * **Why a product boundary, and which geometry.** Within the walk, the
+   * canonical form of a geometry in `model.geometry` is read again only when
+   * that geometry is a boolean operand (`getOperandGeometry` hands it to the
+   * CSG kernel, `passThroughFirstOperand` clones it). Rel-void hosts and
+   * openings come from `model.voidGeometry` and are cloned per product, and
+   * a host with no openings shares its void-store native into
+   * `model.geometry` under the same local ID. So a geometry is released only
+   * when its item is an operand of no `IfcBooleanResult` anywhere in the
+   * model (see {@link prepareTopologyRelease_}) and its native is not the
+   * one the void store holds under that local ID. (Every other add site in
+   * this file stores a fresh native, so that is the only sharing there is.) Releasing at the next product boundary rather than at
+   * `add()` keeps the rule to that one invariant instead of also having to
+   * reason about what the rest of the same product reads.
+   *
+   * **Why during the walk rather than after.** The wasm heap is grow-only: a
+   * release after the walk frees bytes the high-water has already counted.
+   * Released early, a product's canonical bytes go back to the allocator in
+   * time for the next products' geometry to reuse them.
+   */
+  public releaseCanonicalTopology: boolean = false
+
+  /**
+   * Geometries {@link releaseCanonicalTopology} released in this extraction.
+   */
+  public topologyReleasedCount: number = 0
+
+  /* Local IDs that are the FirstOperand or SecondOperand of some
+   * IfcBooleanResult / IfcBooleanClippingResult in the model: the store
+   * entries whose canonical form a later boolean may read. Built by
+   * prepareTopologyRelease_; undefined while release is off. */
+  private booleanOperandLocalIDs_?: Set< number >
+
   constructor(
     private readonly conwayModel: ConwayGeometry,
     public readonly model: IfcStepModel,
@@ -9455,6 +9507,10 @@ export class IfcGeometryExtraction {
     // far once they pass the budget (conway#821). No-op without a budget.
     this.model.releaseMemoizedEntitiesOverBudget()
 
+    // Same boundary, for the previous product's canonical topology
+    // (conway#818). No-op unless the walk is recording additions.
+    this.releaseAddedTopology_()
+
     this.scene.clearParentStack()
 
     // Hidden-by-default products: spaces, and every subtraction feature —
@@ -9788,6 +9844,10 @@ export class IfcGeometryExtraction {
 
       this.prepareExtractionMaps_()
 
+      if ( this.releaseCanonicalTopology ) {
+        this.prepareTopologyRelease_()
+      }
+
       const products = this.model.types(IfcProduct)
 
       // Products the aggregates pass re-extracts are SKIPPED here and
@@ -9872,6 +9932,9 @@ export class IfcGeometryExtraction {
         }
       }
 
+      // The last product's additions: no further boundary will take them.
+      this.releaseAddedTopology_()
+
       if ( RegressionCaptureState.memoization !== MemoizationCapture.FULL ) {
         this.model.geometry.deleteTemporaries()
         this.model.voidGeometry.deleteTemporaries()
@@ -9892,6 +9955,133 @@ export class IfcGeometryExtraction {
 
       // The walk is over (or abandoned), so no product's mesh is in flight.
       this.releaseReplacedGeometry()
+
+      // Stop recording, so a later demand-path extraction on this object
+      // neither pays for nor acts on the walk's bookkeeping.
+      this.model.geometry.recordAdditions( false )
+      this.booleanOperandLocalIDs_ = void 0
+    }
+  }
+
+  /**
+   * Set up {@link releaseCanonicalTopology} for one walk: collect every
+   * boolean operand's local ID, then start recording what `model.geometry`
+   * stores.
+   *
+   * The operand set is read off the record bytes where it can be, as
+   * populateStyledItemsMap reads styled items: no entity is built for the
+   * boolean or its operand. A record that needs the entity path and still
+   * cannot be resolved is a boolean whose operand nobody can name, so the
+   * release is turned off for the whole walk rather than guessed at — a
+   * missed operand would be a boolean reading a released geometry.
+   */
+  private prepareTopologyRelease_(): void {
+
+    const operands = new Set< number >()
+    const model = this.model
+    let unresolved = false
+
+    // IfcBooleanResult.FirstOperand and .SecondOperand are fields 1 and 2,
+    // the vtable slots the generated getters read with
+    // extractReference( 1 | 2, 0, 2, false ). The query covers
+    // IfcBooleanClippingResult, which adds no fields of its own.
+    for ( const field of [ 1, 2 ] ) {
+
+      model.forEachReferenceInFieldOfTypes(
+          [ IfcBooleanResult ],
+          field,
+          ( _booleanLocalID, operandLocalID ) => {
+            operands.add( operandLocalID )
+          },
+          ( booleanLocalID ) => {
+
+            const boolean = model.getElementByLocalID( booleanLocalID )
+
+            if ( boolean === void 0 ) {
+              // model.types() skips a record with no entity, so the walk
+              // never extracts this boolean either.
+              return
+            }
+
+            try {
+
+              const operandLocalID = boolean.extractReferenceLocalID( field, 0, 2, false )
+
+              if ( operandLocalID !== null ) {
+                operands.add( operandLocalID )
+              }
+            } catch {
+              unresolved = true
+            }
+          } )
+    }
+
+    if ( unresolved ) {
+
+      Logger.warning(
+          'Canonical topology release disabled for this model: a boolean ' +
+          'operand could not be resolved (conway#818)' )
+
+      return
+    }
+
+    this.booleanOperandLocalIDs_ = operands
+    this.model.geometry.recordAdditions( true )
+  }
+
+  /**
+   * Release the canonical topology of what `model.geometry` stored since the
+   * last call, where {@link releaseCanonicalTopology}'s rule allows it. See
+   * that field for the rule and why it is sufficient; each skip below is one
+   * clause of it.
+   */
+  private releaseAddedTopology_(): void {
+
+    const operands = this.booleanOperandLocalIDs_
+
+    if ( operands === void 0 ) {
+      return
+    }
+
+    const store = this.model.geometry
+    const voidStore = this.model.voidGeometry
+
+    for ( const mesh of store.takeAdditions() ) {
+
+      if ( mesh.type !== CanonicalMeshType.BUFFER_GEOMETRY ) {
+        continue
+      }
+
+      // Replaced or deleted since it was added: whatever holds the key now
+      // was recorded on its own add, and is judged there.
+      if ( store.peekByLocalID( mesh.localID ) !== mesh ) {
+        continue
+      }
+
+      // A later boolean may read it.
+      if ( operands.has( mesh.localID ) ) {
+        continue
+      }
+
+      // The void store's own native, shared in under the same local ID by
+      // applyRelVoidToRepresentation when a product's openings subtract
+      // nothing; later products' rel-void passes clone it. By identity, not
+      // by key: a rel-void RESULT is also stored under a key the void store
+      // holds (the host item's), but it is a fresh native nothing clones.
+      const voidMesh = voidStore.peekByLocalID( mesh.localID )
+
+      if ( voidMesh?.type === CanonicalMeshType.BUFFER_GEOMETRY &&
+          voidMesh.geometry === mesh.geometry ) {
+        continue
+      }
+
+      // An engine built before the method existed.
+      if ( mesh.geometry.releaseTopology === void 0 ) {
+        continue
+      }
+
+      mesh.geometry.releaseTopology()
+      ++this.topologyReleasedCount
     }
   }
 }
