@@ -19,8 +19,10 @@ import { IfcApiModelPassthrough } from './ifc_api_model_passthrough'
 import { IfcApiModelPassthroughFactory } from './ifc_api_model_passthrough_factory'
 import { Properties } from './properties'
 import type { PreviewMeshPayload } from './streamed_preview_channel'
+import type { GridAxes } from './grid_axes'
 
 export type { PreviewMeshPayload } from './streamed_preview_channel'
+export type { GridAxes, GridAxisLine, GridAxisFamily } from './grid_axes'
 
 
 export * from './ifc2x4'
@@ -1284,6 +1286,48 @@ export class IfcAPI {
     }
 
     return Array.from(glmatrix.mat4.create())
+  }
+
+  /**
+   * Conway extension: every IfcGrid in the model, its axes as polylines
+   * (bldrs-ai/Share#2421), for a consumer to draw on demand.
+   *
+   * **Not part of the mesh pipeline.** A grid axis is never a FlatMesh, a
+   * geometry express ID, a picking-BVH entry, an exported mesh or a
+   * regression digest input: this is the only way to see one, and none of
+   * those paths call it.
+   *
+   * **Frame.** Points are in the model's AUTHORED world space — the file's
+   * coordinates, in its length unit, Z-up, un-recentred: the `world` of
+   * {@link GetAppliedCoordinationMatrix}'s contract. Place them beside the
+   * meshes with `rendered = A * world`, `A` being that matrix. The answer
+   * does not depend on how far a load has got, so it is right before the
+   * first batch and after an index-only open alike.
+   *
+   * Each record is `{expressID, globalId, name, axes, skippedAxes}` for one
+   * IfcGrid, and each axis `{expressID, tag, family, points}`: its
+   * IfcGridAxis express ID, `AxisTag`, the list it came from (`U` / `V` /
+   * `W`) and flat `[x, y, z, …]` float64 points. Polylines, lines, point
+   * trimmed lines and indexed polycurves without arc segments are drawn;
+   * other curves are counted in `skippedAxes` (grid_axes.ts has the
+   * detail). IFC2x3 and IFC4 are covered, IFC4X3 is not claimed
+   * (grid_axes.ts); a STEP model, an unknown `modelID` and a model with no
+   * grid all answer `[]`.
+   *
+   * Feature-detect: typeof api.GetGridAxes.
+   *
+   * @param modelID
+   * @return {Promise<GridAxes[]>} One record per IfcGrid.
+   */
+  async GetGridAxes(modelID: number): Promise<GridAxes[]> {
+
+    const result = this.models.get(modelID)
+
+    if (result === void 0 || result.getGridAxes === void 0) {
+      return []
+    }
+
+    return result.getGridAxes()
   }
 
   /**
