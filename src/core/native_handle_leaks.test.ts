@@ -39,11 +39,21 @@ import { AP214GeometryExtraction } from '../AP214E3_2010/ap214_geometry_extracti
 /* eslint-disable @typescript-eslint/no-explicit-any -- embind's generated
    module and handle internals are untyped. */
 
+// --expose-gc is a process-wide V8 flag, and every context created while it
+// is on gets a NON-configurable `gc` global — including the contexts Jest
+// creates for later test files in this worker, which retained_memory.test
+// then cannot replace. So the flag is on only for the one throwaway context
+// that hands over its `gc`, and turned off again at once; the function keeps
+// working after that.
 const gc: () => void = ( () => {
 
   v8.setFlagsFromString( '--expose-gc' )
 
-  return vm.runInNewContext( 'gc' ) as () => void
+  try {
+    return vm.runInNewContext( 'gc' ) as () => void
+  } finally {
+    v8.setFlagsFromString( '--no-expose-gc' )
+  }
 } )()
 
 /** Puts one patched function back. */
