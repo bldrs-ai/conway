@@ -566,6 +566,40 @@ describe( 'a replaced rel-void result outlives its product (conway#816)', () => 
     expect( stored[ 1 ].getVertexCount() ).toBeGreaterThan( 0 )
   } )
 
+  test( 'a finished walk leaves the demand path deferring (conway#827)', () => {
+    // The walk's depth count must close when it ends: left open, the demand
+    // calls below would free wall A's result at the replacement, while a
+    // pump batch could still hold it.
+    const input = new ParsingBuffer( fs.readFileSync( 'data/native_handle_leaks.ifc' ) )
+    const parser = IfcStepParser.Instance
+    const [ header ] = parser.parseHeader( input )
+    const [ , model ] = parser.parseDataToModelForHeader( header, input )
+    const extraction = new IfcGeometryExtraction( geometry, model! )
+    const resolve = ( expressID: number ) => model!.resolveExpressID( expressID )!
+
+    // Express IDs in data/native_handle_leaks.ifc.
+    const WALL_A = 100
+    const WALL_B = 102
+    const SHARED_BODY = 112
+
+    extraction.extractIFCGeometryData()
+    extraction.prepareDemandExtraction()
+
+    expect( extraction.extractProductGeometryByLocalID( resolve( WALL_A ) ) ).toBe( true )
+
+    const resultA = model!.geometry.getByLocalID( resolve( SHARED_BODY ) )!.geometry
+
+    expect( extraction.extractProductGeometryByLocalID( resolve( WALL_B ) ) ).toBe( true )
+
+    expect( model!.geometry.getByLocalID( resolve( SHARED_BODY ) )!.geometry ).not.toBe( resultA )
+    expect( ( resultA as any ).isDeleted() ).toBe( false )
+    expect( ( extraction as any ).replacedRelVoidResults_ ).toContain( resultA )
+
+    extraction.releaseReplacedGeometry()
+
+    expect( ( resultA as any ).isDeleted() ).toBe( true )
+  } )
+
   test( 'kept while a scene listener is attached, freed once it is gone', () => {
     // A listener may cache a heap view of a mesh it was handed
     // (SceneObject.getMeshItem), and is not re-notified on replacement.

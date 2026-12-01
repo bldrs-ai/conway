@@ -451,12 +451,14 @@ export class IfcGeometryExtraction {
   private replacedRelVoidResults_: GeometryObject[] = []
 
   /**
-   * True while the whole-model walk ({@link extractIFCGeometryDataIncremental})
-   * runs. The walk has no pump consumer, so with no scene listener attached
-   * a replaced rel-void result is freed at the replacement rather than
-   * queued (conway#827).
+   * How many whole-model walks ({@link extractIFCGeometryDataIncremental})
+   * are open; non-zero while one runs. The walk has no pump consumer, so
+   * with no scene listener attached a replaced rel-void result is freed at
+   * the replacement rather than queued (conway#827). A count, not a flag,
+   * so walks that end out of order (one abandoned while another runs)
+   * cannot leave it set, like StepModelBase's bounded memoization scopes.
    */
-  private inWholeModelWalk_: boolean = false
+  private wholeModelWalkDepth_: number = 0
 
   private linearScalingFactor: number
 
@@ -6765,7 +6767,7 @@ export class IfcGeometryExtraction {
       const replaced = this.model.geometry.getByLocalID(from.localID)
 
       if (replaced !== void 0 && this.relVoidResults_.has(replaced.geometry)) {
-        if ( this.inWholeModelWalk_ && !this.hasGeometryListeners_() ) {
+        if ( this.wholeModelWalkDepth_ > 0 && !this.hasGeometryListeners_() ) {
           replaced.geometry.delete()
         } else {
           this.replacedRelVoidResults_.push(replaced.geometry)
@@ -9705,7 +9707,10 @@ export class IfcGeometryExtraction {
    * @param onProgress Optional per-product progress callback
    * (completed, total). The heavy per-product work (tessellation, CSG,
    * weld) happens inside single wasm calls, so ticks land between
-   * products — a hang localizes to one product. Issue #301.
+   * products — a hang localizes to one product. Issue #301. It must not
+   * keep a mesh handle, or a HEAPF32 view over one, across products: with
+   * no scene listener attached the walk frees a rel-void result a later
+   * product replaces as soon as it is replaced (conway#827).
    * @return {[ExtractResult, IfcSceneBuilder]} - Enum indicating extraction result
    * + Geometry array
    */
@@ -9738,7 +9743,9 @@ export class IfcGeometryExtraction {
    * products so the event loop can run — browsers repaint progress UI and
    * watchdog timers fire during a large extraction. Issue #301 §2.
    *
-   * @param onProgress Optional per-product progress callback (completed, total).
+   * @param onProgress Optional per-product progress callback (completed,
+   * total). Like {@link extractIFCGeometryData}'s, it must not keep a mesh
+   * handle or a HEAPF32 view across products (conway#827).
    * @param yieldIntervalMs Minimum ms between event-loop yields.
    * @return {Promise<[ExtractResult, IfcSceneBuilder]>} - Enum indicating
    * extraction result + Geometry array
@@ -9796,12 +9803,9 @@ export class IfcGeometryExtraction {
 
     const previousMemoizationState = this.model.elementMemoization
 
-    // Saved and restored rather than cleared, so a walk started while
-    // another is suspended (nothing does this today) cannot turn the flag
-    // off under it.
-    const previousInWholeModelWalk = this.inWholeModelWalk_
-
-    this.inWholeModelWalk_ = true
+    // Closed in the finally below, a throw or an abandoned generator
+    // included.
+    ++this.wholeModelWalkDepth_
 
     try {
 
@@ -9923,7 +9927,7 @@ export class IfcGeometryExtraction {
 
       return [result, this.scene]
     } finally {
-      this.inWholeModelWalk_ = previousInWholeModelWalk
+      --this.wholeModelWalkDepth_
       this.model.elementMemoization = previousMemoizationState
       this.model.endBoundedMemoization()
 
