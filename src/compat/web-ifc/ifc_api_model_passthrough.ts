@@ -2,6 +2,7 @@ import { DemandPrepYieldLike } from '../../core/progress_log'
 import { StepExternalByteStore } from '../../step/step_buffer_provider'
 import { IfcIndexSidecarExport } from '../../ifc/ifc_index_sidecar_export'
 import { FlatMesh, IfcGeometry, RawLineData, Vector } from './ifc_api'
+import type { GridAxes } from './grid_axes'
 import { PropertiesPassthrough } from './properties_passthrough'
 
 
@@ -102,6 +103,12 @@ export interface IfcApiModelPassthrough {
    * implementation of this.
    */
   getAppliedCoordination?(): number[]
+  /**
+   * The model's IfcGrid axes as polylines in authored world space
+   * (grid_axes.ts, Share#2421). Optional: the AP214 passthrough has no
+   * grids, and `IfcAPI.GetGridAxes` answers `[]` for one without it.
+   */
+  getGridAxes?(): Promise<GridAxes[]>
   getAllLines(): Vector<number>
   getLineIDsWithType(type: number): Vector<number>
   getRawLineData(expressID: number): RawLineData

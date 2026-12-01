@@ -527,8 +527,11 @@ async function axisPlacementMatrix_(
  * A placement re-entered while it is being composed (a cyclic RelativeTo)
  * reads back undefined and stops the recursion.
  * @return {Promise<Mat4 | undefined>} The world transform.
+ *
+ * Exported for grid_axes.ts, which places IfcGrid axes in the same authored
+ * world frame (Share#2421) and must compose a placement chain the same way.
  */
-async function placementTransform_(
+export async function placementTransform_(
     model: IfcStepModel,
     placementLocalID: number,
     cache: Map< number, Mat4 | undefined > ): Promise< Mat4 | undefined > {
@@ -581,6 +584,11 @@ async function placementTransform_(
     cache.set( placementLocalID, world )
     return world
   } catch {
+    // Any failure, a source read included, reads as "no placement" here:
+    // the imposters are preview scenery that must never break an open.
+    // grid_axes.ts calls this with the grid's whole forward closure pinned
+    // resident (ensure_ then reads nothing), so a StepSourceReadError cannot
+    // arise on that path; its own reads around this rethrow one.
     return
   }
 }

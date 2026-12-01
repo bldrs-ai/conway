@@ -101,6 +101,7 @@ import {
 } from '../../ifc/ifc4_gen'
 import { CanonicalMeshType } from '../../index'
 import { isNativeDeleted } from './native_geometry_liveness'
+import { extractGridAxes, GridAxes } from './grid_axes'
 
 // Batch size used when a whole-model consumer (streamAllMeshes) drains
 // a deferred model's remaining products synchronously.
@@ -3102,6 +3103,20 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
    */
   getAppliedCoordination(): Array<number> {
     return [...(this.demandCoordination_ ?? this.identity)]
+  }
+
+
+  /**
+   * This model's IfcGrid axes as polylines in authored world space — see
+   * grid_axes.ts for the frame and what is drawn, and
+   * `IfcAPI.GetGridAxes` for the contract. Reads the schema layer only, so
+   * it is safe at any point after the open, index-only opens included, and
+   * leaves the extraction and its outputs untouched.
+   *
+   * @return {Promise<GridAxes[]>} One record per IfcGrid.
+   */
+  getGridAxes(): Promise<GridAxes[]> {
+    return extractGridAxes(this.model[0])
   }
 
 
