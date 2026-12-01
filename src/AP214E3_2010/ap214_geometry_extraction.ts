@@ -172,6 +172,7 @@ import {
 } from './ap214_product_structure_extraction'
 import { AP214SceneBuilder, AP214SceneTransform } from './ap214_scene_builder'
 import AP214StepModel from './ap214_step_model'
+import { GEOMETRY_MEMOIZATION_BUDGET } from '../step/step_model_base'
 
 type Mutable<T> = { -readonly [P in keyof T]: T[P] }
 
@@ -6623,6 +6624,8 @@ export class AP214GeometryExtraction {
       if ( this.demandMemoizationRestore_ !== void 0 ) {
         this.model.elementMemoization = this.demandMemoizationRestore_
         this.demandMemoizationRestore_ = void 0
+        this.model.memoizationBudget = this.demandMemoizationBudgetRestore_
+        this.demandMemoizationBudgetRestore_ = void 0
       }
 
       throw ex
@@ -7167,6 +7170,12 @@ export class AP214GeometryExtraction {
       if ( this.lowMemoryMode || model.bufferBytesize > MEMOIZATION_THRESHOLD ) {
         this.model.elementMemoization = false
       }
+
+      // Memoize within a demand unit and release at the next unit boundary
+      // (extractDemandUnitBatch) — see GEOMETRY_MEMOIZATION_BUDGET. Restored
+      // with the memoization flag.
+      this.demandMemoizationBudgetRestore_ = this.model.memoizationBudget
+      this.model.memoizationBudget = GEOMETRY_MEMOIZATION_BUDGET
 
       this.populateStyledItemsMap()
 
@@ -8037,6 +8046,7 @@ export class AP214GeometryExtraction {
   private readonly demandUnitFaces_ = new Map<number, number>()
   private demandCursor_ = 0
   private demandMemoizationRestore_?: boolean
+  private demandMemoizationBudgetRestore_?: number
 
   /**
    * True once {@link prepareDemandExtraction} has run — the IFC
@@ -8200,6 +8210,11 @@ export class AP214GeometryExtraction {
     let executed = 0
 
     for ( ; this.demandCursor_ < end; ++this.demandCursor_ ) {
+
+      // A unit boundary: release the entity memos the previous unit took
+      // (conway#821). No-op outside a demand extraction (no budget set).
+      this.model.releaseMemoizedEntitiesOverBudget()
+
       try {
         units[ this.demandCursor_ ]()
         ++executed
@@ -8271,6 +8286,8 @@ export class AP214GeometryExtraction {
     if ( this.demandMemoizationRestore_ !== void 0 ) {
       this.model.elementMemoization = this.demandMemoizationRestore_
       this.demandMemoizationRestore_ = void 0
+      this.model.memoizationBudget = this.demandMemoizationBudgetRestore_
+      this.demandMemoizationBudgetRestore_ = void 0
     }
 
     return [ExtractResult.COMPLETE, this.scene, this.productShapeMap]
@@ -8308,6 +8325,8 @@ export class AP214GeometryExtraction {
       if ( this.demandMemoizationRestore_ !== void 0 ) {
         this.model.elementMemoization = this.demandMemoizationRestore_
         this.demandMemoizationRestore_ = void 0
+        this.model.memoizationBudget = this.demandMemoizationBudgetRestore_
+        this.demandMemoizationBudgetRestore_ = void 0
       }
     }
   }

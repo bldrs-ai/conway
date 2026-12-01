@@ -652,7 +652,8 @@ export default class StepParser<TypeIDType> extends StepHeaderParser {
    * columns. On a 900 MB IFC that is ~800 MB of short-lived objects, and a
    * resident load goes from the parse straight into geometry without a
    * major GC in between, so V8 keeps those pages committed through the
-   * geometry peak (+683 MB peak RSS on PSB900, +180 MB on DSA2). Through
+   * geometry peak (PSB900 peaked 3354 MB with the object form, 2745 MB
+   * through the sink; conway#820 has the per-model numbers). Through
    * the sink each entry dies young unless it carries inline entities or a
    * multi-mapping, exactly as on the streamed and windowed opens.
    *

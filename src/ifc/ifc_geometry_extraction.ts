@@ -224,6 +224,7 @@ import IfcModelCurves from './ifc_model_curves'
 import { CsgMemoization, CsgOperationType } from '../core/csg_operations'
 import { MemoizationCapture, RegressionCaptureState } from '../core/regression_capture_state'
 import { ParamsGetBlock } from '../../dependencies/conway-geom/interface/parameters/params_get_block'
+import { GEOMETRY_MEMOIZATION_BUDGET } from '../step/step_model_base'
 
 
 type Mutable<T> = { -readonly [P in keyof T]: T[P] }
@@ -9172,6 +9173,10 @@ export class IfcGeometryExtraction {
       product: IfcProduct,
       precomputedRelVoids?: [NativeVectorGeometry, number[]] ): void {
 
+    // A product boundary: release the entity memos the walk has taken so
+    // far once they pass the budget (conway#821). No-op without a budget.
+    this.model.releaseMemoizedEntitiesOverBudget()
+
     this.scene.clearParentStack()
 
     // Hidden-by-default products: spaces, and every subtraction feature —
@@ -9483,6 +9488,7 @@ export class IfcGeometryExtraction {
     let result: ExtractResult = ExtractResult.INCOMPLETE
 
     const previousMemoizationState = this.model.elementMemoization
+    const previousMemoizationBudget = this.model.memoizationBudget
 
     try {
 
@@ -9494,6 +9500,12 @@ export class IfcGeometryExtraction {
       if ( this.lowMemoryMode || this.model.bufferBytesize > MEMOIZATION_THRESHOLD ) {
         this.model.elementMemoization = false
       }
+
+      // Under the threshold, memoize within a product and release at the
+      // next product boundary (extractProductGeometry), rather than keep
+      // every entity the walk touches until invalidate — see
+      // GEOMETRY_MEMOIZATION_BUDGET for why the budget is zero.
+      this.model.memoizationBudget = GEOMETRY_MEMOIZATION_BUDGET
 
       this.prepareExtractionMaps_()
 
@@ -9597,6 +9609,7 @@ export class IfcGeometryExtraction {
       return [result, this.scene]
     } finally {
       this.model.elementMemoization = previousMemoizationState
+      this.model.memoizationBudget = previousMemoizationBudget
     }
   }
 }

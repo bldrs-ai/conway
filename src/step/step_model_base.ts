@@ -44,6 +44,52 @@ const DEFAULT_SPAN_GAP_BYTES = 64 * 1024
 const DEFAULT_MAX_SPAN_BYTES = 1024 * 1024
 const SPAN_READS_IN_FLIGHT = 4
 
+/** Saturation value of the per-ID memo release counts (a Uint8Array). */
+const MEMO_RELEASE_COUNT_MAX = 255
+
+/**
+ * The {@link StepModelBase.memoizationBudget} geometry extraction runs
+ * under (conway#821): zero, so the entity memos one product (IFC) or one
+ * demand unit (AP214) takes are released at the next boundary — except
+ * for entities that keep coming back (see
+ * {@link MEMOIZATION_PIN_AFTER_RELEASES}).
+ *
+ * Why zero rather than a larger budget, measured with the CLI (`-g -n`,
+ * #814 in, one run per cell, no pinning; peak RSS, geometry time):
+ *
+ * | budget    | D3D224          | ILNA250         | SP231          | DSA2          |
+ * |-----------|-----------------|-----------------|----------------|---------------|
+ * | unbounded | 1977 MB, 28.8 s | 2736 MB, 34.3 s | 1406 MB, 7.8 s | 921 MB, 4.4 s |
+ * | 0         | 1750 MB, 29.1 s | 1992 MB, 34.4 s | 1309 MB, 6.8 s | 892 MB, 4.6 s |
+ * | 16 K      | 1973 MB, 28.7 s | 2355 MB, 34.5 s | 1366 MB, 7.8 s | 911 MB, 4.8 s |
+ * | 128 K     | 2013 MB, 29.3 s | 2345 MB, 34.6 s | 1372 MB, 8.7 s | 950 MB, 5.7 s |
+ * | 1 M       | 2026 MB, 32.5 s | 2580 MB, 35.1 s | 1434 MB, 7.3 s | 954 MB, 5.2 s |
+ *
+ * A larger budget is not a proportionally smaller saving: entities that
+ * survive a scavenge are promoted, and V8 grows the old generation rather
+ * than collect them, so only a per-unit release keeps them short-lived.
+ */
+export const GEOMETRY_MEMOIZATION_BUDGET = 0
+
+/**
+ * Default {@link StepModelBase.memoizationPinAfterReleases}: an entity
+ * released this many times keeps its memo from then on.
+ *
+ * Releasing every memo at every unit boundary re-decodes the entities many
+ * products share. On D3D224 that was 509 K re-decodes of 4,185 directions,
+ * 217 K of 72 surface styles, 103 K of 32 materials and 267 K of 57 K local
+ * placements — enough to cost it 3–7 % geometry time. Counting releases
+ * per entity and keeping the memo of one that has come back three times
+ * pins exactly that shared working set, while the per-product bulk (points,
+ * faces, the product's own representation) is released as before.
+ *
+ * Measured against `main` with the CLI, 3 interleaved runs, min geometry
+ * time / median peak RSS: 3 restores the time (geometry is faster than
+ * unbounded on all five bench models) and keeps the memory; 2 pins too
+ * much on D3D224 (1840 MB, no saving), and "never" is the 3–7 % above.
+ */
+export const MEMOIZATION_PIN_AFTER_RELEASES = 3
+
 
 /**
  * The base for models parsed from STEP.
@@ -219,6 +265,52 @@ implements Iterable<BaseEntity>, Model {
    * equality even if they have ID equality.
    */
   public elementMemoization: boolean = true
+
+  /**
+   * Bounded memoization (conway#821): when set, the entities memoized since
+   * the last release are counted, and {@link releaseMemoizedEntitiesOverBudget}
+   * drops their memo once there are more than this many. Undefined (the
+   * default) leaves memoization unbounded, as before.
+   *
+   * Geometry extraction sets it for the length of a walk and calls the
+   * release at unit boundaries (an IFC product, an AP214 demand unit), so
+   * a product's own repeated reads still hit the memo while the walk as a
+   * whole no longer keeps every entity it touched — with their decoded
+   * fields and the entity graphs those fields reference — until
+   * `invalidate`. That retained layer was 431 MB on D3D224 and 1.29 GB on
+   * ILNA250 (#805).
+   *
+   * An entity released {@link memoizationPinAfterReleases} times keeps its
+   * memo from then on, so the shared working set (placements, styles,
+   * materials, common directions) is decoded a bounded number of times.
+   *
+   * Only the entity memo is bounded. Descriptors and their vtable slices
+   * stay cached, so a released entity rebuilds from its descriptor without
+   * re-reading the record. Releasing is always correct: element identity is
+   * not guaranteed across reads (see {@link elementMemoization}), and the
+   * extractions key their caches by local ID for that reason.
+   */
+  public memoizationBudget?: number
+
+  // Local IDs whose descriptor took an entity memo since the last release,
+  // recorded only while `memoizationBudget` is set. A list rather than a
+  // sweep of `descriptorCache_`: that array spans every touched entity
+  // (millions on the large models), while this holds at most one budget's
+  // worth.
+  private memoizedSinceRelease_: number[] = []
+
+  /**
+   * Under a {@link memoizationBudget}, an entity whose memo has been
+   * released this many times keeps it from then on (until `invalidate`).
+   * See {@link MEMOIZATION_PIN_AFTER_RELEASES}.
+   */
+  public memoizationPinAfterReleases: number = MEMOIZATION_PIN_AFTER_RELEASES
+
+  // Times each local ID's memo has been released, saturating at 255. In a
+  // side column rather than on the descriptor: a field added at release
+  // time changes the descriptor's hidden class, which measurably cost
+  // memory and time on DSA2. Allocated on the first release.
+  private memoReleaseCounts_?: Uint8Array
 
   /**
    * When an atribute is parsed from an entity in the model that causes a recoverable
@@ -648,6 +740,9 @@ implements Iterable<BaseEntity>, Model {
    */
   public invalidate( dropVtable: boolean = false ): void {
 
+    // Every memo is dropped below, so nothing is left to release.
+    this.memoizedSinceRelease_ = []
+
     if ( dropVtable ) {
 
       this.vtableBuilder_.clear( true )
@@ -728,6 +823,84 @@ implements Iterable<BaseEntity>, Model {
       }
     }
   }
+
+  /**
+   * Drop the entity memo of everything memoized since the last release,
+   * if that is more than {@link memoizationBudget} entities. A no-op when
+   * no budget is set. Call it only between units of work: an entity a
+   * caller still holds stays valid (it keeps its own descriptor), but the
+   * next read of the same local ID builds a new object and decodes its
+   * fields again.
+   *
+   * @return {boolean} True if memos were released.
+   */
+  public releaseMemoizedEntitiesOverBudget(): boolean {
+
+    const budget = this.memoizationBudget
+
+    if ( budget === void 0 || this.memoizedSinceRelease_.length <= budget ) {
+      return false
+    }
+
+    this.releaseMemoizedEntities()
+
+    return true
+  }
+
+  /**
+   * Drop the entity memo of everything memoized since the last release
+   * (tracked only while {@link memoizationBudget} is set), except for
+   * entities already released {@link memoizationPinAfterReleases} times,
+   * which keep theirs. Descriptors, vtables and complex entries'
+   * multi-entities are kept.
+   */
+  public releaseMemoizedEntities(): void {
+
+    const localIDs = this.memoizedSinceRelease_
+
+    if ( localIDs.length === 0 ) {
+      return
+    }
+
+    this.memoizedSinceRelease_ = []
+
+    const complexEntries  = this.complexEntries_
+    const descriptorCache = this.descriptorCache_
+    const counts = this.memoReleaseCounts_ ??= new Uint8Array( this.count_ )
+    const pinAfter = this.memoizationPinAfterReleases
+
+    for ( const localID of localIDs ) {
+
+      // Type-0 external-mapping records memoize on their complex entry.
+      const descriptor = complexEntries?.get( localID ) ?? descriptorCache[ localID ]
+
+      if ( descriptor !== void 0 ) {
+
+        const releases = counts[ localID ]
+
+        if ( releases >= pinAfter ) {
+          continue
+        }
+
+        if ( releases < MEMO_RELEASE_COUNT_MAX ) {
+          counts[ localID ] = releases + 1
+        }
+
+        descriptor.entity = void 0
+      }
+    }
+  }
+
+  /**
+   * The number of entity memos taken since the last release, while
+   * {@link memoizationBudget} is set.
+   *
+   * @return {number} The count.
+   */
+  public get memoizedSinceReleaseCount(): number {
+    return this.memoizedSinceRelease_.length
+  }
+
 
   /**
    * Resolve an express ID to a local ID, using `hintLocalID + 1` when
@@ -2623,6 +2796,10 @@ implements Iterable<BaseEntity>, Model {
 
         if ( this.elementMemoization ) {
           element.entity = entity
+
+          if ( this.memoizationBudget !== void 0 ) {
+            this.memoizedSinceRelease_.push( localID )
+          }
         }
       }
     }
@@ -2744,6 +2921,10 @@ implements Iterable<BaseEntity>, Model {
 
         if ( this.elementMemoization ) {
           element.entity = entity
+
+          if ( this.memoizationBudget !== void 0 ) {
+            this.memoizedSinceRelease_.push( localID )
+          }
         }
       }
     }
