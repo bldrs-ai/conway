@@ -336,7 +336,7 @@ function projectedBounds(tris, basis) {
 // OUTSIDE_BORDER_PX of OUTSIDE_COLOR around the image. The border is in the
 // pixels, so diffPixels counts a spike that appears or disappears.
 const FRAME_QUANTILE = 0.001
-const FRAME_FENCE = 3
+const FRAME_FENCE = 1.5
 // Quantiles come from a deterministic stride sample of at most this many
 // vertices: D3D224 has ~50M, and a full sort per axis would dominate.
 const FRAME_SAMPLE = 1000000

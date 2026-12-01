@@ -81,8 +81,8 @@ describe('render_glb framing', () => {
 
   test('geometry a few model spans away is kept, not cropped', () => {
 
-    // A small part 2 model spans out: well inside the 3-span fence.
-    const near = [ 3000, 0, 0, 3001, 0, 0, 3000, 1, 0 ]
+    // A small part one model span out: inside the 1.5-span fence.
+    const near = [ 2000, 0, 0, 2001, 0, 0, 2000, 1, 0 ]
     const tris = soup(1000, near)
 
     expect(robustProjectedBounds(tris, basis)).toEqual(projectedBounds(tris, basis))
