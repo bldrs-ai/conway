@@ -60,6 +60,7 @@ import {
 import { DanglingPlacementError } from './dangling_placement_error'
 import { CanonicalMaterial, ColorRGBA, exponentToRoughness } from '../core/canonical_material'
 import { CanonicalMesh, CanonicalMeshType } from '../core/canonical_mesh'
+import { freeBSplineSurfaceVectors } from '../core/free_bspline_surface'
 import { CanonicalProfile } from '../core/canonical_profile'
 import { CountProgressCallback, yieldToEventLoop } from '../core/progress'
 import { ObjectPool } from '../core/native_pool'
@@ -436,6 +437,19 @@ export class IfcGeometryExtraction {
   public readonly csgOperations: CsgMemoization
 
   private readonly productToVoidGeometryMap: Map<number, number[]>
+
+  /**
+   * The natives relVoidSubtract made, so {@link applyRelVoidToRepresentation}
+   * can tell one it is replacing from a mesh someone else stored (conway#816).
+   */
+  private readonly relVoidResults_ = new WeakSet< GeometryObject >()
+
+  /**
+   * relVoidSubtract results a later product's result replaced in the store,
+   * waiting to be freed by {@link releaseReplacedGeometry}.
+   */
+  private replacedRelVoidResults_: GeometryObject[] = []
+
   private linearScalingFactor: number
 
   private ifcProjectName:string | null
@@ -646,6 +660,9 @@ export class IfcGeometryExtraction {
       const defaultGeometry = (new (this.wasmModule.IfcGeometry)) as GeometryObject
       // resize has a required second parameter to set default values
       nativeVectorGeometry_.resize(initialSize, defaultGeometry)
+      // resize copies the value into each slot; the handle's own object is
+      // ours to free (conway#816).
+      defaultGeometry.delete()
     }
 
     return nativeVectorGeometry_
@@ -697,6 +714,7 @@ export class IfcGeometryExtraction {
       // resize has a required second parameter to set default values
       const defaultProfile = new (this.wasmModule.IfcProfile as any)
       nativeVectorProfile_.resize(initialSize, defaultProfile)
+      defaultProfile.delete()
     }
 
     return nativeVectorProfile_
@@ -716,6 +734,7 @@ export class IfcGeometryExtraction {
       // resize has a required second parameter to set default values
       const defaultCurve = new (this.wasmModule.IfcCurve as any)
       nativeVectorCurve_.resize(initialSize, defaultCurve)
+      defaultCurve.delete()
     }
 
     return nativeVectorCurve_
@@ -2358,6 +2377,10 @@ export class IfcGeometryExtraction {
         geometry.applyTransform(axis2PlacementTransform)
       }
 
+      // getAxis2Placement3D returns by value and nothing keeps this handle
+      // (conway#816).
+      axis2PlacementTransform.delete()
+
       const canonicalMesh: CanonicalMesh = {
         type: CanonicalMeshType.BUFFER_GEOMETRY,
         geometry: geometry,
@@ -2414,6 +2437,9 @@ export class IfcGeometryExtraction {
     }
 
     const geometry: GeometryObject = this.conwayModel.getBlock(parameters)
+
+    // The parameters are a value object: the native side copied the placement.
+    axis2PlacementTransform?.delete()
 
     const canonicalMesh: CanonicalMesh = {
       type: CanonicalMeshType.BUFFER_GEOMETRY,
@@ -2473,6 +2499,12 @@ export class IfcGeometryExtraction {
     if (axis2PlacementTransform !== void 0) {
       geometry.applyTransform(axis2PlacementTransform)
     }
+
+    // The parameters are a value object, so the native side copied the
+    // surface and the position; neither handle is kept (conway#816). The
+    // curve is the memo's.
+    axis2PlacementTransform.delete()
+    nativeSurface.delete()
 
     // const _outputFilePath = `${from.expressID}_${EntityTypesIfc[from.type]}.obj`
     // this.dumpGeometry(_outputFilePath, geometry)
@@ -2570,6 +2602,10 @@ export class IfcGeometryExtraction {
         this.model.voidGeometry.add(canonicalMesh)
       }
     }
+
+    // The parameters are a value object, so the native side copied the
+    // placement; nothing keeps this handle (conway#816).
+    axis2PlacementTransform?.delete()
   }
 
   /**
@@ -2640,6 +2676,10 @@ export class IfcGeometryExtraction {
       Logger.error(`Couldn't parse profile, 
       expressID: ${from.SweptArea.expressID} type: ${EntityTypesIfc[from.SweptArea.type]}`)
     }
+
+    // getAxis2Placement3D returns by value and nothing keeps this handle
+    // (conway#816).
+    axis2PlacementTransform?.delete()
   }
 
   /**
@@ -2923,6 +2963,10 @@ export class IfcGeometryExtraction {
 
         const newNativeProfile = this.conwayModel.transformProfile(paramsTransformProfile)
 
+        // The pooled parameters' transformation is a value property: it took
+        // a copy, so the operator's handle is ours to free (conway#816).
+        transformation.delete()
+
         profile = {
           localID: from.localID,
           curve: newNativeProfile.getCurve(),
@@ -2981,6 +3025,10 @@ export class IfcGeometryExtraction {
           profile.profiles[profileIndex].nativeProfile =
             this.conwayModel.createNativeIfcProfile(parameters)
 
+          // The parameters are a value object, so the native profile holds a
+          // copy of this vector, not the vector (conway#816).
+          profilesArrayCurrent.delete()
+
           profilesArray.set(profileIndex, profile.profiles[profileIndex].nativeProfile)
         }
 
@@ -2996,6 +3044,7 @@ export class IfcGeometryExtraction {
         }
 
         profile.nativeProfile = this.conwayModel.createNativeIfcProfile(parameters)
+        profilesArray.delete()
       } else {
 
         const profilesArray: NativeVectorProfile = this.nativeVectorProfile()
@@ -3009,6 +3058,7 @@ export class IfcGeometryExtraction {
         }
 
         profile.nativeProfile = this.conwayModel.createNativeIfcProfile(parameters)
+        profilesArray.delete()
       }
 
       // Check if profile is already in the model's profiles
@@ -3625,6 +3675,11 @@ export class IfcGeometryExtraction {
 
     const curveObject = this.conwayModel.getBSplineCurve(params)
 
+    // A value object: the native side copied every vector (conway#816).
+    params.points2.delete()
+    params.points3.delete()
+    params.knots.delete()
+    params.weights.delete()
 
     return curveObject
   }
@@ -3771,6 +3826,11 @@ export class IfcGeometryExtraction {
 
     const curve: CurveObject = this.conwayModel.getIfcCircle(parametersIfcCircle)
 
+    // Both placements were made for this call and copied into its value
+    // object; neither is kept (conway#816).
+    axis2Placement2D.delete()
+    axis2Placement3D.delete()
+
     return curve
   }
 
@@ -3831,6 +3891,16 @@ export class IfcGeometryExtraction {
     parametersTrimmedCurve.trim2Cartesian3D ??= { x: 0, y: 0, z: 0 }
 
     const curve: CurveObject = this.conwayModel.getIfcCircle(parametersIfcCircle)
+
+    // Free whichever placement was made for this call; the other is a shared
+    // identity matrix (conway#816).
+    if (axis2Placement2D !== this.identity2DNativeMatrix) {
+      axis2Placement2D.delete()
+    }
+
+    if (axis2Placement3D !== this.identity3DNativeMatrix) {
+      axis2Placement3D.delete()
+    }
 
     return curve
   }
@@ -4179,6 +4249,7 @@ export class IfcGeometryExtraction {
       }
 
       const ifcCurve: CurveObject = this.conwayModel.getRectangleProfileCurve(paramsGetCircleCurve)
+      placement2D.delete()
       return ifcCurve
 
     } else {
@@ -4222,6 +4293,7 @@ export class IfcGeometryExtraction {
 
       const ifcCurve: CurveObject =
         this.conwayModel.getRectangleHollowProfileHole(paramsGetCircleCurve)
+      placement2D.delete()
       return ifcCurve
 
     } else {
@@ -4264,6 +4336,7 @@ export class IfcGeometryExtraction {
       }
 
       const ifcCurve: CurveObject = this.conwayModel.getCircleCurve(paramsGetCircleCurve)
+      placement2D.delete()
       return ifcCurve
 
     } else {
@@ -4298,6 +4371,7 @@ export class IfcGeometryExtraction {
       }
 
       const ifcCurve: CurveObject = this.conwayModel.getCircleHoleCurve(paramsGetCircleCurve)
+      placement2D.delete()
       return ifcCurve
     } else {
       const paramsGetCircleCurve: ParamsGetCircleCurve = {
@@ -4332,6 +4406,7 @@ export class IfcGeometryExtraction {
       }
 
       const ifcCurve: CurveObject = this.conwayModel.getEllipseCurve(paramsGetEllipseCurve)
+      placement2D.delete()
       return ifcCurve
     } else {
       const paramsGetEllipseCurve: ParamsGetEllipseCurve = {
@@ -4388,13 +4463,17 @@ export class IfcGeometryExtraction {
           indices: indexArray,
         }
 
+        // A Segment is a value object, so push_back copies the indices out of
+        // the vector parseUint32Vector returned by value (conway#816).
         segmentVector.push_back(segment)
+        indexArray.delete()
       }
     }
 
     const fromPoints = from.Points
 
     if ( fromPoints === null ) {
+      segmentVector.delete()
       return
     }
 
@@ -4440,7 +4519,9 @@ export class IfcGeometryExtraction {
 
       const ifcCurve: CurveObject = this.conwayModel.getIndexedPolyCurve(paramsGetIndexedPolyCurve)
 
+      // Copied into the value object; the parsed points are ours (conway#816).
       segmentVector.delete()
+      pointsArray2D!.delete()
 
       return ifcCurve
     } else {
@@ -4454,6 +4535,7 @@ export class IfcGeometryExtraction {
           paramsGetIndexedPolyCurve)
 
       segmentVector.delete()
+      pointsArray3D!.delete()
 
       return ifcCurve
     }
@@ -5007,7 +5089,13 @@ export class IfcGeometryExtraction {
       to: StdVector<StdVector<Vector3>>): void {
 
     for (const list of from) {
-      to.push_back(this.extractPointList3D(list))
+
+      // push_back copies the row in, so the row's own vector is ours to free
+      // (conway#816).
+      const row = this.extractPointList3D(list)
+
+      to.push_back(row)
+      row.delete()
     }
   }
 
@@ -5266,19 +5354,25 @@ export class IfcGeometryExtraction {
               end: trimmingEnd,
             }
 
-            let curve = this.extractCurve(edgeCurve, true, true, trimmingArguments)
+            const curve = this.extractCurve(edgeCurve, true, true, trimmingArguments)
 
             if (curve !== void 0) {
 
               if ( !edge.Orientation ) {
                 // reverse curve
                 // Logger.info("edge orientation == true, inverting curve")
-                curve = curve.clone()
+                const invertedCurve = curve.clone()
 
-                curve.invert()
+                invertedCurve.invert()
+
+                // push_back copies into the native vector, so the clone is
+                // ours to free. The memoised original in this.curves is not.
+                nativeEdgeCurves.push_back(invertedCurve)
+                invertedCurve.delete()
+              } else {
+
+                nativeEdgeCurves.push_back(curve)
               }
-
-              nativeEdgeCurves.push_back(curve)
 
             } else {
               Logger.error(`curve === undefined, type: ${EntityTypesIfc[edgeCurve.type]}`)
@@ -5337,6 +5431,11 @@ export class IfcGeometryExtraction {
       const bound3D: Bound3DObject = this.conwayModel.createBound3D(parametersCreateBounds3D)
 
       bound3DVector.push_back(bound3D)
+
+      // createBound3D and push_back both copy, so the loop curve and the
+      // bound handle are temporaries (the AP214 twin does the same).
+      bound3D.delete()
+      curve.delete()
       vec3Array.delete()
       nativeEdgeCurves.delete()
     }
@@ -5367,6 +5466,8 @@ export class IfcGeometryExtraction {
     this.conwayModel.addFaceToGeometry(parameters, geometry)
 
     bound3DVector.delete()
+    // The parameters are a value object: the native side took a copy.
+    nativeSurface.delete()
   }
 
   /**
@@ -5378,33 +5479,31 @@ export class IfcGeometryExtraction {
   extractSurface(surface: IfcSurface, nativeSurface:SurfaceObject) {
     if (surface instanceof IfcPlane) {
 
-      nativeSurface.transformation = this.extractPlane(surface)
+      // A value property: the surface keeps a copy (conway#816).
+      const transformation = this.extractPlane(surface)
+      nativeSurface.transformation = transformation
+      transformation.delete()
 
     } else if (surface instanceof IfcRationalBSplineSurfaceWithKnots) {
 
-      nativeSurface.bspline = this.extractRationalBSplineSurfaceWithKnots(surface)
-
-      if (!nativeSurface.bspline.active) {
-        Logger.warning('bspline surface not active, returning')
-      }
+      this.setSurfaceBSpline_(
+          nativeSurface,
+          this.extractRationalBSplineSurfaceWithKnots(surface),
+          'bspline surface not active, returning')
 
     } else if (surface instanceof IfcBSplineSurfaceWithKnots) {
 
-      nativeSurface.bspline = this.extractBSplineSurfaceWithKnots(surface)
-
-      if (!nativeSurface.bspline.active) {
-        Logger.warning('bspline surface with knots not active, returning')
-
-      }
+      this.setSurfaceBSpline_(
+          nativeSurface,
+          this.extractBSplineSurfaceWithKnots(surface),
+          'bspline surface with knots not active, returning')
 
     } else if (surface instanceof IfcBSplineSurface) {
 
-      nativeSurface.bspline = this.extractBSplineSurface(surface)
-
-      if (!nativeSurface.bspline.active) {
-        Logger.warning('bspline surface not active, returning')
-
-      }
+      this.setSurfaceBSpline_(
+          nativeSurface,
+          this.extractBSplineSurface(surface),
+          'bspline surface not active, returning')
 
     } else if (surface instanceof IfcCylindricalSurface) {
 
@@ -5417,18 +5516,16 @@ export class IfcGeometryExtraction {
 
     } else if (surface instanceof IfcSurfaceOfRevolution) {
 
-      this.extractSurfaceOfRevolution(surface, nativeSurface)
-
-      if (!nativeSurface.revolution.active) {
+      // Not read back through nativeSurface.revolution: each read of a value
+      // property builds fresh native copies of its handle fields (conway#816).
+      if (!this.extractSurfaceOfRevolution(surface, nativeSurface)) {
         Logger.warning('revolution surface not active, returning')
 
       }
 
     } else if (surface instanceof IfcSurfaceOfLinearExtrusion) {
 
-      this.extractSurfaceOfLinearExtrusion(surface, nativeSurface)
-
-      if (!nativeSurface.extrusion.active) {
+      if (!this.extractSurfaceOfLinearExtrusion(surface, nativeSurface)) {
         Logger.warning('linear extrusion surface not active, returning')
 
       }
@@ -5438,19 +5535,47 @@ export class IfcGeometryExtraction {
   }
 
   /**
+   * Assign a B-spline surface value to a native surface and free the value's
+   * vectors, which the assignment copied (conway#816).
+   *
+   * The flag is read from the value, not back through the property: each
+   * read of a value property builds a fresh JS copy, native vectors and all.
+   *
+   * @param nativeSurface The native surface.
+   * @param bspline A surface value this call takes ownership of.
+   * @param inactiveWarning What to log when the surface is not active.
+   */
+  private setSurfaceBSpline_(
+      nativeSurface: SurfaceObject,
+      bspline: BSplineSurface,
+      inactiveWarning: string ): void {
+
+    nativeSurface.bspline = bspline
+    freeBSplineSurfaceVectors( bspline )
+
+    if (!bspline.active) {
+      Logger.warning(inactiveWarning)
+    }
+  }
+
+  /**
    * Extract a linear extrusion/sweep surface
    *
    * @param from
    * @param nativeSurface
+   * @return {boolean} Whether the surface was set; read this rather than
+   * the property, whose every read builds fresh native copies (conway#816).
    */
-  extractSurfaceOfLinearExtrusion(from: IfcSurfaceOfLinearExtrusion, nativeSurface: SurfaceObject) {
+  extractSurfaceOfLinearExtrusion(
+      from: IfcSurfaceOfLinearExtrusion,
+      nativeSurface: SurfaceObject ): boolean {
 
     const profile = this.extractProfile(from.SweptCurve)
 
     if (profile?.nativeProfile === void 0) {
 
       Logger.error('Could not get curve profile for linear extrusion surface')
-      return
+      return false
     }
 
     const directionCoords = from.ExtrudedDirection.DirectionRatios
@@ -5465,6 +5590,8 @@ export class IfcGeometryExtraction {
       },
       profile: profile?.nativeProfile,
     }
+
+    return true
   }
 
   /**
@@ -5472,14 +5599,18 @@ export class IfcGeometryExtraction {
    *
    * @param from
    * @param nativeSurface
+   * @return {boolean} Whether the surface was set; read this rather than
+   * the property, whose every read builds fresh native copies (conway#816).
    */
-  extractSurfaceOfRevolution(from: IfcSurfaceOfRevolution, nativeSurface: SurfaceObject) {
+  extractSurfaceOfRevolution(
+      from: IfcSurfaceOfRevolution,
+      nativeSurface: SurfaceObject ): boolean {
 
     const sweptCurve = from.SweptCurve
 
     if (!(sweptCurve instanceof IfcArbitraryOpenProfileDef)) {
       Logger.warning('Unexpected 3D profile type for surface of revolution')
-      return
+      return false
     }
 
     const profile = this.extractProfile(sweptCurve)
@@ -5487,16 +5618,24 @@ export class IfcGeometryExtraction {
     if (profile === void 0 || profile.curve === void 0) {
 
       Logger.warning('Missing profile type for surface of revolution')
-      return
+      return false
     }
 
     const axisDirection = this.extractAxis1Placement3D(from.AxisPosition, from.localID, true)
 
+    const direction = this.conwayModel.getAxis1Placement3D(axisDirection)
+
     nativeSurface.revolution = {
       active: true,
-      direction: this.conwayModel.getAxis1Placement3D(axisDirection),
+      direction: direction,
       profile: profile.nativeProfile!,
     }
+
+    // The revolution is a value property: the surface holds a copy of the
+    // direction (conway#816). The profile is the memo's, not ours.
+    direction.delete()
+
+    return true
   }
 
   /**
@@ -5512,7 +5651,9 @@ export class IfcGeometryExtraction {
     const transform =
       this.extractAxis2Placement3D(location, from.localID, true)
 
-    nativeSurface.transformation = this.conwayModel.getAxis2Placement3D(transform)
+    const transformation = this.conwayModel.getAxis2Placement3D(transform)
+    nativeSurface.transformation = transformation
+    transformation.delete()
     nativeSurface.cylinder = { active: true, radius: from.Radius }
   }
 
@@ -5569,8 +5710,12 @@ export class IfcGeometryExtraction {
             true,
           )
 
-          // Push your result somewhere
+          // createSimpleBound3D returns by value, so this handle owns a heap
+          // copy, and push_back copies it again into the vector. Free the
+          // handle's own object, or it and its curve's points outlive the
+          // load (conway#816: 849k of them on one large model).
           bound3DVector.push_back(bound3D)
+          bound3D.delete()
 
           // Save the buffer for reuse in the next iteration
           this.pointBuffer = result
@@ -6516,6 +6661,8 @@ export class IfcGeometryExtraction {
       }
 
       if (relVoidMeshVector.size() === 0 ) {
+        flattenedGeometry.delete()
+
         const canonicalMesh: CanonicalMesh = {
           type: CanonicalMeshType.BUFFER_GEOMETRY,
           geometry: mesh.geometry,
@@ -6555,6 +6702,9 @@ export class IfcGeometryExtraction {
 
       relatedBuildingElementMeshVector.set(0, flattenedGeometry)
 
+      // set() copies, like push_back: the clone is ours to free (conway#816).
+      flattenedGeometry.delete()
+
       // const element_ = this.model.getElementByLocalID(mesh.localID)!
 
       // let outputFilePath = `${from.expressID}_${EntityTypesIfc[from.type]}.obj`
@@ -6584,7 +6734,26 @@ export class IfcGeometryExtraction {
         temporary: false,
       }
 
+      // A representation item several products share is voided once per
+      // product and stored under the ITEM's local ID, so each product's
+      // result replaces the last one's in the store (1,234 shared items,
+      // 4,214 replaced results on one large model; the per-product keying
+      // itself is #825). Nothing in the store or the residency accounting
+      // keeps a replaced result after this add — it was stored under this
+      // one key only — but something may still hold its handle or a heap
+      // view over its buffers from when the earlier product was added: a
+      // pump batch whose meshes have not been copied out yet, or a scene
+      // listener that cached it (SceneObject.getMeshItem). So it is not
+      // freed here but queued for releaseReplacedGeometry, which says when
+      // each of those is safe. What the store ends up holding is unchanged.
+      const replaced = this.model.geometry.getByLocalID(from.localID)
+
+      if (replaced !== void 0 && this.relVoidResults_.has(replaced.geometry)) {
+        this.replacedRelVoidResults_.push(replaced.geometry)
+      }
+
       this.model.geometry.add(canonicalMesh)
+      this.relVoidResults_.add(booleanGeometryObject)
       this.scene.addGeometry(from.localID, owningElementLocalID, isSpace, materialOverrideId)
 
       relatedBuildingElementMeshVector.delete()
@@ -6646,7 +6815,10 @@ export class IfcGeometryExtraction {
                       localGeometry.applyTransform(relVoidPlacementTransform.absoluteNativeTransform)
                     }
 
+                    // clone() returns by value and push_back copies again,
+                    // so this handle's geometry is ours to free (conway#816).
                     relVoidMeshVector.push_back(localGeometry)
+                    localGeometry.delete()
                     relVoidLocalIDs.push(item.localID)
 
                   }
@@ -7900,6 +8072,46 @@ export class IfcGeometryExtraction {
     }
 
     this.prepareExtractionMaps_()
+  }
+
+  /**
+   * Free the rel-void results that later products' results replaced in the
+   * store (see {@link applyRelVoidToRepresentation}). Nothing in the store
+   * references them any more, so this is the only place they are freed.
+   *
+   * Pump consumers: called where residency eviction runs, after the
+   * embedder has copied out the meshes it was handed — at the head of each
+   * web-ifc proxy pump batch, after a whole-model ask, and at the end of
+   * the whole-model walk.
+   *
+   * Scene listeners are not re-notified when a mesh is replaced, and one
+   * may have cached a heap view of the replaced result (see
+   * IfcSceneBuilder.addSceneListener). So while any geometry listener is
+   * attached nothing is freed and the queue is kept — the leak this PR
+   * otherwise removes — unless `force` says the caller is freeing the
+   * model's geometry anyway (ReleaseModelGeometry, which frees the stored
+   * meshes a listener may be viewing too).
+   *
+   * @param force Free even while scene listeners are attached.
+   */
+  public releaseReplacedGeometry( force: boolean = false ): void {
+
+    const replaced = this.replacedRelVoidResults_
+
+    if ( replaced.length === 0 ) {
+      return
+    }
+
+    if ( !force &&
+      ( this.scene.hasGeometryListeners || this.voidScene.hasGeometryListeners ) ) {
+      return
+    }
+
+    this.replacedRelVoidResults_ = []
+
+    for ( const geometry of replaced ) {
+      geometry.delete()
+    }
   }
 
   /**
@@ -9610,6 +9822,9 @@ export class IfcGeometryExtraction {
     } finally {
       this.model.elementMemoization = previousMemoizationState
       this.model.memoizationBudget = previousMemoizationBudget
+
+      // The walk is over (or abandoned), so no product's mesh is in flight.
+      this.releaseReplacedGeometry()
     }
   }
 }

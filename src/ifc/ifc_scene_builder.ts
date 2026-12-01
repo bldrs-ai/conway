@@ -132,6 +132,25 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
   }
 
   /**
+   * Whether any listener receives geometry events.
+   *
+   * @return {boolean} True while one is attached.
+   */
+  public get hasGeometryListeners(): boolean {
+    return this.geometryListeners_ !== void 0 && this.geometryListeners_.length > 0
+  }
+
+  /**
+   * Attach a listener to scene changes.
+   *
+   * A geometry listener attached while extraction is still running must copy
+   * what it needs from a mesh inside `onGeometryAdded`, or keep only the
+   * node, not the mesh's native or a heap view over it: a mesh the store
+   * later replaces under the same key is not re-notified (conway#816). While
+   * any geometry listener is attached, the extraction keeps replaced rel-void
+   * results alive (IfcGeometryExtraction.releaseReplacedGeometry) so a
+   * listener that did cache a view, like SceneObject.getMeshItem, does not
+   * read freed memory.
    *
    * @param listener
    * @param options
