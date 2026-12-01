@@ -104,6 +104,82 @@ ENDSEC;
 END-ISO-10303-21;
 `
 
+/*
+ * Three more shapes the release rule's audit relies on, each placed so the
+ * re-read (or the absence of one) comes after the boundary that releases:
+ *
+ *   - #70 is a representation map's source, placed by two products through
+ *     IfcMappedItem. Mapping goes through a scene transform, never a clone,
+ *     so releasing #70 after the first product must leave the second intact.
+ *   - #90, a clipping result, is the whole Body of one product and then the
+ *     FirstOperand of a later product's clip #95: a nested boolean whose
+ *     inner result is also a direct item.
+ *   - #110's FirstOperand is written inline, which the operand scan cannot
+ *     read off the record bytes; it has to come through the entity fallback.
+ */
+const SHAPES_FIXTURE = `ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('release-topology-shapes.ifc','2026-12-01T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+#1= IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+#2= IFCUNITASSIGNMENT((#1));
+#3= IFCCARTESIANPOINT((0.,0.,0.));
+#4= IFCDIRECTION((0.,0.,1.));
+#5= IFCDIRECTION((1.,0.,0.));
+#6= IFCAXIS2PLACEMENT3D(#3,#4,#5);
+#7= IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#6,$);
+#8= IFCPROJECT('0000000000000000000008',$,'P',$,$,$,$,(#7),#2);
+#9= IFCLOCALPLACEMENT($,#6);
+#17= IFCCARTESIANPOINT((0.5,0.5));
+#18= IFCAXIS2PLACEMENT2D(#17,$);
+#19= IFCRECTANGLEPROFILEDEF(.AREA.,$,#18,1.,1.);
+#30= IFCCARTESIANPOINT((0.,0.,1.5));
+#31= IFCAXIS2PLACEMENT3D(#30,#4,#5);
+#32= IFCPLANE(#31);
+#33= IFCHALFSPACESOLID(#32,.F.);
+/* A representation map whose source is placed by two products. */
+#70= IFCEXTRUDEDAREASOLID(#19,#6,#4,1.);
+#71= IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#70));
+#72= IFCREPRESENTATIONMAP(#6,#71);
+#73= IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#3,1.,$);
+#74= IFCMAPPEDITEM(#72,#73);
+#75= IFCSHAPEREPRESENTATION(#7,'Body','MappedRepresentation',(#74));
+#76= IFCPRODUCTDEFINITIONSHAPE($,$,(#75));
+#77= IFCBUILDINGELEMENTPROXY('0000000000000000000077',$,'Mapped A',$,$,#9,#76,$,.NOTDEFINED.);
+#78= IFCCARTESIANPOINT((3.,0.,0.));
+#79= IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#78,1.,$);
+#80= IFCMAPPEDITEM(#72,#79);
+#81= IFCSHAPEREPRESENTATION(#7,'Body','MappedRepresentation',(#80));
+#82= IFCPRODUCTDEFINITIONSHAPE($,$,(#81));
+#83= IFCBUILDINGELEMENTPROXY('0000000000000000000083',$,'Mapped B',$,$,#9,#82,$,.NOTDEFINED.);
+/* A nested boolean: the inner clip #90 is the whole Body of an earlier
+   product, then the first operand of a later product's outer clip #95. */
+#89= IFCEXTRUDEDAREASOLID(#19,#6,#4,2.);
+#90= IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#89,#33);
+#91= IFCSHAPEREPRESENTATION(#7,'Body','Clipping',(#90));
+#92= IFCPRODUCTDEFINITIONSHAPE($,$,(#91));
+#93= IFCBUILDINGELEMENTPROXY('0000000000000000000093',$,'Inner',$,$,#9,#92,$,.NOTDEFINED.);
+#94= IFCCARTESIANPOINT((0.,0.,1.));
+#96= IFCAXIS2PLACEMENT3D(#94,#4,#5);
+#97= IFCPLANE(#96);
+#98= IFCHALFSPACESOLID(#97,.F.);
+#95= IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#90,#98);
+#99= IFCSHAPEREPRESENTATION(#7,'Body','Clipping',(#95));
+#100= IFCPRODUCTDEFINITIONSHAPE($,$,(#99));
+#101= IFCBUILDINGELEMENTPROXY('0000000000000000000101',$,'Outer',$,$,#9,#100,$,.NOTDEFINED.);
+/* A boolean whose first operand is written inline, which the operand scan
+   cannot read off the record bytes and resolves through the entity. */
+#110= IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,IFCEXTRUDEDAREASOLID(#19,#6,#4,2.),#33);
+#111= IFCSHAPEREPRESENTATION(#7,'Body','Clipping',(#110));
+#112= IFCPRODUCTDEFINITIONSHAPE($,$,(#111));
+#113= IFCBUILDINGELEMENTPROXY('0000000000000000000113',$,'Inline',$,$,#9,#112,$,.NOTDEFINED.);
+ENDSEC;
+END-ISO-10303-21;
+`
+
 let conwayGeometry: ConwayGeometry
 
 /** The private members the skip-removal test reaches into. */
@@ -129,6 +205,12 @@ interface Walked {
   voidReleased: Set< number >
 
   errors: string[]
+
+  /** releasedTopologyViolations after the walk. */
+  violations: number
+
+  /** Operand-scan records that went through the entity fallback. */
+  fallbackRecords: number
 }
 
 /**
@@ -140,16 +222,27 @@ interface Walked {
  */
 function walk(
     release: boolean,
-    tamper?: ( extraction: IfcGeometryExtraction, model: IfcStepModel ) => void ): Walked {
+    tamper?: ( extraction: IfcGeometryExtraction, model: IfcStepModel ) => void,
+    fixture: string = FIXTURE ): Walked {
 
   const parser = IfcStepParser.Instance
-  const input = new ParsingBuffer( Buffer.from( FIXTURE, 'utf8' ) )
+  const input = new ParsingBuffer( Buffer.from( fixture, 'utf8' ) )
 
   expect( parser.parseHeader( input )[ 1 ] ).toBe( ParseResult.COMPLETE )
 
   const [, model] = parser.parseDataToModel( input )
 
   expect( model ).toBeDefined()
+
+  // Count the operand scan's entity-fallback records, without changing them.
+  let fallbackRecords = 0
+  const forEachReference = model!.forEachReferenceInFieldOfTypes.bind( model! )
+
+  model!.forEachReferenceInFieldOfTypes = ( types, field, onReference, onOther, targetType ) =>
+    forEachReference( types, field, onReference, ( localID ) => {
+      ++fallbackRecords
+      onOther( localID )
+    }, targetType )
 
   const extraction = new IfcGeometryExtraction( conwayGeometry, model! )
 
@@ -211,6 +304,8 @@ function walk(
     released: releasedIn( model!.geometry ),
     voidReleased: releasedIn( model!.voidGeometry ),
     errors,
+    violations: extraction.releasedTopologyViolations,
+    fallbackRecords,
   }
 }
 
@@ -292,6 +387,7 @@ describe( 'releaseCanonicalTopology', () => {
 
     expect( released.errors ).toEqual( [] )
     expect( kept.errors ).toEqual( [] )
+    expect( released.violations ).toBe( 0 )
 
     // Non-vacuous: the clipped result (#34) and Wall B's voided result
     // (#40) are both here, so the two re-reads the fixture is built around
@@ -382,9 +478,10 @@ describe( 'releaseCanonicalTopology', () => {
       }
     })
 
-    // The CSG kernel's Cleanup() refused the released operand; the item
-    // extraction catch logged it and the clipped result never got stored.
-    expect( broken.errors.length ).toBeGreaterThan( 0 )
+    // The CSG kernel's Cleanup() refused the released operand and counted
+    // the refusal; the item catch logged it generically and the clipped
+    // result never got stored. The count is what the mains exit on.
+    expect( broken.violations ).toBeGreaterThan( 0 )
     expect( broken.hashes.has( 34 ) ).toBe( false )
   })
 
@@ -396,8 +493,72 @@ describe( 'releaseCanonicalTopology', () => {
 
     // Wall B's clone of the host threw in applyTransform, so its subtraction
     // never ran: #40 is left holding Wall A's unvoided body.
-    expect( broken.errors.length ).toBeGreaterThan( 0 )
+    expect( broken.violations ).toBeGreaterThan( 0 )
     expect( broken.hashes.get( 40 ) ).toBe( kept.voidHashes.get( 40 ) )
     expect( broken.hashes.get( 40 ) ).not.toBe( kept.hashes.get( 40 ) )
+  })
+})
+
+
+describe( 'releaseCanonicalTopology on mapped, nested and inline shapes', () => {
+
+  let shapesKept: Walked
+  let shapesReleased: Walked
+
+  beforeAll( () => {
+    shapesKept = walk( false, void 0, SHAPES_FIXTURE )
+    shapesReleased = walk( true, void 0, SHAPES_FIXTURE )
+  })
+
+  test( 'the digest is unchanged and nothing was read after release', () => {
+
+    expect( [ ...shapesKept.hashes.keys() ].sort( ( a, b ) => a - b ) ).toEqual( [ 70, 90, 95, 110 ] )
+    expect( shapesReleased.hashes ).toEqual( shapesKept.hashes )
+    expect( shapesReleased.errors ).toEqual( [] )
+    expect( shapesReleased.violations ).toBe( 0 )
+  })
+
+  test( 'a mapped source is released after its first product and still serves the second', () => {
+
+    expect( shapesReleased.released.has( 70 ) ).toBe( true )
+  })
+
+  test( 'a nested inner result that is also a direct item is kept for the outer clip', () => {
+
+    expect( shapesReleased.released.has( 90 ) ).toBe( false )
+    expect( shapesReleased.released.has( 95 ) ).toBe( true )
+  })
+
+  test( 'an inline operand reaches the operand set through the entity fallback', () => {
+
+    expect( shapesReleased.fallbackRecords ).toBeGreaterThan( 0 )
+    expect( shapesReleased.released.has( 110 ) ).toBe( true )
+
+    const seams = shapesReleased.extraction as unknown as ReleaseSeams
+    const boolean = shapesReleased.model.getElementByExpressID( 110 )!
+    const inlineOperand = boolean.extractReferenceLocalID( 1, 0, 2, false )!
+
+    // The walk drops its operand set when it ends, so re-derive it.
+    seams.prepareTopologyRelease_()
+
+    expect( seams.booleanOperandLocalIDs_?.has( inlineOperand ) ).toBe( true )
+  })
+
+  test( 'without the operand skip, the nested and inline clips both fail', () => {
+
+    const broken = walk( true, ( extraction ) => {
+
+      const seams = extraction as unknown as ReleaseSeams
+      const prepare = seams.prepareTopologyRelease_.bind( extraction )
+
+      seams.prepareTopologyRelease_ = () => {
+        prepare()
+        seams.booleanOperandLocalIDs_?.clear()
+      }
+    }, SHAPES_FIXTURE )
+
+    expect( broken.violations ).toBeGreaterThan( 0 )
+    expect( broken.hashes.has( 95 ) ).toBe( false )
+    expect( broken.hashes.has( 110 ) ).toBe( false )
   })
 })

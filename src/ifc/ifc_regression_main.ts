@@ -5,7 +5,7 @@ import { ParseResult } from '../step/parsing/step_parser'
 import yargs from 'yargs/yargs'
 import fs from 'fs'
 import IfcStepModel from './ifc_step_model'
-import { IfcGeometryExtraction } from './ifc_geometry_extraction'
+import { IfcGeometryExtraction, RELEASED_TOPOLOGY_EXIT_CODE } from './ifc_geometry_extraction'
 import { ConwayGeometry }
   from '../../dependencies/conway-geom'
 import { IfcSceneBuilder } from './ifc_scene_builder'
@@ -829,6 +829,19 @@ function geometryExtraction(model: IfcStepModel): IfcSceneBuilder | undefined {
   // parse + extract data model + geometry data
   const [extractionResult, scene] =
     conwayModel.extractIFCGeometryData()
+
+  // A wrong release threw inside the walk, and the item catches logged it as
+  // an ordinary extraction error; the counter is the only place it shows.
+  // Exit with its own code so the batch writes a failed.csv row — the gate
+  // nobody re-blesses — instead of letting the run pass with a changed
+  // digest (conway#818).
+  const violations = conwayModel.releasedTopologyViolations
+
+  if ( violations > 0 ) {
+    Logger.error(
+        `Released canonical topology was read ${violations} time(s) (conway#818)` )
+    exit( RELEASED_TOPOLOGY_EXIT_CODE )
+  }
 
   if (extractionResult !== ExtractResult.COMPLETE) {
     console.error('Could not extract geometry, exiting...')

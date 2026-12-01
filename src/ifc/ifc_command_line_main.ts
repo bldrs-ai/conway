@@ -7,7 +7,7 @@ import yargs from 'yargs/yargs'
 import fs from 'fs'
 import StepEntityBase from '../step/step_entity_base'
 import IfcStepModel from './ifc_step_model'
-import { IfcGeometryExtraction } from './ifc_geometry_extraction'
+import { IfcGeometryExtraction, RELEASED_TOPOLOGY_EXIT_CODE } from './ifc_geometry_extraction'
 import { IfcPropertyExtraction } from './ifc_property_extraction'
 import { ConwayGeometry }
   from '../../dependencies/conway-geom'
@@ -797,6 +797,19 @@ function geometryExtraction(
     conwayModel.extractIFCGeometryData(onProgress)
   const endTime = Date.now()
   const executionTimeInMs = endTime - startTime
+
+  // A wrong release threw inside the walk and was logged as an ordinary
+  // extraction error; the counter is where it shows. Exit non-zero with its
+  // own code (conway#818), via exitCode so the rest of the run's output
+  // still flushes — a visual-diff export then fails rather than rendering a
+  // model with a part missing.
+  const violations = conwayModel.releasedTopologyViolations
+
+  if ( violations > 0 ) {
+    Logger.error(
+        `Released canonical topology was read ${violations} time(s) (conway#818)` )
+    process.exitCode = RELEASED_TOPOLOGY_EXIT_CODE
+  }
 
   const statistics = Logger.getStatistics(modelID)
   statistics?.setGeometryTime(executionTimeInMs)

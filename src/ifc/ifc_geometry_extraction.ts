@@ -405,6 +405,15 @@ const POLYGONAL_INDEX_SINK_CAPACITY = 65536
 const POLYGONAL_FACE_SINK_CAPACITY = 16384
 
 
+/**
+ * Exit status for a CLI or regression run whose walk read a geometry after
+ * {@link IfcGeometryExtraction.releaseCanonicalTopology} released it
+ * (conway#818). Its own code, so the regression batch's failed.csv row says
+ * what happened instead of reading as an ordinary crash, and so the run
+ * fails outright rather than passing with a changed digest.
+ */
+export const RELEASED_TOPOLOGY_EXIT_CODE = 3
+
 export class IfcGeometryExtraction {
   /* Reused across polygonal-faceset extractions; see extractPolygonalFaceSet. */
   private readonly polygonalIndexSink_ = new Uint32Sink( POLYGONAL_INDEX_SINK_CAPACITY )
@@ -565,6 +574,16 @@ export class IfcGeometryExtraction {
    * release after the walk frees bytes the high-water has already counted.
    * Released early, a product's canonical bytes go back to the allocator in
    * time for the next products' geometry to reuse them.
+   *
+   * **Not combined with a residency budget.** `GeometryResidency.noteAdded`
+   * charges a geometry its `getAllocationSize()` at `add()`, before the
+   * release, and is not told about it, so with both on the budget would
+   * over-count and evict early. Neither main that sets this sets a budget.
+   *
+   * **A consumer that sets this must also check
+   * {@link releasedTopologyViolations} after the walk** and fail on a
+   * non-zero count; that is what turns a wrong release into a failure rather
+   * than a digest change.
    */
   public releaseCanonicalTopology: boolean = false
 
@@ -572,6 +591,21 @@ export class IfcGeometryExtraction {
    * Geometries {@link releaseCanonicalTopology} released in this extraction.
    */
   public topologyReleasedCount: number = 0
+
+  /**
+   * How many times a released geometry's canonical topology was asked for
+   * since this walk started, i.e. how many wrong releases something tripped
+   * over (conway#818). Reset when a walk with release on begins. Every such
+   * request also threw, but the item-level catches log the native exception
+   * generically and carry on, so a consumer that sets
+   * {@link releaseCanonicalTopology} must check this after the walk and
+   * fail on any non-zero value — see RELEASED_TOPOLOGY_EXIT_CODE.
+   *
+   * @return {number} The count (0 on an engine without the counter).
+   */
+  public get releasedTopologyViolations(): number {
+    return this.conwayModel.releasedTopologyViolations()
+  }
 
   /* Local IDs that are the FirstOperand or SecondOperand of some
    * IfcBooleanResult / IfcBooleanClippingResult in the model: the store
@@ -1871,12 +1905,29 @@ export class IfcGeometryExtraction {
 
       const parameters = this.paramsGetBooleanResultPool!.acquire()
 
-      parameters.flatFirstMesh = flatFirstMeshVector
-      parameters.flatSecondMesh = flatSecondMeshVector
-      parameters.operatorType = from.Operator.valueOf()
-      parameters.isSubtractOperand = isRelVoid
+      let booleanGeometryObject: GeometryObject
 
-      const booleanGeometryObject: GeometryObject = this.conwayModel.getBooleanResult(parameters)
+      try {
+
+        parameters.flatFirstMesh = flatFirstMeshVector
+        parameters.flatSecondMesh = flatSecondMeshVector
+        parameters.operatorType = from.Operator.valueOf()
+        parameters.isSubtractOperand = isRelVoid
+
+        booleanGeometryObject = this.conwayModel.getBooleanResult(parameters)
+
+      } catch ( error ) {
+
+        // The kernel can throw (a CDT failure, or an operand whose topology
+        // was released, conway#818): free what the success path below frees,
+        // rather than leak both operand vectors and a pooled parameter
+        // object per failed boolean.
+        flatFirstMeshVector.delete()
+        flatSecondMeshVector.delete()
+        this.paramsGetBooleanResultPool!.release(parameters)
+
+        throw error
+      }
 
       if (firstMesh.type === CanonicalMeshType.BUFFER_GEOMETRY &&
           secondMesh.type === CanonicalMeshType.BUFFER_GEOMETRY) {
@@ -6798,6 +6849,12 @@ export class IfcGeometryExtraction {
       // listener that cached it (SceneObject.getMeshItem). So it is not
       // freed here but queued for releaseReplacedGeometry, which says when
       // each of those is safe. What the store ends up holding is unchanged.
+      //
+      // Coupling (conway#818): this read only takes the replaced handle's
+      // IDENTITY. A change that instead reuses or clones an earlier
+      // product's stored result here (a #825 fix, say) re-reads canonical
+      // topology the walk may already have released, and has to add a skip
+      // to IfcGeometryExtraction.releaseAddedTopology_.
       const replaced = this.model.geometry.getByLocalID(from.localID)
 
       if (replaced !== void 0 && this.relVoidResults_.has(replaced.geometry)) {
@@ -9508,8 +9565,9 @@ export class IfcGeometryExtraction {
     this.model.releaseMemoizedEntitiesOverBudget()
 
     // Same boundary, for the previous product's canonical topology
-    // (conway#818). No-op unless the walk is recording additions.
-    this.releaseAddedTopology_()
+    // (conway#818). No-op unless the walk is recording additions. Its own
+    // catch: a throw here belongs to the previous product, not this one.
+    this.releaseAddedTopologyGuarded_()
 
     this.scene.clearParentStack()
 
@@ -9933,7 +9991,7 @@ export class IfcGeometryExtraction {
       }
 
       // The last product's additions: no further boundary will take them.
-      this.releaseAddedTopology_()
+      this.releaseAddedTopologyGuarded_()
 
       if ( RegressionCaptureState.memoization !== MemoizationCapture.FULL ) {
         this.model.geometry.deleteTemporaries()
@@ -9976,6 +10034,9 @@ export class IfcGeometryExtraction {
    * missed operand would be a boolean reading a released geometry.
    */
   private prepareTopologyRelease_(): void {
+
+    // The violation counter is process-wide; start this walk's count at 0.
+    this.conwayModel.resetReleasedTopologyViolations()
 
     const operands = new Set< number >()
     const model = this.model
@@ -10027,6 +10088,26 @@ export class IfcGeometryExtraction {
 
     this.booleanOperandLocalIDs_ = operands
     this.model.geometry.recordAdditions( true )
+  }
+
+  /**
+   * {@link releaseAddedTopology_}, with any throw logged rather than
+   * propagated. The only thing that can throw there is `releaseTopology`'s
+   * own reification running out of memory; letting it escape would fail the
+   * NEXT product through its catch (or, after the last product, the whole
+   * walk) for something the previous product's geometry did. A geometry
+   * whose release failed is left as it was, canonical form intact, so the
+   * failure costs memory, not correctness.
+   */
+  private releaseAddedTopologyGuarded_(): void {
+
+    try {
+      this.releaseAddedTopology_()
+    } catch ( error ) {
+      Logger.error(
+          `Canonical topology release failed (conway#818): ${
+            error instanceof Error ? error.message : 'native exception'}` )
+    }
   }
 
   /**
