@@ -25,9 +25,16 @@ DATA;
      W  -  IFCPOLYLINE, no AxisTag              (2000,0) (2000,5000)
      W  C  IFCCIRCLE                            not drawn (skipped)
      W  D  IFCTRIMMEDCURVE trimmed by parameters only: not drawn (skipped)
+     W  F  IFCINDEXEDPOLYCURVE, two IFCLINEINDEX segments sharing a point
+                                                (0,6000) (3000,6000) (3000,8000)
+     W  G  IFCINDEXEDPOLYCURVE with an IFCARCINDEX: not drawn (skipped)
 
    Product #600 is an ordinary block, so the model has a mesh to check grid
-   axes stay out of. */
+   axes stay out of. Product #700 is a block placed ON the grid's own
+   placement chain (#701 is relative to #101), 5000 along the grid's x: its
+   origin is grid-local (5000,0,0), axis A's middle point, so the native
+   placement conway-geom gives the mesh and the one GetGridAxes composes can
+   be compared directly. */
 #1=IFCPROJECT('0gF0kSTOX3ovkcpuOhkPrX',$,'GridAxes',$,$,$,$,(#20),#10);
 #10=IFCUNITASSIGNMENT((#11));
 #11=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
@@ -36,7 +43,7 @@ DATA;
 #22=IFCCARTESIANPOINT((0.,0.,0.));
 #23=IFCDIRECTION((0.,0.,1.));
 #25=IFCDIRECTION((0.,1.,0.));
-#100=IFCGRID('1gF0kSTOX3ovkcpuOhkPrX',$,'Grid',$,$,#101,$,(#110,#120),(#130,#140),(#150,#160,#170),.RECTANGULAR.);
+#100=IFCGRID('1gF0kSTOX3ovkcpuOhkPrX',$,'Grid',$,$,#101,$,(#110,#120),(#130,#140),(#150,#160,#170,#180,#190),.RECTANGULAR.);
 #101=IFCLOCALPLACEMENT(#105,#102);
 #102=IFCAXIS2PLACEMENT3D(#103,#23,#25);
 #103=IFCCARTESIANPOINT((0.,2000.,0.));
@@ -74,11 +81,24 @@ DATA;
 #163=IFCCARTESIANPOINT((0.,0.));
 #170=IFCGRIDAXIS('D',#171,.T.);
 #171=IFCTRIMMEDCURVE(#132,(IFCPARAMETERVALUE(0.)),(IFCPARAMETERVALUE(5000.)),.T.,.PARAMETER.);
+#180=IFCGRIDAXIS('F',#181,.T.);
+#181=IFCINDEXEDPOLYCURVE(#182,(IFCLINEINDEX((1,2)),IFCLINEINDEX((2,3))),$);
+#182=IFCCARTESIANPOINTLIST2D(((0.,6000.),(3000.,6000.),(3000.,8000.)),$);
+#190=IFCGRIDAXIS('G',#191,.T.);
+#191=IFCINDEXEDPOLYCURVE(#192,(IFCARCINDEX((1,2,3))),$);
+#192=IFCCARTESIANPOINTLIST2D(((0.,0.),(1000.,1000.),(2000.,0.)),$);
 #600=IFCBUILDINGELEMENTPROXY('6gF0kSTOX3ovkcpuOhkPrX',$,'Block',$,$,#601,#610,$,.NOTDEFINED.);
 #601=IFCLOCALPLACEMENT($,#21);
 #610=IFCPRODUCTDEFINITIONSHAPE($,$,(#611));
 #611=IFCSHAPEREPRESENTATION(#20,'Body','CSG',(#612));
 #612=IFCBLOCK(#613,1000.,1000.,1000.);
 #613=IFCAXIS2PLACEMENT3D(#22,$,$);
+#700=IFCBUILDINGELEMENTPROXY('7gF0kSTOX3ovkcpuOhkPrX',$,'OnGrid',$,$,#701,#710,$,.NOTDEFINED.);
+#701=IFCLOCALPLACEMENT(#101,#702);
+#702=IFCAXIS2PLACEMENT3D(#703,$,$);
+#703=IFCCARTESIANPOINT((5000.,0.,0.));
+#710=IFCPRODUCTDEFINITIONSHAPE($,$,(#711));
+#711=IFCSHAPEREPRESENTATION(#20,'Body','CSG',(#712));
+#712=IFCBLOCK(#613,1000.,1000.,1000.);
 ENDSEC;
 END-ISO-10303-21;

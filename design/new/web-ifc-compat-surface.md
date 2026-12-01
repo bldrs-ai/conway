@@ -339,8 +339,11 @@ cache) can place the lines without the engine's frame.
 
 Drawn: `IfcPolyline`, `IfcLine` (from `Pnt`, `Dir.Magnitude` long),
 `IfcTrimmedCurve` over a line trimmed by points, `IfcIndexedPolyCurve`
-without segments. Arcs, circles and parameter trims are counted in
-`skippedAxes`. IFC2x3 and IFC4 are covered; IFC4X3 is a follow-up.
+with no segments or `IfcLineIndex` ones. Arcs, circles and parameter trims are
+counted in `skippedAxes`. The `IfcLineIndex` form is the one that matters
+in practice: every axis of the D3D224 shard is one (17 grids, 272 axes, all
+drawn, 54 to 58 m long, in about 20 ms). IFC2x3 and IFC4 are covered;
+IFC4X3 on the IFC4-compatible route should work but is untested.
 
 ## Cross-references / open items
 

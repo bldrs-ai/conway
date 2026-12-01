@@ -6,9 +6,10 @@
 // for a metre model whose grid sits on a single rotated placement.
 import * as fs from 'fs'
 
-import { beforeAll, describe, expect, test } from '@jest/globals'
+import { beforeAll, beforeEach, describe, expect, test } from '@jest/globals'
 
 import { InMemoryStepByteStore } from '../../step/step_buffer_provider'
+import * as glmatrix from 'gl-matrix'
 import { FlatMesh, IfcAPI } from './ifc_api'
 import type { GridAxes } from './grid_axes'
 
@@ -21,6 +22,7 @@ const MAX_RESIDENT_CHUNKS = 3
 
 const GRID = 100
 const BLOCK = 600
+const ON_GRID = 700
 const CLOSE_DIGITS = 9
 
 let api: IfcAPI
@@ -49,11 +51,12 @@ function axesByID(grid: GridAxes): Record<number, object> {
 
 /**
  * @param modelID An open model.
+ * @param on The IfcAPI it is open in.
  * @return {FlatMesh[]} Its meshes, streamed whole.
  */
-function streamAll(modelID: number): FlatMesh[] {
+function streamAll(modelID: number, on: IfcAPI = api): FlatMesh[] {
   const meshes: FlatMesh[] = []
-  api.StreamAllMeshes(modelID, (mesh) => {
+  on.StreamAllMeshes(modelID, (mesh) => {
     meshes.push(mesh)
   })
   return meshes
@@ -86,16 +89,41 @@ const EXPECTED_GRID_AXES = {
   130: {tag: '1', family: 'V', points: [2000, 2000, 0, -3000, 2000, 0]},
   140: {tag: '2', family: 'V', points: [2000, 8000, 0, -3000, 8000, 0]},
   150: {tag: null, family: 'W', points: [1000, 4000, 0, -4000, 4000, 0]},
+  180: {tag: 'F', family: 'W', points: [-5000, 2000, 0, -5000, 5000, 0, -7000, 5000, 0]},
+}
+
+// Without the IFC4-only indexed polycurve F, which the IFC2X3 variant drops.
+const EXPECTED_IFC2X3_AXES = Object.fromEntries(
+    Object.entries(EXPECTED_GRID_AXES).filter(([id]) => id !== '180'))
+
+
+/**
+ * A new, initialised IfcAPI.
+ *
+ * Each test (and each second open of the same bytes within one) gets its
+ * own: re-opening the same file in one IfcAPI after CloseModel streams
+ * all-zero placement transforms on conway main (a pre-existing defect,
+ * whether or not grids are read), which would make every mesh comparison
+ * below compare zeros with zeros.
+ *
+ * @return {Promise<IfcAPI>} The API.
+ */
+async function freshApi(): Promise<IfcAPI> {
+  const fresh = new IfcAPI()
+  await fresh.Init()
+  return fresh
 }
 
 
-beforeAll(async () => {
-  api = new IfcAPI()
-  await api.Init()
+beforeEach(async () => {
+  api = await freshApi()
+}, 120000)
 
+
+beforeAll(() => {
   gridAxesBytes = new Uint8Array(fs.readFileSync('data/grid_axes.ifc'))
   gridPlacementBytes = new Uint8Array(fs.readFileSync('data/grid_placement.ifc'))
-}, 120000)
+})
 
 
 describe('GetGridAxes', () => {
@@ -108,10 +136,10 @@ describe('GetGridAxes', () => {
     expect(grid.expressID).toBe(GRID)
     expect(grid.globalId).toBe('1gF0kSTOX3ovkcpuOhkPrX')
     expect(grid.name).toBe('Grid')
-    // The circle and the parameter-trimmed line.
-    expect(grid.skippedAxes).toBe(2)
+    // The circle, the parameter-trimmed line and the arc-segment polycurve.
+    expect(grid.skippedAxes).toBe(3)
     // U, then V, then W, each in file order.
-    expect(grid.axes.map((axis) => axis.expressID)).toEqual([110, 120, 130, 140, 150])
+    expect(grid.axes.map((axis) => axis.expressID)).toEqual([110, 120, 130, 140, 150, 180])
     expect(axesByID(grid)).toEqual(EXPECTED_GRID_AXES)
 
     api.CloseModel(modelID)
@@ -161,13 +189,17 @@ describe('GetGridAxes', () => {
         .replace('#141=IFCINDEXEDPOLYCURVE(#142,$,$);', '#141=IFCPOLYLINE((#143,#144));')
         .replace('#142=IFCCARTESIANPOINTLIST2D(((6000.,-1000.),(6000.,4000.)),$);',
             '#143=IFCCARTESIANPOINT((6000.,-1000.));\n#144=IFCCARTESIANPOINT((6000.,4000.));')
+        .replace('(#150,#160,#170,#180,#190)', '(#150,#160,#170)')
+        .replace(/^#1[89]\d=.*$/gm, '')
     expect(text).toContain('IFC2X3')
+    expect(text).not.toContain('#181=')
 
     const modelID = api.OpenModel(new Uint8Array(Buffer.from(text, 'latin1')), SETTINGS)
     const grids = await api.GetGridAxes(modelID)
 
     expect(grids).toHaveLength(1)
-    expect(axesByID(grids[0])).toEqual(EXPECTED_GRID_AXES)
+    expect(axesByID(grids[0])).toEqual(EXPECTED_IFC2X3_AXES)
+    expect(grids[0].skippedAxes).toBe(2)
 
     api.CloseModel(modelID)
   })
@@ -187,17 +219,22 @@ describe('GetGridAxes', () => {
   })
 
   test('stays out of the mesh outputs, and leaves them as they were', async () => {
-    const plain = api.OpenModel(gridAxesBytes, SETTINGS)
-    const plainMeshes = streamAll(plain)
-    api.CloseModel(plain)
+    const plainApi = await freshApi()
+    const plain = plainApi.OpenModel(gridAxesBytes, SETTINGS)
+    const plainMeshes = streamAll(plain, plainApi)
+    plainApi.CloseModel(plain)
+    // Real placements, not the zeros a re-open gives (see freshApi): block
+    // #600 sits at its centre, (0.5, 0.5, -0.5) m in the rendered frame.
+    const block = plainMeshes.find((mesh) => mesh.expressID === BLOCK)!
+    expect(Array.from(block.geometries.get(0).flatTransformation).slice(12, 15)).toEqual([0.5, 0.5, -0.5])
 
     const modelID = api.OpenModel(gridAxesBytes, SETTINGS)
     const grids = await api.GetGridAxes(modelID)
     const meshes = streamAll(modelID)
     await api.GetGridAxes(modelID)
 
-    // The block is the only mesh: no grid or grid axis is ever one.
-    expect(meshes.map((mesh) => mesh.expressID)).toEqual([BLOCK])
+    // The blocks are the only meshes: no grid or grid axis is ever one.
+    expect(meshes.map((mesh) => mesh.expressID).sort()).toEqual([BLOCK, ON_GRID])
     const gridIDs = new Set([GRID, ...grids.flatMap((grid) => grid.axes.map((axis) => axis.expressID))])
     expect(meshes.some((mesh) => gridIDs.has(mesh.expressID))).toBe(false)
     // A read before and after the stream changes none of it.
@@ -235,6 +272,104 @@ describe('GetGridAxes', () => {
     expect(rendered[0]).toBeCloseTo(1, CLOSE_DIGITS)
     expect(rendered[1]).toBeCloseTo(0, CLOSE_DIGITS)
     expect(rendered[2]).toBeCloseTo(-2, CLOSE_DIGITS)
+
+    api.CloseModel(modelID)
+  })
+
+  // Reviewer's point on #828: the expectations above are hand-computed, so a
+  // composer error shared with spatial_imposter would pass them. Product
+  // #700 is placed on the grid's own placement chain, so the native
+  // placement conway-geom gives its mesh and the one GetGridAxes composes
+  // must agree, whatever the chain is.
+  test.each([
+    ['as authored', (text: string) => text],
+    ['with a skewed Axis and RefDirection', (text: string) => text
+        .replace('#102=IFCAXIS2PLACEMENT3D(#103,#23,#25);', '#102=IFCAXIS2PLACEMENT3D(#103,#26,#27);')
+        .replace('#25=IFCDIRECTION((0.,1.,0.));',
+            '#25=IFCDIRECTION((0.,1.,0.));\n#26=IFCDIRECTION((0.2,-0.1,1.));\n' +
+            '#27=IFCDIRECTION((0.3,1.,0.4));')],
+  ])('places the grid where conway-geom places a product on its chain (%s)', async (_label, edit) => {
+    const text = edit(Buffer.from(gridAxesBytes).toString('latin1'))
+    const modelID = api.OpenModel(new Uint8Array(Buffer.from(text, 'latin1')), SETTINGS)
+    // Products #600 and #700 are the same block, so their meshes share one
+    // local centre c: M600 = A * T(c) (#600's placement is the identity) and
+    // M700 = A * P * T(c), P being #700's native placement. So
+    // M700 * inverse(M600) = A * P * inverse(A), and the product's origin is
+    // rendered at A * P * 0 = (M700 * inverse(M600)) * (A * 0).
+    // Copied in the callback: a placement's transform is only guaranteed
+    // while the stream hands it over.
+    const transforms = new Map<number, Float64Array>()
+    api.StreamAllMeshes(modelID, (mesh) => {
+      transforms.set(mesh.expressID, Float64Array.from(mesh.geometries.get(0).flatTransformation))
+    })
+    // gl-matrix's own functions over float64 storage (its mat4 type is
+    // float32, but the arithmetic is the array's).
+    const f64 = () => new Float64Array(16) as unknown as glmatrix.mat4
+    const matrixOf = (expressID: number) => transforms.get(expressID) as unknown as glmatrix.mat4
+    const relative = glmatrix.mat4.multiply(
+        f64(), matrixOf(ON_GRID), glmatrix.mat4.invert(f64(), matrixOf(BLOCK))!)
+    const a = api.GetAppliedCoordinationMatrix(modelID)
+    const productOrigin = [0, 1, 2].map((k) =>
+      relative[k] * a[12] + relative[4 + k] * a[13] + relative[8 + k] * a[14] + relative[12 + k])
+
+    // Axis A's middle point is grid-local (5000, 0, 0), the product's origin.
+    const [grid] = await api.GetGridAxes(modelID)
+    const [x, y, z] = grid.axes[0].points.slice(3, 6)
+    const gridPoint = [0, 1, 2].map((k) => a[k] * x + a[4 + k] * y + a[8 + k] * z + a[12 + k])
+
+    // Metres, composed in float64: agree to a hundredth of a millimetre.
+    for (let k = 0; k < 3; k++) {
+      expect(gridPoint[k]).toBeCloseTo(productOrigin[k], 5)
+    }
+
+    api.CloseModel(modelID)
+  })
+
+  test('leaves no pins and no extra residency behind on a spilled source', async () => {
+    const modelID = api.OpenModel(gridAxesBytes, SETTINGS)
+    api.SpillModelSource(
+        modelID, new InMemoryStepByteStore(gridAxesBytes), CHUNK_BYTES, MAX_RESIDENT_CHUNKS)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const provider = (api.getPassthrough(modelID) as any).model[0].bufferProvider_
+
+    for (let i = 0; i < 3; i++) {
+      expect((await api.GetGridAxes(modelID))[0].axes).toHaveLength(6)
+      // Every chunk the closure pinned is unpinned again, so the LRU can
+      // evict it, and residency is trimmed back to the cap as the read
+      // returns.
+      expect(provider.ensurePins_.size).toBe(0)
+      expect(provider.residentChunkCount).toBeLessThanOrEqual(MAX_RESIDENT_CHUNKS)
+    }
+
+    api.CloseModel(modelID)
+  })
+
+  test('reads correctly while the async pump runs on a spilled source, and leaves it unchanged', async () => {
+    const plainApi = await freshApi()
+    const plain = plainApi.OpenModel(gridAxesBytes, SETTINGS)
+    const expected = await plainApi.GetGridAxes(plain)
+    const plainMeshes: FlatMesh[] = []
+    await plainApi.StreamAllMeshesAsync(plain, (mesh) => {
+      plainMeshes.push(mesh)
+    })
+    plainApi.CloseModel(plain)
+    expect(meshSignature(plainMeshes)).toContain('0.5,0.5,-0.5')
+
+    const modelID = api.OpenModel(gridAxesBytes, SETTINGS)
+    api.SpillModelSource(
+        modelID, new InMemoryStepByteStore(gridAxesBytes), CHUNK_BYTES, MAX_RESIDENT_CHUNKS)
+    const meshes: FlatMesh[] = []
+    const pump = api.StreamAllMeshesAsync(modelID, (mesh) => {
+      meshes.push(mesh)
+    })
+    // Eight reads interleaved with the pump's own pages.
+    const reads = Array.from({length: 8}, () => api.GetGridAxes(modelID))
+    const [answers] = await Promise.all([Promise.all(reads), pump])
+
+    for (const answer of answers) {
+      expect(answer).toEqual(expected)
+    }
+    expect(meshSignature(meshes)).toBe(meshSignature(plainMeshes))
 
     api.CloseModel(modelID)
   })

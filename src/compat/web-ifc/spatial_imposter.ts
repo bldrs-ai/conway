@@ -584,6 +584,11 @@ export async function placementTransform_(
     cache.set( placementLocalID, world )
     return world
   } catch {
+    // Any failure, a source read included, reads as "no placement" here:
+    // the imposters are preview scenery that must never break an open.
+    // grid_axes.ts calls this with the grid's whole forward closure pinned
+    // resident (ensure_ then reads nothing), so a StepSourceReadError cannot
+    // arise on that path; its own reads around this rethrow one.
     return
   }
 }

@@ -8,6 +8,7 @@ import {
   IfcGridAxis,
   IfcIndexedPolyCurve,
   IfcLine,
+  IfcLineIndex,
   IfcPolyline,
   IfcProductRepresentation,
   IfcRepresentationMap,
@@ -52,7 +53,9 @@ import { placementTransform_ } from './spatial_imposter'
  *     file gives, and it is what the exporters that write one put there.
  *   - IfcTrimmedCurve over an IfcLine, trimmed by IfcCartesianPoint: the
  *     two trim points.
- *   - IfcIndexedPolyCurve without Segments: its point list in order.
+ *   - IfcIndexedPolyCurve, with no Segments or with IfcLineIndex ones: its
+ *     points in segment order (the form real exports write; see
+ *     indexedPolyCurvePoints_).
  *
  * Anything else (circles and arcs of a radial grid, parameter trims,
  * indexed curves with arc segments) is counted in `skippedAxes`, warned
@@ -297,7 +300,7 @@ async function gridRecord_(
     Logger.warning(
         `GetGridAxes: ${skippedAxes} grid axis curve(s) are not drawn ` +
         '(only polylines, lines, point-trimmed lines and indexed polycurves ' +
-        'without arc segments are)', grid.expressID )
+        'of line segments are)', grid.expressID )
   }
 
   return {
@@ -372,18 +375,69 @@ function axisCurvePoints_( curve: IfcCurve ): number[] | undefined {
 
   } else if ( curve instanceof IfcIndexedPolyCurve ) {
 
-    const list = curve.Points
-
-    if ( curve.Segments === null &&
-        ( list instanceof IfcCartesianPointList2D ||
-          list instanceof IfcCartesianPointList3D ) ) {
-      points = list.CoordList.flatMap( xyz_ )
-    }
+    points = indexedPolyCurvePoints_( curve )
   }
 
   // eslint-disable-next-line no-magic-numbers
   if ( points === void 0 || points.length < 6 || !points.every( Number.isFinite ) ) {
     return
+  }
+
+  return points
+}
+
+
+/**
+ * An IfcIndexedPolyCurve's points, in segment order.
+ *
+ * Without Segments, the point list is the polyline. With them, each
+ * IfcLineIndex lists 1-based indices into it, and consecutive segments share
+ * their end point, which is written once. This is the form Revit and Tekla
+ * IFC4 exports write grid axes in: one `IFCLINEINDEX((1,2))` over a two-point
+ * list (every axis of the D3D224 shard, 272 of them). An IfcArcIndex segment
+ * leaves the whole axis undrawn, as an arc axis is elsewhere.
+ *
+ * @param curve The indexed poly curve.
+ * @return {number[] | undefined} `[x, y, z, …]`, or undefined.
+ */
+function indexedPolyCurvePoints_( curve: IfcIndexedPolyCurve ): number[] | undefined {
+
+  const list = curve.Points
+
+  if ( !( list instanceof IfcCartesianPointList2D ||
+      list instanceof IfcCartesianPointList3D ) ) {
+    return
+  }
+
+  const coordinates = list.CoordList
+  const segments = curve.Segments
+
+  if ( segments === null ) {
+    return coordinates.flatMap( xyz_ )
+  }
+
+  const points: number[] = []
+  let last = -1
+
+  for ( const segment of segments ) {
+
+    if ( !( segment instanceof IfcLineIndex ) ) {
+      return
+    }
+
+    for ( const oneBased of segment.Value ) {
+
+      const coordinate = coordinates[ oneBased - 1 ]
+
+      if ( coordinate === void 0 ) {
+        return
+      }
+
+      if ( oneBased !== last ) {
+        points.push( ...xyz_( coordinate ) )
+        last = oneBased
+      }
+    }
   }
 
   return points
