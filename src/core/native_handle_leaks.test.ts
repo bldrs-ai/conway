@@ -517,6 +517,89 @@ describe( 'a replaced rel-void result outlives its product (conway#816)', () => 
     expect( ( resultB as any ).isDeleted() ).toBe( false )
   } )
 
+  test( 'freed at the replacement on a walk with no scene listener (conway#827)', () => {
+    // The whole-model walk hands meshes to nobody while it runs, so with no
+    // listener attached nothing can hold wall A's result once wall B's
+    // replaces it. Freed there, not queued to the walk's end: queued, a
+    // model's replaced results all stay live at once and set the wasm
+    // heap's high-water (D3D224: 429 MB against 357.5).
+    const input = new ParsingBuffer( fs.readFileSync( 'data/native_handle_leaks.ifc' ) )
+    const parser = IfcStepParser.Instance
+    const [ header ] = parser.parseHeader( input )
+    const [ , model ] = parser.parseDataToModelForHeader( header, input )
+    const extraction = new IfcGeometryExtraction( geometry, model! )
+    // Express ID in data/native_handle_leaks.ifc.
+    const SHARED_BODY_EXPRESS_ID = 112
+    const SHARED_BODY = model!.resolveExpressID( SHARED_BODY_EXPRESS_ID )!
+
+    // Every handle the store held under the shared item, in order, and the
+    // queue's length at every tick — sampled between products, while the
+    // walk is still running.
+    const stored: any[] = []
+    const freedDuringWalk = new Set< any >()
+    let maxQueued = 0
+
+    const sample = () => {
+      const current = model!.geometry.getByLocalID( SHARED_BODY )?.geometry
+
+      if ( current !== void 0 && stored[ stored.length - 1 ] !== current ) {
+        stored.push( current )
+      }
+
+      for ( const handle of stored ) {
+        if ( handle.isDeleted() ) {
+          freedDuringWalk.add( handle )
+        }
+      }
+
+      maxQueued = Math.max( maxQueued, ( extraction as any ).replacedRelVoidResults_.length )
+    }
+
+    extraction.extractIFCGeometryData( sample )
+
+    // Wall B's result replaced wall A's...
+    expect( stored.length ).toBe( 2 )
+    // ...and A's was freed before the walk ended, never queued.
+    expect( maxQueued ).toBe( 0 )
+    expect( freedDuringWalk.has( stored[ 0 ] ) ).toBe( true )
+    expect( stored[ 1 ].isDeleted() ).toBe( false )
+    expect( stored[ 1 ].getVertexCount() ).toBeGreaterThan( 0 )
+  } )
+
+  test( 'a finished walk leaves the demand path deferring (conway#827)', () => {
+    // The walk's depth count must close when it ends: left open, the demand
+    // calls below would free wall A's result at the replacement, while a
+    // pump batch could still hold it.
+    const input = new ParsingBuffer( fs.readFileSync( 'data/native_handle_leaks.ifc' ) )
+    const parser = IfcStepParser.Instance
+    const [ header ] = parser.parseHeader( input )
+    const [ , model ] = parser.parseDataToModelForHeader( header, input )
+    const extraction = new IfcGeometryExtraction( geometry, model! )
+    const resolve = ( expressID: number ) => model!.resolveExpressID( expressID )!
+
+    // Express IDs in data/native_handle_leaks.ifc.
+    const WALL_A = 100
+    const WALL_B = 102
+    const SHARED_BODY = 112
+
+    extraction.extractIFCGeometryData()
+    extraction.prepareDemandExtraction()
+
+    expect( extraction.extractProductGeometryByLocalID( resolve( WALL_A ) ) ).toBe( true )
+
+    const resultA = model!.geometry.getByLocalID( resolve( SHARED_BODY ) )!.geometry
+
+    expect( extraction.extractProductGeometryByLocalID( resolve( WALL_B ) ) ).toBe( true )
+
+    expect( model!.geometry.getByLocalID( resolve( SHARED_BODY ) )!.geometry ).not.toBe( resultA )
+    expect( ( resultA as any ).isDeleted() ).toBe( false )
+    expect( ( extraction as any ).replacedRelVoidResults_ ).toContain( resultA )
+
+    extraction.releaseReplacedGeometry()
+
+    expect( ( resultA as any ).isDeleted() ).toBe( true )
+  } )
+
   test( 'kept while a scene listener is attached, freed once it is gone', () => {
     // A listener may cache a heap view of a mesh it was handed
     // (SceneObject.getMeshItem), and is not re-notified on replacement.
