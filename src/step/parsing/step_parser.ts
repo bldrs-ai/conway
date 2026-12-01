@@ -8,6 +8,7 @@ import {
   EncodedUnicodeCharacter as EncodedAsciiCharacter,
   encodeToken,
 } from '../../parsing/token_parsing'
+import { ColumnarIndexSink, StepIndexColumns } from './columnar_index'
 import { RecordEventHandler } from './record_event'
 import StepAttributeMap, { ATTRIBUTE_PARSE_TYPE } from './step_attribute_map'
 import StepCommentParser from './step_comment_parser'
@@ -462,13 +463,18 @@ export default class StepParser<TypeIDType> extends StepHeaderParser {
    * @param input The input parsing buffer, in the data section.
    * @param onProgress Optional byte-cursor progress callback, invoked
    * roughly every PARSE_PROGRESS_ELEMENT_MASK + 1 elements.
+   * @param sink Optional index sink. With one, top-level entries go to the
+   * sink and the returned `StepIndex.elements` stays empty — the resident
+   * `parseDataToModel` paths pass a `ColumnarIndexSink` so no per-record
+   * object array is held for the length of the parse (conway#814).
    * @return {BlockParseResult} The parsing result, including the index and result enum.
    */
   public parseDataBlock(
       input: ParsingBuffer,
-      onProgress?: ParseProgressCallback ): BlockParseResult<TypeIDType> {
+      onProgress?: ParseProgressCallback,
+      sink?: StepIndexSink<TypeIDType> ): BlockParseResult<TypeIDType> {
 
-    const parser = this.parseDataBlockIncremental( input )
+    const parser = this.parseDataBlockIncremental( input, void 0, void 0, sink )
 
     while ( true ) {
 
@@ -602,16 +608,18 @@ export default class StepParser<TypeIDType> extends StepHeaderParser {
    * @param input The input parsing buffer, in the data section.
    * @param onProgress Optional byte-cursor progress callback.
    * @param yieldIntervalMs Minimum ms between event-loop yields.
+   * @param sink Optional index sink, as for {@link parseDataBlock}.
    * @return {Promise<BlockParseResult>} The parsing result, including the
    * index and result enum.
    */
   public async parseDataBlockAsync(
       input: ParsingBuffer,
       onProgress?: ParseProgressCallback,
-      yieldIntervalMs: number = DEFAULT_PARSE_YIELD_INTERVAL_MS ):
+      yieldIntervalMs: number = DEFAULT_PARSE_YIELD_INTERVAL_MS,
+      sink?: StepIndexSink<TypeIDType> ):
       Promise<BlockParseResult<TypeIDType>> {
 
-    const parser = this.parseDataBlockIncremental( input )
+    const parser = this.parseDataBlockIncremental( input, void 0, void 0, sink )
 
     let lastYield = Date.now()
 
@@ -632,6 +640,62 @@ export default class StepParser<TypeIDType> extends StepHeaderParser {
         lastYield = Date.now()
       }
     }
+  }
+
+  /**
+   * Parse a resident data block straight into the columnar index — what
+   * every resident `parseDataToModel` builds its model from (conway#814).
+   *
+   * The object form (`parseDataBlock` with no sink) keeps one
+   * `StepIndexEntry` per top-level record in `StepIndex.elements` until the
+   * parse ends, and the model constructor only then packs them into its
+   * columns. On a 900 MB IFC that is ~800 MB of short-lived objects, and a
+   * resident load goes from the parse straight into geometry without a
+   * major GC in between, so V8 keeps those pages committed through the
+   * geometry peak (+683 MB peak RSS on PSB900, +180 MB on DSA2). Through
+   * the sink each entry dies young unless it carries inline entities or a
+   * multi-mapping, exactly as on the streamed and windowed opens.
+   *
+   * The columns are the ones the object path would have packed —
+   * `ColumnarIndexSink` unfolds inline entities in `StepModelBase`'s order
+   * and keeps the same complex entries — so local IDs, and with them every
+   * geometry digest, are unchanged. On a syntax error the index holds the
+   * records parsed before it, as the object path's `elements` did.
+   *
+   * @param input The input parsing buffer, in the data section.
+   * @param onProgress Optional byte-cursor progress callback.
+   * @return {[StepIndexColumns, ParseResult]} The columnar index and the
+   * parse result.
+   */
+  public parseDataBlockToColumns(
+      input: ParsingBuffer,
+      onProgress?: ParseProgressCallback ): [StepIndexColumns<TypeIDType & number>, ParseResult] {
+
+    const sink = new ColumnarIndexSink<TypeIDType & number>()
+    const [, result] = this.parseDataBlock( input, onProgress, sink )
+
+    return [sink.finalize(), result]
+  }
+
+  /**
+   * Cooperative twin of {@link parseDataBlockToColumns}, over
+   * {@link parseDataBlockAsync}.
+   *
+   * @param input The input parsing buffer, in the data section.
+   * @param onProgress Optional byte-cursor progress callback.
+   * @return {Promise<[StepIndexColumns, ParseResult]>} The columnar index
+   * and the parse result.
+   */
+  public async parseDataBlockToColumnsAsync(
+      input: ParsingBuffer,
+      onProgress?: ParseProgressCallback ):
+      Promise<[StepIndexColumns<TypeIDType & number>, ParseResult]> {
+
+    const sink = new ColumnarIndexSink<TypeIDType & number>()
+    const [, result] = await this.parseDataBlockAsync(
+        input, onProgress, DEFAULT_PARSE_YIELD_INTERVAL_MS, sink )
+
+    return [sink.finalize(), result]
   }
 
   /**

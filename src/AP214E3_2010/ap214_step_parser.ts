@@ -40,9 +40,10 @@ export default class AP214StepParser extends StepParser< EntityTypesAP214 > {
   public parseDataToModel(
       input: ParsingBuffer,
       onProgress?: ParseProgressCallback ): [ParseResult, AP214StepModel | undefined] {
-    const [itemIndex, parseResult] = this.parseDataBlock( input, onProgress )
+    // Columnar, so no per-record object array outlives the parse (conway#814).
+    const [columns, parseResult] = this.parseDataBlockToColumns( input, onProgress )
 
-    return [parseResult, new AP214StepModel( input.buffer, itemIndex.elements )]
+    return [parseResult, new AP214StepModel( input.buffer, columns )]
   }
 
   /**
@@ -58,8 +59,8 @@ export default class AP214StepParser extends StepParser< EntityTypesAP214 > {
       input: ParsingBuffer,
       onProgress?: ParseProgressCallback ):
       Promise<[ParseResult, AP214StepModel | undefined]> {
-    const [itemIndex, parseResult] = await this.parseDataBlockAsync( input, onProgress )
+    const [columns, parseResult] = await this.parseDataBlockToColumnsAsync( input, onProgress )
 
-    return [parseResult, new AP214StepModel( input.buffer, itemIndex.elements )]
+    return [parseResult, new AP214StepModel( input.buffer, columns )]
   }
 }

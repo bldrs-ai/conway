@@ -40,9 +40,10 @@ export default class Ifc4x3StepParser extends StepParser< EntityTypesIfc4x3 > {
   public parseDataToModel(
       input: ParsingBuffer,
       onProgress?: ParseProgressCallback ): [ParseResult, Ifc4x3StepModel | undefined] {
-    const [itemIndex, parseResult] = this.parseDataBlock( input, onProgress )
+    // Columnar, so no per-record object array outlives the parse (conway#814).
+    const [columns, parseResult] = this.parseDataBlockToColumns( input, onProgress )
 
-    return [parseResult, new Ifc4x3StepModel( input.buffer, itemIndex.elements )]
+    return [parseResult, new Ifc4x3StepModel( input.buffer, columns )]
   }
 
   /**
@@ -58,8 +59,8 @@ export default class Ifc4x3StepParser extends StepParser< EntityTypesIfc4x3 > {
       input: ParsingBuffer,
       onProgress?: ParseProgressCallback ):
       Promise<[ParseResult, Ifc4x3StepModel | undefined]> {
-    const [itemIndex, parseResult] = await this.parseDataBlockAsync( input, onProgress )
+    const [columns, parseResult] = await this.parseDataBlockToColumnsAsync( input, onProgress )
 
-    return [parseResult, new Ifc4x3StepModel( input.buffer, itemIndex.elements )]
+    return [parseResult, new Ifc4x3StepModel( input.buffer, columns )]
   }
 }
