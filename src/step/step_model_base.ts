@@ -312,6 +312,18 @@ implements Iterable<BaseEntity>, Model {
    */
   public memoizationPinAfterReleases: number = MEMOIZATION_PIN_AFTER_RELEASES
 
+  /**
+   * Schema type IDs whose entities are never pinned by
+   * {@link memoizationPinAfterReleases}: released every time, however often
+   * they come back (conway#824). Pinning is for the shared working set
+   * (directions, styles, materials, placements). An entity whose decoded
+   * fields hold a large per-entity graph, like an IFC product's
+   * representation, must not be pinned just because several readers
+   * touched it (the index-time tree, the pump's worklist, its extraction):
+   * pinned, it would keep that whole graph for the model's life.
+   */
+  public memoizationPinExemptTypeIDs?: ReadonlySet< number >
+
   // Open bounded-memoization scopes (beginBoundedMemoization), and whether
   // the outermost one set the budget and so owns restoring it.
   private boundedMemoizationDepth_ = 0
@@ -946,7 +958,7 @@ implements Iterable<BaseEntity>, Model {
 
         const releases = counts[ localID ]
 
-        if ( releases >= pinAfter ) {
+        if ( releases >= pinAfter && !this.isPinExempt_( localID ) ) {
           continue
         }
 
@@ -957,6 +969,25 @@ implements Iterable<BaseEntity>, Model {
         descriptor.entity = void 0
       }
     }
+  }
+
+  /**
+   * Whether a local ID's type is in {@link memoizationPinExemptTypeIDs}.
+   *
+   * @param localID The local ID.
+   * @return {boolean} True if it is never pinned.
+   */
+  private isPinExempt_( localID: number ): boolean {
+
+    const exempt = this.memoizationPinExemptTypeIDs
+
+    if ( exempt === void 0 ) {
+      return false
+    }
+
+    const typeID = this.typeIDOf( localID )
+
+    return typeID !== void 0 && exempt.has( typeID )
   }
 
   /**

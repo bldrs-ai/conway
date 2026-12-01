@@ -194,13 +194,20 @@ describe( 'geometry extraction bounds entity memoization (conway#821)', () => {
    * @param options How: `stubRelease` turns the release off (the unbounded
    * baseline), `async` opens over a store (OpenModelStream on an async-only
    * store, so the async pump's paging awaits sit inside its scope) and pumps
-   * with ExtractGeometryBatchAsync, `treeFirst` reads the spatial tree in
-   * 'names' mode before the first batch, as Share does at the index.
+   * with ExtractGeometryBatchAsync, `treeReads` reads the spatial tree in
+   * 'names' mode that many times before the first batch, as Share does at
+   * the index, and `treeConcurrent` starts one tree read with the first
+   * pump call and lets the two run together.
    * @return {Promise<object>} Streamed meshes, live memos, memoized
-   * products, and the budget seen after each call.
+   * products, products holding a decoded representation, and the budget
+   * seen after each call.
    */
   async function pumpIndex(
-      options: { stubRelease?: boolean, async?: boolean, treeFirst?: boolean } ) {
+      options: {
+        stubRelease?: boolean,
+        async?: boolean,
+        treeReads?: number,
+        treeConcurrent?: boolean } ) {
 
     const stub = options.stubRelease === true ?
       jest.spyOn( StepModelBase.prototype, 'releaseMemoizedEntitiesOverBudget' )
@@ -219,14 +226,15 @@ describe( 'geometry extraction bounds entity memoization (conway#821)', () => {
         await api.OpenModelStreamed( bytes, settings )
       const model = ( api as any ).models.get( modelID ).model[ 0 ]
 
-      // Pinning keeps the memo of an entity released three times, products
-      // included, whichever scope read it; with it off, a product memoized
-      // after the pump can only have been read outside every scope.
-      model.memoizationPinAfterReleases = 255
-
-      if ( options.treeFirst === true ) {
+      // Default pinning: products are exempt from it (the tree, the
+      // worklist and the extraction each release them), so a product still
+      // memoized after the pump was read outside every scope.
+      for ( let read = 0; read < ( options.treeReads ?? 0 ); ++read ) {
         await api.properties.getSpatialStructure( modelID, 'names' )
       }
+
+      const concurrentTree = options.treeConcurrent === true ?
+        api.properties.getSpatialStructure( modelID, 'names' ) : void 0
 
       const meshes: string[] = []
       const budgetsBetweenCalls: unknown[] = []
@@ -254,19 +262,27 @@ describe( 'geometry extraction bounds entity memoization (conway#821)', () => {
         }
       }
 
+      await concurrentTree
+
       let products = 0
+      let withRepresentation = 0
 
       for ( const descriptor of model.descriptorCache_ ) {
         if ( descriptor?.entity instanceof IfcProduct ) {
           ++products
+
+          if ( ( descriptor.entity as any ).Representation_ !== void 0 ) {
+            ++withRepresentation
+          }
         }
       }
 
       const memos = liveMemos( model )
+      const budgetAfter = model.memoizationBudget
 
       api.CloseModel( modelID )
 
-      return { meshes, memos, products, budgetsBetweenCalls }
+      return { meshes, memos, products, withRepresentation, budgetsBetweenCalls, budgetAfter }
 
     } finally {
       stub?.mockRestore()
@@ -299,15 +315,29 @@ describe( 'geometry extraction bounds entity memoization (conway#821)', () => {
     expect( bounded.budgetsBetweenCalls.every( ( budget ) => budget === void 0 ) ).toBe( true )
   } )
 
-  test( 'IFC: the tree read at the index leaves no product memoized for the pump', async () => {
+  test.each( [ 1, 2 ] )( 'IFC: %i tree read(s) at the index leave no product holding its ' +
+      'representation after the pump', async ( treeReads ) => {
     // Share reads the 'names' tree at the index, between pump calls, where
-    // no pump scope is open. A product it memoized there would stay
-    // memoized, and the pump would decode its representation graph onto
-    // it for the model's life.
-    const run = await pumpIndex( { async: true, treeFirst: true } )
+    // no pump scope is open. A product it memoized there, or one pinned
+    // because the tree, the worklist and its extraction each released it,
+    // would stay memoized, with the representation graph the pump decodes
+    // onto it, for the model's life.
+    const run = await pumpIndex( { async: true, treeReads } )
 
     expect( run.meshes.length ).toBeGreaterThan( 0 )
     expect( run.products ).toBe( 0 )
+    expect( run.withRepresentation ).toBe( 0 )
+  } )
+
+  test( 'IFC: a tree read running alongside the pump leaves no product memoized', async () => {
+    // The two scopes overlap without nesting; whichever closes first must
+    // not take the budget from the other.
+    const run = await pumpIndex( { async: true, treeConcurrent: true } )
+
+    expect( run.meshes.length ).toBeGreaterThan( 0 )
+    expect( run.products ).toBe( 0 )
+    expect( run.withRepresentation ).toBe( 0 )
+    expect( run.budgetAfter ).toBeUndefined()
   } )
 
   test( 'overlapping scopes: the budget stays until the last one closes', () => {

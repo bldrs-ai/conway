@@ -12,6 +12,7 @@ import IfcStepExternalMapping from './ifc_step_external_mapping'
 import IfcModelCurves from './ifc_model_curves'
 import { CsgMemoization } from '../core/csg_operations'
 import { IfcMaterialCache } from './ifc_material_cache'
+import { IfcProduct } from './ifc4_gen'
 import { StepBufferProvider } from '../step/step_buffer_provider'
 
 
@@ -20,6 +21,9 @@ const indexerInstance = new StepTypeIndexer< EntityTypesIfc >( EntityTypesIfcCou
 /**
  * Represents an IFC model deserialized from step.
  */
+/** IfcProduct and its subtypes, built on first use. */
+let PRODUCT_TYPE_IDS: ReadonlySet< number > | undefined
+
 export default class IfcStepModel extends StepModelBase< EntityTypesIfc > {
 
   public readonly typeIndex: MultiIndexSet< EntityTypesIfc >
@@ -52,5 +56,12 @@ export default class IfcStepModel extends StepModelBase< EntityTypesIfc > {
     super( SchemaIfc, buffer, elementIndex, provider )
 
     this.typeIndex = indexerInstance.createFor( elementIndex )
+
+    // A product's decoded fields hold its whole representation graph, and
+    // several readers touch every product (the index-time tree, the demand
+    // pump's worklist, its extraction), so pinning would keep that graph for
+    // the model's life (conway#824). IFC's generated `query` is the full
+    // subtype closure.
+    this.memoizationPinExemptTypeIDs = PRODUCT_TYPE_IDS ??= new Set( IfcProduct.query )
   }
 }

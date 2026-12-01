@@ -9766,7 +9766,6 @@ export class IfcGeometryExtraction {
     let result: ExtractResult = ExtractResult.INCOMPLETE
 
     const previousMemoizationState = this.model.elementMemoization
-    const previousMemoizationBudget = this.model.memoizationBudget
 
     try {
 
@@ -9782,8 +9781,10 @@ export class IfcGeometryExtraction {
       // Under the threshold, memoize within a product and release at the
       // next product boundary (extractProductGeometry), rather than keep
       // every entity the walk touches until invalidate — see
-      // GEOMETRY_MEMOIZATION_BUDGET for why the budget is zero.
-      this.model.memoizationBudget = GEOMETRY_MEMOIZATION_BUDGET
+      // GEOMETRY_MEMOIZATION_BUDGET for why the budget is zero. One scope
+      // for the whole walk, through the same counted mechanism every other
+      // reader uses (StepModelBase.beginBoundedMemoization).
+      this.model.beginBoundedMemoization( GEOMETRY_MEMOIZATION_BUDGET )
 
       this.prepareExtractionMaps_()
 
@@ -9887,7 +9888,7 @@ export class IfcGeometryExtraction {
       return [result, this.scene]
     } finally {
       this.model.elementMemoization = previousMemoizationState
-      this.model.memoizationBudget = previousMemoizationBudget
+      this.model.endBoundedMemoization()
 
       // The walk is over (or abandoned), so no product's mesh is in flight.
       this.releaseReplacedGeometry()
