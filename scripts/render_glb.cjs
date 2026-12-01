@@ -33,9 +33,13 @@
  * Pair mode renders both sides with ONE camera framed on the union of
  * the two bounding boxes (writes <outPrefix>-before.png and
  * <outPrefix>-after.png). That shared framing is the point: a geometry
- * regression that moves the bounds (e.g. a stray spike) shows up as an
- * obvious scale/shape difference instead of two individually auto-fit,
- * incomparable images.
+ * regression that moves the bounds shows up as an obvious scale/shape
+ * difference instead of two individually auto-fit, incomparable images.
+ *
+ * The bounds ignore FAR outliers (robustProjectedBounds, conway#810), so
+ * one stray spike can't shrink the whole model to a dot. A side with
+ * geometry outside the frame is drawn with a red border instead, and its
+ * outside vertex count is in the pair's stdout JSON.
  */
 'use strict'
 
@@ -315,6 +319,138 @@ function projectedBounds(tris, basis) {
     if (py > bounds.maxY) bounds.maxY = py
   }
   return bounds
+}
+
+// Outlier-robust framing (conway#810). A single primitive authored or
+// emitted ±7.8e12 out (D3D224's unbounded IfcVoidingFeature wedges) used to
+// set the camera on its own and shrink everything else below a pixel, so
+// both sides of the pair rendered as background — the diff showed nothing,
+// not the spike. Framing now drops only FAR outliers: projected vertex
+// positions beyond FRAME_FENCE core spans outside the
+// [FRAME_QUANTILE, 1 - FRAME_QUANTILE] core of the model. Everything inside
+// that fence still frames exactly as before, so a model with no far outlier
+// renders byte-identically to the old min/max framing.
+//
+// A spike still has to read as a difference, which was the reason for the
+// union camera: any side with geometry outside the final frame gets
+// OUTSIDE_BORDER_PX of OUTSIDE_COLOR around the image. The border is in the
+// pixels, so diffPixels counts a spike that appears or disappears.
+const FRAME_QUANTILE = 0.001
+const FRAME_FENCE = 3
+// Quantiles come from a deterministic stride sample of at most this many
+// vertices: D3D224 has ~50M, and a full sort per axis would dominate.
+const FRAME_SAMPLE = 1000000
+const OUTSIDE_BORDER_PX = 4
+const OUTSIDE_COLOR = [220, 40, 40]
+
+/**
+ * Projected bounds of the triangle soup, ignoring far outliers.
+ *
+ * @param {Float64Array} tris world-space soup (9 numbers per triangle)
+ * @param {object} basis camera basis
+ * @returns {object} projected-plane bounds, as projectedBounds
+ */
+function robustProjectedBounds(tris, basis) {
+  const vertexCount = tris.length / 3
+  if (vertexCount === 0) {
+    return projectedBounds(tris, basis)
+  }
+  const stride = Math.max(1, Math.floor(vertexCount / FRAME_SAMPLE))
+  const sampleCount = Math.ceil(vertexCount / stride)
+  const xs = new Float64Array(sampleCount)
+  const ys = new Float64Array(sampleCount)
+  for (let s = 0; s < sampleCount; s++) {
+    const i = s * stride * 3
+    const v = [tris[i], tris[i + 1], tris[i + 2]]
+    xs[s] = dot(v, basis.right)
+    ys[s] = dot(v, basis.up)
+  }
+  xs.sort()
+  ys.sort()
+  const fence = (sorted) => {
+    const lo = sorted[Math.floor(FRAME_QUANTILE * (sorted.length - 1))]
+    const hi = sorted[Math.ceil((1 - FRAME_QUANTILE) * (sorted.length - 1))]
+    const reach = (hi - lo) * FRAME_FENCE
+    return [lo - reach, hi + reach]
+  }
+  const [fxLo, fxHi] = fence(xs)
+  const [fyLo, fyHi] = fence(ys)
+  const bounds = {
+    minX: Infinity, maxX: -Infinity,
+    minY: Infinity, maxY: -Infinity,
+  }
+  for (let i = 0; i < tris.length; i += 3) {
+    const v = [tris[i], tris[i + 1], tris[i + 2]]
+    const px = dot(v, basis.right)
+    const py = dot(v, basis.up)
+    if (px < fxLo || px > fxHi || py < fyLo || py > fyHi) {
+      continue
+    }
+    if (px < bounds.minX) bounds.minX = px
+    if (px > bounds.maxX) bounds.maxX = px
+    if (py < bounds.minY) bounds.minY = py
+    if (py > bounds.maxY) bounds.maxY = py
+  }
+  return bounds
+}
+
+/**
+ * How many vertices project outside a frame.
+ *
+ * @param {Float64Array} tris world-space soup
+ * @param {object} basis camera basis
+ * @param {object} bounds projected-plane frame
+ * @returns {number} vertex count outside the frame
+ */
+function countOutside(tris, basis, bounds) {
+  let outside = 0
+  for (let i = 0; i < tris.length; i += 3) {
+    const v = [tris[i], tris[i + 1], tris[i + 2]]
+    const px = dot(v, basis.right)
+    const py = dot(v, basis.up)
+    if (px < bounds.minX || px > bounds.maxX || py < bounds.minY || py > bounds.maxY) {
+      ++outside
+    }
+  }
+  return outside
+}
+
+/**
+ * Paint the "geometry outside this frame" border into an RGB buffer.
+ *
+ * @param {Buffer} pixels size*size*3 RGB bytes, modified in place
+ * @param {number} size image width == height
+ */
+function paintOutsideBorder(pixels, size) {
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (x >= OUTSIDE_BORDER_PX && x < size - OUTSIDE_BORDER_PX &&
+          y >= OUTSIDE_BORDER_PX && y < size - OUTSIDE_BORDER_PX) {
+        continue
+      }
+      const pi = (y * size + x) * 3
+      pixels[pi] = OUTSIDE_COLOR[0]
+      pixels[pi + 1] = OUTSIDE_COLOR[1]
+      pixels[pi + 2] = OUTSIDE_COLOR[2]
+    }
+  }
+}
+
+/**
+ * Render one side under a frame, bordering it if any geometry falls outside.
+ *
+ * @param {Float64Array} tris world-space soup
+ * @param {object} bounds projected-plane frame
+ * @param {number} size output size
+ * @returns {{pixels: Buffer, outside: number}} the image and its outside count
+ */
+function renderFramed(tris, bounds, size) {
+  const pixels = renderToPixels(tris, bounds, size)
+  const outside = countOutside(tris, cameraBasis(), bounds)
+  if (outside > 0) {
+    paintOutsideBorder(pixels, size)
+  }
+  return { pixels, outside }
 }
 
 function unionBounds(a, b) {
@@ -618,19 +754,24 @@ function main() {
     const before = loadTriangles(beforeGlb)
     const after = loadTriangles(afterGlb)
     const bounds = unionBounds(
-        projectedBounds(before, basis), projectedBounds(after, basis))
-    const beforePixels = renderToPixels(before, bounds, size)
-    const afterPixels = renderToPixels(after, bounds, size)
-    writePng(`${outPrefix}-before.png`, beforePixels, size)
-    writePng(`${outPrefix}-after.png`, afterPixels, size)
+        robustProjectedBounds(before, basis), robustProjectedBounds(after, basis))
+    const beforeSide = renderFramed(before, bounds, size)
+    const afterSide = renderFramed(after, bounds, size)
+    writePng(`${outPrefix}-before.png`, beforeSide.pixels, size)
+    writePng(`${outPrefix}-after.png`, afterSide.pixels, size)
     // The pair's diff metric on stdout (single JSON line) — the caller
     // thresholds on it to drop no-op rows. Kept as the only stdout
-    // output so a caller can parse it directly.
-    process.stdout.write(JSON.stringify(diffPixels(beforePixels, afterPixels)) + '\n')
+    // output so a caller can parse it directly. The outside counts ride
+    // along so a bordered side can be explained without opening the GLB.
+    process.stdout.write(JSON.stringify({
+      ...diffPixels(beforeSide.pixels, afterSide.pixels),
+      outsideBefore: beforeSide.outside,
+      outsideAfter: afterSide.outside,
+    }) + '\n')
   } else {
     const [glbPath, outPath] = args
     const tris = loadTriangles(glbPath)
-    writePng(outPath, renderToPixels(tris, projectedBounds(tris, basis), size), size)
+    writePng(outPath, renderFramed(tris, robustProjectedBounds(tris, basis), size).pixels, size)
   }
 }
 
@@ -672,4 +813,5 @@ if (require.main === module) {
 
 module.exports = {
   diffPixels, resolveGlbPaths, countTriangleFloats, collectTriangles, loadTriangles,
+  robustProjectedBounds, countOutside, cameraBasis, projectedBounds,
 }
