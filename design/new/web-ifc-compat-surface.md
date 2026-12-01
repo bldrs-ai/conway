@@ -313,6 +313,38 @@ A zero written with an exponent (`0.E0`) fails the record outright
 check for any change here: geometry reads through the generated
 entities, so the regression digests never see this parse.
 
+## Grid axes: lines on demand, outside the mesh pipeline (Share#2421)
+
+`IfcAPI.GetGridAxes(modelID)` is a Conway extension with no web-ifc
+counterpart. It answers every `IfcGrid` as `{expressID, globalId, name,
+axes, skippedAxes}`, each axis `{expressID, tag, family, points}`, the
+points flat `[x, y, z, …]` float64 in the model's **authored** world space
+(source units, Z-up, un-recentred): the `world` of
+`GetAppliedCoordinationMatrix`'s contract, so `rendered = A * world`.
+Share asks for it when the user turns its grid on.
+
+Why it is a call and not part of the stream: a grid is a few dozen lines a
+consumer may never draw, and putting them in the stream would put them in
+everything the stream feeds (FlatMesh, the picking BVH, the GLB export,
+regression digests). As a separate read over the schema layer
+(`grid_axes.ts`, placements composed in TypeScript by the same function
+the spatial imposters use) none of those see an axis, and digests stay
+byte-identical.
+
+Why authored coordinates and not rendered ones: `A` is derived at the
+first geometry, so a rendered answer would depend on when it was asked.
+Authored coordinates are right at any point after the open, index-only
+opens included, and a consumer that keeps `A` elsewhere (Share's GLB
+cache) can place the lines without the engine's frame.
+
+Drawn: `IfcPolyline`, `IfcLine` (from `Pnt`, `Dir.Magnitude` long),
+`IfcTrimmedCurve` over a line trimmed by points, `IfcIndexedPolyCurve`
+with no segments or `IfcLineIndex` ones. Arcs, circles and parameter trims are
+counted in `skippedAxes`. The `IfcLineIndex` form is the one that matters
+in practice: every axis of the D3D224 shard is one (17 grids, 272 axes, all
+drawn, 54 to 58 m long, in about 20 ms). IFC2x3 and IFC4 are covered;
+IFC4X3 on the IFC4-compatible route should work but is untested.
+
 ## Cross-references / open items
 
 - **Closes `step-support.md` gap #1**: this `./web-ifc` export is (part
