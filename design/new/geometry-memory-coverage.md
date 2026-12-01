@@ -412,9 +412,9 @@ as stated no matter how often the instrument is run.
 
 The five retractions below were each recorded with their mechanism rather than
 deleted, precisely so this table could be written against them. "Now
-measurable" means the instrument can produce the quantity; it does **not** mean
-a number exists, because **D3D has not been re-run** (see
-[Still owed](#still-unmeasured-and-what-it-would-take)).
+measurable" means the instrument can produce the quantity. The D3D re-run that
+turns these verdicts into numbers is the next section (conway#679); the
+table is kept as written before it, so it can be checked against it.
 
 | # | Retracted claim | Verdict | Why |
 |---|---|---|---|
@@ -432,6 +432,64 @@ supplies different quantities. And **no row yields a number until D3D is
 re-run** — the machinery landing and the measurement existing are separate
 events, and conflating them would be this document's own signature error one
 more time.
+
+### The D3D re-run, measured (conway#679)
+
+The run the table above was waiting for. `CONWAY_ALLOC_TELEMETRY=1` NodeMT,
+built from conway `5ccc85d0` / conway-geom `312b65d`, through
+`ifc_regression_main -d` on D3D224 (213.6 MB, Tekla IFC4). **The digest is
+byte-identical to the published `1.1662.809` default build's**, and **no scope
+kind reports any `unowned` allocation**, so `died` and `foreignFrees` are exact
+on this run rather than lower bounds.
+
+| quantity | value |
+|---|---:|
+| load-wide alloc calls (all `ok`, `failed=0`) | 46,668,769 |
+| load-wide bytes allocated | 19.42 GB |
+| load-wide frees / bytes freed | 45,564,514 / 18.87 GB |
+| allocated and never freed by load end | 547.0 MB |
+
+The last row agrees with an independent reading: a malloc probe of the
+settled heap after the same load finds 552 MB live in 611 MB committed
+(conway#679's attribution).
+
+| scope kind | units | alloc calls | share of load-wide | cumulative | died in scope | escaped |
+|---|---:|---:|---:|---:|---:|---:|
+| `csg_boolean` | 6,466 | 39,304,331 | **84.220 %** | 17.50 GB | 17.16 GB (98.0 %) | 347.9 MB |
+| `extrude_solid` | 22,429 | 508,934 | 1.091 % | 109.5 MB | 74.2 MB (67.7 %) | 35.3 MB |
+| `sweep_solid` | 325 | 27,784 | 0.060 % | 20.3 MB | 11.8 MB (58.1 %) | 8.5 MB |
+| `advanced_face` | 320 | 2,464 | 0.005 % | 0.33 MB | 0.21 MB | 0.12 MB |
+| *(no scope)* | | 6,825,256 | 14.62 % | | | |
+
+Inside `csg_boolean`: `csg_kernel` makes 33,246,911 calls (16.77 GB,
+16.50 GB died, escaped ≤ 263.3 MB), `csg_operand_prep` 5,885,669 (624.0 MB,
+544.5 MB died, ≤ 79.4 MB escaped), `vertex_weld` 91,177 (109.4 MB, 104.3 MB
+died, ≤ 5.1 MB escaped).
+
+What becomes quotable, row by row:
+
+- **The CSG share (last row): measured, 84.2 %** of load-wide successful
+  allocations, not 98.8 %. The kinds together are 85.4 %; the other 14.6 %
+  is unscoped (parse-side and runtime traffic, `Reify` welds, the scene).
+  The call count itself moved since the retracted run (39,304,331 against
+  43,185,966), because the CSG path changed in between (e.g. #801's half-space
+  clip budget). So the earlier count describes an older engine.
+- **Row 1: escaped bytes are real.** `csg_boolean` lets 347.9 MB escape across
+  6,466 compositions, and keeps 98.0 % of its volume inside the unit.
+- **Rows 4 and 5: superseded, now answered by `died`.** The per-composition
+  `died` distribution is 53.3 % under 1 MiB, **93.0 % under 4 MiB**, 98.3 %
+  under 8 MiB and 100 % under 128 MiB (max 86.5 MB). An arena of that capacity,
+  rewound per composition, would have held that share of compositions' whole
+  transient traffic: 17.16 GB of the 19.42 GB the load cycles through malloc.
+- **Row 3: unchanged.** `csg_kernel`'s escaped figure still mixes the
+  returned `Geometry`, the persistent `CSGMesher` / welder capacity and real
+  output. The tag split is still the remedy.
+
+None of this sizes the *settled* heap, which is a different question. A
+composition's transient churn dies inside it; what stays resident after a
+load is the retained geometry, its unreleased capacity, the scene's native
+transforms and natives nothing references any more. That attribution, by
+size class and by member capacity, is in conway#679.
 
 ### Derived byte quantities: what ownership and lifetime established
 
@@ -575,7 +633,7 @@ message for both):
   load-wide denominator remain valid. **Lower** the table bits, or relieve the
   memory pressure. Raising it asks for the allocation that just failed.
 
-### Arena sizing is answerable now — by `died`, on a run nobody has done
+### Arena sizing is answerable now — by `died`
 
 This section has been wrong twice, and both retractions are kept because each
 names a distinct trap.
@@ -636,8 +694,8 @@ off the per-unit `died` figures. Sizing from either of the retracted
 distributions would have given a different answer, which is the whole point.
 
 **This says nothing about CSG on D3D.** It is a STEP model with no CSG at all.
-The D3D re-run is owed and is the only thing that answers the question item 3
-actually asks.
+The D3D re-run answers the question item 3 actually asks: see
+[The D3D re-run, measured](#the-d3d-re-run-measured-conway679).
 ### One comparison this does *not* license
 
 There is still **no** comparison to make against the 60× quoted for Arty_Z7,
@@ -666,11 +724,10 @@ has one. This D3D run does not.
   about the CSG kernel's internals, and it should be answered before any arena
   is placed there — a bump arena rewound at scope exit is only correct for
   allocations that die inside the scope.
-- **The D3D re-run itself.** This is now the binding constraint on almost
-  everything else on this page. The instrument gained ownership, lifetime and a
-  denominator in conway#653; **no D3D number in this document was produced by
-  that instrument.** Until it is re-run, every verdict in the table above is
-  "measurable", never "measured".
+- ~~**The D3D re-run itself.**~~ Done for conway#679: see
+  [The D3D re-run, measured](#the-d3d-re-run-measured-conway679). Numbers in
+  the older sections above it still come from the pre-ownership instrument
+  unless they say otherwise.
 - **A whole-process peak-vs-retained figure for D3D**, comparable to
   Arty_Z7's 60×. See the caveat above: this instrument cannot produce one.
 - **Whether an AP214-side `GeometryResidency` analogue is wanted at all.**
