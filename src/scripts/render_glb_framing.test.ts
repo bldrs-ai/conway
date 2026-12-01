@@ -88,3 +88,25 @@ describe('render_glb framing', () => {
     expect(robustProjectedBounds(tris, basis)).toEqual(projectedBounds(tris, basis))
   })
 })
+
+describe('render_glb framing, flat core', () => {
+
+  test('a core flat on one projected axis does not crop the other side', () => {
+
+    const basis = cameraBasis()
+    // Many triangles along (1, 0, -1), the camera's right axis, so their
+    // projected y span is zero; then a part one line-length off it:
+    // fencing each axis by its own span would drop the part.
+    const values: number[] = []
+
+    for (let i = 0; i < 2000; ++i) {
+      const x = i / 2
+      values.push(x, 0, -x, x, 0, -x, x, 0, -x)
+    }
+    values.push(0, 0, 1000, 0, 0, 1000, 0, 0, 1000)
+
+    const tris = new Float64Array(values)
+
+    expect(robustProjectedBounds(tris, basis)).toEqual(projectedBounds(tris, basis))
+  })
+})

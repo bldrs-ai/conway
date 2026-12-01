@@ -367,14 +367,18 @@ function robustProjectedBounds(tris, basis) {
   }
   xs.sort()
   ys.sort()
-  const fence = (sorted) => {
-    const lo = sorted[Math.floor(FRAME_QUANTILE * (sorted.length - 1))]
-    const hi = sorted[Math.ceil((1 - FRAME_QUANTILE) * (sorted.length - 1))]
-    const reach = (hi - lo) * FRAME_FENCE
-    return [lo - reach, hi + reach]
-  }
-  const [fxLo, fxHi] = fence(xs)
-  const [fyLo, fyHi] = fence(ys)
+  const core = (sorted) => [
+    sorted[Math.floor(FRAME_QUANTILE * (sorted.length - 1))],
+    sorted[Math.ceil((1 - FRAME_QUANTILE) * (sorted.length - 1))],
+  ]
+  const [cxLo, cxHi] = core(xs)
+  const [cyLo, cyHi] = core(ys)
+  // One reach for both axes, from the LARGER core span: the frame is square
+  // anyway (renderToPixels scales by the larger span), and a core that is
+  // flat on one axis must not fence that axis down to nothing.
+  const reach = Math.max(cxHi - cxLo, cyHi - cyLo) * FRAME_FENCE
+  const [fxLo, fxHi] = [cxLo - reach, cxHi + reach]
+  const [fyLo, fyHi] = [cyLo - reach, cyHi + reach]
   const bounds = {
     minX: Infinity, maxX: -Infinity,
     minY: Infinity, maxY: -Infinity,
