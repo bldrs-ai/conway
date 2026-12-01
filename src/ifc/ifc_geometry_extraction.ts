@@ -450,6 +450,14 @@ export class IfcGeometryExtraction {
    */
   private replacedRelVoidResults_: GeometryObject[] = []
 
+  /**
+   * True while the whole-model walk ({@link extractIFCGeometryDataIncremental})
+   * runs. The walk has no pump consumer, so with no scene listener attached
+   * a replaced rel-void result is freed at the replacement rather than
+   * queued (conway#827).
+   */
+  private inWholeModelWalk_: boolean = false
+
   private linearScalingFactor: number
 
   private ifcProjectName:string | null
@@ -6743,13 +6751,25 @@ export class IfcGeometryExtraction {
       // one key only — but something may still hold its handle or a heap
       // view over its buffers from when the earlier product was added: a
       // pump batch whose meshes have not been copied out yet, or a scene
-      // listener that cached it (SceneObject.getMeshItem). So it is not
-      // freed here but queued for releaseReplacedGeometry, which says when
-      // each of those is safe. What the store ends up holding is unchanged.
+      // listener that cached it (SceneObject.getMeshItem). So it is
+      // queued for releaseReplacedGeometry, which says when each of those
+      // is safe. What the store ends up holding is unchanged.
+      //
+      // The one exception is the whole-model walk with no geometry listener
+      // on either scene (conway#827): the walk hands meshes to nobody while
+      // it runs (the proxy stops its preview channel before the walk and
+      // reads the store only after it returns), so nothing can hold the
+      // replaced result and it is freed here. Queued, D3D224's 4,214
+      // replaced results stayed live to the walk's end and kept its wasm
+      // high-water at 429 MB instead of 357.5.
       const replaced = this.model.geometry.getByLocalID(from.localID)
 
       if (replaced !== void 0 && this.relVoidResults_.has(replaced.geometry)) {
-        this.replacedRelVoidResults_.push(replaced.geometry)
+        if ( this.inWholeModelWalk_ && !this.hasGeometryListeners_() ) {
+          replaced.geometry.delete()
+        } else {
+          this.replacedRelVoidResults_.push(replaced.geometry)
+        }
       }
 
       this.model.geometry.add(canonicalMesh)
@@ -8077,7 +8097,9 @@ export class IfcGeometryExtraction {
   /**
    * Free the rel-void results that later products' results replaced in the
    * store (see {@link applyRelVoidToRepresentation}). Nothing in the store
-   * references them any more, so this is the only place they are freed.
+   * references them any more, so this is the only place a queued one is
+   * freed. (The whole-model walk with no scene listener attached frees
+   * them at the replacement instead and never queues one, conway#827.)
    *
    * Pump consumers: called where residency eviction runs, after the
    * embedder has copied out the meshes it was handed — at the head of each
@@ -8102,8 +8124,7 @@ export class IfcGeometryExtraction {
       return
     }
 
-    if ( !force &&
-      ( this.scene.hasGeometryListeners || this.voidScene.hasGeometryListeners ) ) {
+    if ( !force && this.hasGeometryListeners_() ) {
       return
     }
 
@@ -8112,6 +8133,14 @@ export class IfcGeometryExtraction {
     for ( const geometry of replaced ) {
       geometry.delete()
     }
+  }
+
+  /**
+   * @return {boolean} Whether a geometry listener is attached to the scene
+   * or the void scene — one may hold a replaced rel-void result.
+   */
+  private hasGeometryListeners_(): boolean {
+    return this.scene.hasGeometryListeners || this.voidScene.hasGeometryListeners
   }
 
   /**
@@ -9767,6 +9796,13 @@ export class IfcGeometryExtraction {
 
     const previousMemoizationState = this.model.elementMemoization
 
+    // Saved and restored rather than cleared, so a walk started while
+    // another is suspended (nothing does this today) cannot turn the flag
+    // off under it.
+    const previousInWholeModelWalk = this.inWholeModelWalk_
+
+    this.inWholeModelWalk_ = true
+
     try {
 
       // 256 meg limit for memoization - smaller models get a big
@@ -9887,6 +9923,7 @@ export class IfcGeometryExtraction {
 
       return [result, this.scene]
     } finally {
+      this.inWholeModelWalk_ = previousInWholeModelWalk
       this.model.elementMemoization = previousMemoizationState
       this.model.endBoundedMemoization()
 
