@@ -19,11 +19,16 @@ import { StepBufferProvider } from '../step/step_buffer_provider'
 const indexerInstance = new StepTypeIndexer< EntityTypesIfc >( EntityTypesIfcCount )
 
 /**
- * Represents an IFC model deserialized from step.
+ * IfcProduct and its subtypes, built on first use.
+ *
+ * TODO(conway#280 phase 2b): Ifc4x3StepModel needs the same exemption from
+ * its own 4X3 `IfcProduct.query` when it lands; this set is IFC4's.
  */
-/** IfcProduct and its subtypes, built on first use. */
 let PRODUCT_TYPE_IDS: ReadonlySet< number > | undefined
 
+/**
+ * Represents an IFC model deserialized from step.
+ */
 export default class IfcStepModel extends StepModelBase< EntityTypesIfc > {
 
   public readonly typeIndex: MultiIndexSet< EntityTypesIfc >

@@ -851,16 +851,6 @@ implements Iterable<BaseEntity>, Model {
   }
 
   /**
-   * Drop the entity memo of everything memoized since the last release,
-   * if that is more than {@link memoizationBudget} entities. A no-op when
-   * no budget is set. Call it only between units of work: an entity a
-   * caller still holds stays valid (it keeps its own descriptor), but the
-   * next read of the same local ID builds a new object and decodes its
-   * fields again.
-   *
-   * @return {boolean} True if memos were released.
-   */
-  /**
    * How many {@link beginBoundedMemoization} scopes are open.
    *
    * @return {number} The count.
@@ -914,6 +904,16 @@ implements Iterable<BaseEntity>, Model {
     }
   }
 
+  /**
+   * Drop the entity memo of everything memoized since the last release,
+   * if that is more than {@link memoizationBudget} entities. A no-op when
+   * no budget is set. Call it only between units of work: an entity a
+   * caller still holds stays valid (it keeps its own descriptor), but the
+   * next read of the same local ID builds a new object and decodes its
+   * fields again.
+   *
+   * @return {boolean} True if memos were released.
+   */
   public releaseMemoizedEntitiesOverBudget(): boolean {
 
     const budget = this.memoizationBudget
