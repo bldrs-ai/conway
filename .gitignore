@@ -41,6 +41,7 @@ scripts/*/
 !scripts/debug/
 !scripts/kernel_compare/
 !scripts/schemas/
+!scripts/spike805/
 benchmarks/*private
 
 #external
