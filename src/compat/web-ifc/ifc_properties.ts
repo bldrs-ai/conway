@@ -116,6 +116,16 @@ export class IfcProperties implements PropertiesPassthrough {
   }
 
   async getSpatialStructure(includeProperties?: IncludeProperties): Promise< Node > {
+    // Under bounded memoization (conway#824). The tree visits nearly every
+    // product, and Share reads it at the index while the geometry pump runs:
+    // a product memoized here, outside any scope, would keep the fields the
+    // pump later decodes onto it — its whole representation graph — for the
+    // model's life.
+    return await this.api.withBoundedEntityMemoization(
+        () => this.getSpatialStructure_(includeProperties))
+  }
+
+  private async getSpatialStructure_(includeProperties?: IncludeProperties): Promise< Node > {
     await this.getAllTypesOfModel()
     const chunks = await this.getSpatialTreeChunks()
     const allLines = await this.api.getLineIDsWithType(IFCPROJECT)

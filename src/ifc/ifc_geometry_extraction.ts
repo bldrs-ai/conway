@@ -8116,9 +8116,10 @@ export class IfcGeometryExtraction {
 
   /**
    * Run geometry work under bounded entity memoization (conway#821/#824):
-   * set the geometry budget for the length of `unit` unless one is already
-   * set, and on the way out — a throw included — release what was memoized
-   * and restore the budget. Product boundaries inside it release as they do
+   * a StepModelBase.beginBoundedMemoization scope for the length of `unit`,
+   * so the geometry budget is set unless one already is, and when the last
+   * open scope closes — a throw included — what was memoized is released
+   * and the budget restored. Product boundaries inside it release as they do
    * in the whole-model walk ({@link extractProductGeometry}).
    *
    * The whole-model walk sets the budget itself, for the whole walk. This
@@ -8144,17 +8145,12 @@ export class IfcGeometryExtraction {
 
     const model = this.model
 
-    if ( model.memoizationBudget !== void 0 ) {
-      return unit()
-    }
-
-    model.memoizationBudget = GEOMETRY_MEMOIZATION_BUDGET
+    model.beginBoundedMemoization( GEOMETRY_MEMOIZATION_BUDGET )
 
     try {
       return unit()
     } finally {
-      model.releaseMemoizedEntitiesOverBudget()
-      model.memoizationBudget = void 0
+      model.endBoundedMemoization()
     }
   }
 
@@ -8171,17 +8167,12 @@ export class IfcGeometryExtraction {
 
     const model = this.model
 
-    if ( model.memoizationBudget !== void 0 ) {
-      return await unit()
-    }
-
-    model.memoizationBudget = GEOMETRY_MEMOIZATION_BUDGET
+    model.beginBoundedMemoization( GEOMETRY_MEMOIZATION_BUDGET )
 
     try {
       return await unit()
     } finally {
-      model.releaseMemoizedEntitiesOverBudget()
-      model.memoizationBudget = void 0
+      model.endBoundedMemoization()
     }
   }
 

@@ -22,7 +22,8 @@ import { AP214GeometryExtraction } from '../AP214E3_2010/ap214_geometry_extracti
 import AP214StepParser from '../AP214E3_2010/ap214_step_parser'
 import StepModelBase from './step_model_base'
 import { IfcProduct } from '../ifc/ifc4_gen'
-import { IfcAPI } from '../compat/web-ifc/ifc_api'
+import { FlatMesh, IfcAPI } from '../compat/web-ifc/ifc_api'
+import { InMemoryStepByteStore } from './step_buffer_provider'
 import { canonicalMaterialToString } from '../core/canonical_material'
 
 
@@ -154,10 +155,12 @@ describe( 'geometry extraction bounds entity memoization (conway#821)', () => {
   } )
 
   test( 'IFC demand path: memos are released per product, scene unchanged', () => {
-    // The per-product path, called the way the web-ifc proxy's pumps call
-    // it: prepare under the call's scope, then one product at a time by
-    // local ID. Before conway#824 nothing set a budget here, so every
-    // entity it touched stayed memoized until invalidate.
+    // The per-product path by local ID: prepare under a scope, then one
+    // product at a time. Before conway#824 nothing set a budget here, so
+    // every entity it touched stayed memoized until invalidate. The products
+    // are listed outside any scope here (model.types), unlike the pump,
+    // which reads them inside its call's scope; the pump tests below cover
+    // that.
     const run = boundedVersusUnbounded(
         () => open( 'data/index.ifc', IfcStepParser.Instance ),
         ( model ) => {
@@ -184,62 +187,100 @@ describe( 'geometry extraction bounds entity memoization (conway#821)', () => {
     expect( run.model.elementMemoization ).toBe( true )
   } )
 
-  test( 'IFC demand path through the pump: memos released, meshes unchanged, ' +
-      'no budget between calls', async () => {
-    // What Share runs: a deferred open, then ExtractGeometryBatch until
-    // drained. Unbounded is the same pump with the release stubbed out.
-    const pump = async ( stubRelease: boolean ) => {
+  /**
+   * Pump a deferred open of data/index.ifc to the end the way Share does
+   * and report what it left memoized.
+   *
+   * @param options How: `stubRelease` turns the release off (the unbounded
+   * baseline), `async` opens over a store (OpenModelStream on an async-only
+   * store, so the async pump's paging awaits sit inside its scope) and pumps
+   * with ExtractGeometryBatchAsync, `treeFirst` reads the spatial tree in
+   * 'names' mode before the first batch, as Share does at the index.
+   * @return {Promise<object>} Streamed meshes, live memos, memoized
+   * products, and the budget seen after each call.
+   */
+  async function pumpIndex(
+      options: { stubRelease?: boolean, async?: boolean, treeFirst?: boolean } ) {
 
-      const stub = stubRelease ?
-        jest.spyOn( StepModelBase.prototype, 'releaseMemoizedEntitiesOverBudget' )
-            .mockImplementation( () => false ) : void 0
+    const stub = options.stubRelease === true ?
+      jest.spyOn( StepModelBase.prototype, 'releaseMemoizedEntitiesOverBudget' )
+          .mockImplementation( () => false ) : void 0
 
-      try {
+    try {
 
-        const api = new IfcAPI()
+      const api = new IfcAPI()
 
-        await api.Init()
+      await api.Init()
 
-        const modelID = await api.OpenModelStreamed(
-            new Uint8Array( fs.readFileSync( 'data/index.ifc' ) ),
-            { COORDINATE_TO_ORIGIN: true, USE_FAST_BOOLS: true, DEFER_GEOMETRY: true } )
-        const model = ( api as any ).models.get( modelID ).model[ 0 ]
-        const meshes: string[] = []
-        const budgetsBetweenCalls: unknown[] = []
+      const settings = { COORDINATE_TO_ORIGIN: true, USE_FAST_BOOLS: true, DEFER_GEOMETRY: true }
+      const bytes = new Uint8Array( fs.readFileSync( 'data/index.ifc' ) )
+      const modelID = options.async === true ?
+        await api.OpenModelStream( new InMemoryStepByteStore( bytes ), settings ) :
+        await api.OpenModelStreamed( bytes, settings )
+      const model = ( api as any ).models.get( modelID ).model[ 0 ]
 
-        for ( ;; ) {
+      // Pinning keeps the memo of an entity released three times, products
+      // included, whichever scope read it; with it off, a product memoized
+      // after the pump can only have been read outside every scope.
+      model.memoizationPinAfterReleases = 255
 
-          const { extracted, remaining } = api.ExtractGeometryBatch( modelID, 2, ( mesh ) => {
-            for ( let i = 0; i < mesh.geometries.size(); ++i ) {
-              const placed = mesh.geometries.get( i )
-              const geometry: any = api.GetGeometry( modelID, placed.geometryExpressID )
-              meshes.push( `${mesh.expressID}:${placed.geometryExpressID}:` +
-                `${Array.from( placed.flatTransformation ).join( ',' )}:` +
-                `${geometry.GetVertexDataSize()}/${geometry.GetIndexDataSize()}` )
-              geometry.delete()
-            }
-          } )
-
-          budgetsBetweenCalls.push( model.memoizationBudget )
-
-          if ( extracted === 0 && remaining === 0 ) {
-            break
-          }
-        }
-
-        const memos = liveMemos( model )
-
-        api.CloseModel( modelID )
-
-        return { meshes, memos, budgetsBetweenCalls }
-
-      } finally {
-        stub?.mockRestore()
+      if ( options.treeFirst === true ) {
+        await api.properties.getSpatialStructure( modelID, 'names' )
       }
-    }
 
-    const unbounded = await pump( true )
-    const bounded = await pump( false )
+      const meshes: string[] = []
+      const budgetsBetweenCalls: unknown[] = []
+      const callback = ( mesh: FlatMesh ) => {
+        for ( let i = 0; i < mesh.geometries.size(); ++i ) {
+          const placed = mesh.geometries.get( i )
+          const geometry: any = api.GetGeometry( modelID, placed.geometryExpressID )
+          meshes.push( `${mesh.expressID}:${placed.geometryExpressID}:` +
+            `${Array.from( placed.flatTransformation ).join( ',' )}:` +
+            `${geometry.GetVertexDataSize()}/${geometry.GetIndexDataSize()}` )
+          geometry.delete()
+        }
+      }
+
+      for ( ;; ) {
+
+        const { extracted, remaining } = options.async === true ?
+          await api.ExtractGeometryBatchAsync( modelID, 2, callback ) :
+          api.ExtractGeometryBatch( modelID, 2, callback )
+
+        budgetsBetweenCalls.push( model.memoizationBudget )
+
+        if ( extracted === 0 && remaining === 0 ) {
+          break
+        }
+      }
+
+      let products = 0
+
+      for ( const descriptor of model.descriptorCache_ ) {
+        if ( descriptor?.entity instanceof IfcProduct ) {
+          ++products
+        }
+      }
+
+      const memos = liveMemos( model )
+
+      api.CloseModel( modelID )
+
+      return { meshes, memos, products, budgetsBetweenCalls }
+
+    } finally {
+      stub?.mockRestore()
+    }
+  }
+
+  test.each( [
+    [ 'ExtractGeometryBatch, resident', false ],
+    [ 'ExtractGeometryBatchAsync, store-backed', true ],
+  ] )( 'IFC demand path through the pump (%s): memos released, meshes unchanged, ' +
+      'no budget between calls', async ( _, isAsync ) => {
+
+    const unbounded = await pumpIndex( { stubRelease: true, async: isAsync } )
+    const bounded = await pumpIndex( { async: isAsync } )
 
     expect( bounded.meshes.length ).toBeGreaterThan( 0 )
     expect( bounded.meshes ).toEqual( unbounded.meshes )
@@ -247,10 +288,53 @@ describe( 'geometry extraction bounds entity memoization (conway#821)', () => {
     expect( unbounded.memos ).toBeGreaterThan( 100 )
     expect( bounded.memos ).toBeLessThan( unbounded.memos / 4 )
 
+    // Every product was read inside a pump call's scope (the worklist's
+    // reads included), so none is left memoized.
+    expect( unbounded.products ).toBeGreaterThan( 0 )
+    expect( bounded.products ).toBe( 0 )
+
     // Between calls — where a consumer can stop pumping for good — the
     // model holds no budget.
     expect( bounded.budgetsBetweenCalls.length ).toBeGreaterThan( 2 )
     expect( bounded.budgetsBetweenCalls.every( ( budget ) => budget === void 0 ) ).toBe( true )
+  } )
+
+  test( 'IFC: the tree read at the index leaves no product memoized for the pump', async () => {
+    // Share reads the 'names' tree at the index, between pump calls, where
+    // no pump scope is open. A product it memoized there would stay
+    // memoized, and the pump would decode its representation graph onto
+    // it for the model's life.
+    const run = await pumpIndex( { async: true, treeFirst: true } )
+
+    expect( run.meshes.length ).toBeGreaterThan( 0 )
+    expect( run.products ).toBe( 0 )
+  } )
+
+  test( 'overlapping scopes: the budget stays until the last one closes', () => {
+    // A pump call and the index-time tree read both await, so their scopes
+    // overlap without nesting: here the first opened closes first.
+    const model = open( 'data/index.ifc', IfcStepParser.Instance )
+
+    model.beginBoundedMemoization( 0 )
+    model.beginBoundedMemoization( 0 )
+    model.endBoundedMemoization()
+
+    expect( model.memoizationBudget ).toBe( 0 )
+
+    model.getElementByLocalID( 0 )
+    expect( model.memoizedSinceReleaseCount ).toBeGreaterThan( 0 )
+
+    model.endBoundedMemoization()
+
+    expect( model.memoizationBudget ).toBeUndefined()
+    expect( model.memoizedSinceReleaseCount ).toBe( 0 )
+
+    // A budget someone else set (the whole-model walk) is theirs to restore.
+    model.memoizationBudget = 7
+    model.beginBoundedMemoization( 0 )
+    model.endBoundedMemoization()
+
+    expect( model.memoizationBudget ).toBe( 7 )
   } )
 
   test( 'IFC: a product that throws leaves no budget behind', () => {

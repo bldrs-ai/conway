@@ -312,6 +312,11 @@ implements Iterable<BaseEntity>, Model {
    */
   public memoizationPinAfterReleases: number = MEMOIZATION_PIN_AFTER_RELEASES
 
+  // Open bounded-memoization scopes (beginBoundedMemoization), and whether
+  // the outermost one set the budget and so owns restoring it.
+  private boundedMemoizationDepth_ = 0
+  private boundedMemoizationOwnsBudget_ = false
+
   // Times each local ID's memo has been released, saturating at 255. In a
   // side column rather than on the descriptor: a field added at release
   // time changes the descriptor's hidden class, which measurably cost
@@ -843,6 +848,60 @@ implements Iterable<BaseEntity>, Model {
    *
    * @return {boolean} True if memos were released.
    */
+  /**
+   * How many {@link beginBoundedMemoization} scopes are open.
+   *
+   * @return {number} The count.
+   */
+  public get boundedMemoizationDepth(): number {
+    return this.boundedMemoizationDepth_
+  }
+
+  /**
+   * Open a bounded-memoization scope (conway#824): while any scope is open
+   * the model runs under {@link GEOMETRY_MEMOIZATION_BUDGET}-style bounded
+   * memoization, and when the LAST one closes, what was memoized is
+   * released and the budget restored.
+   *
+   * Counted rather than saved and restored per scope, because scopes from
+   * different readers overlap without nesting: a pump call and the tree
+   * read Share makes at the index both await, so either can close first.
+   * With save/restore, the first to close would remove the budget from
+   * under the other, which would then memoize untracked for good.
+   *
+   * If a budget is already set when the first scope opens (the whole-model
+   * walk sets its own), the scopes leave it, and its release, to whoever
+   * set it.
+   *
+   * @param budget The budget to run under (GEOMETRY_MEMOIZATION_BUDGET).
+   */
+  public beginBoundedMemoization( budget: number ): void {
+
+    if ( this.boundedMemoizationDepth_++ === 0 && this.memoizationBudget === void 0 ) {
+      this.memoizationBudget = budget
+      this.boundedMemoizationOwnsBudget_ = true
+    }
+  }
+
+  /**
+   * Close a scope {@link beginBoundedMemoization} opened. Call it exactly
+   * once per begin, in a `finally`.
+   */
+  public endBoundedMemoization(): void {
+
+    if ( --this.boundedMemoizationDepth_ > 0 ) {
+      return
+    }
+
+    this.boundedMemoizationDepth_ = 0
+
+    if ( this.boundedMemoizationOwnsBudget_ ) {
+      this.boundedMemoizationOwnsBudget_ = false
+      this.releaseMemoizedEntitiesOverBudget()
+      this.memoizationBudget = void 0
+    }
+  }
+
   public releaseMemoizedEntitiesOverBudget(): boolean {
 
     const budget = this.memoizationBudget
