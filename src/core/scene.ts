@@ -1,8 +1,13 @@
 import { CanonicalMaterial } from './canonical_material'
 import { CanonicalMesh } from './canonical_mesh'
-import { ConwayGeometry, NativeTransform4x4 } from '../../dependencies/conway-geom'
+import { ConwayGeometry } from '../../dependencies/conway-geom'
 import { ReadonlyUint32Array } from './readonly_typed_array'
-import { SceneNode, SceneNodeGeometry, SceneNodeTransform } from './scene_node'
+import {
+  SceneAbsoluteTransform,
+  SceneNode,
+  SceneNodeGeometry,
+  SceneNodeTransform,
+} from './scene_node'
 
 
 export interface SceneListener {
@@ -81,9 +86,17 @@ export interface WalkableScene< BaseEntityType > extends Scene {
 
   removeSceneListener( listener: SceneListener ): void
 
+  /**
+   * Walk the scene's geometry nodes.
+   *
+   * Yields, per geometry node whose mesh resolves: the parent placement's
+   * absolute transform (undefined at the root), the mesh, its material and
+   * the owning element. The transform is plain values, not a native
+   * (conway#817); a consumer that needs a native loads it into one, e.g. a
+   * NativeTransformScratch.
+   */
   walk( includeSpaces?: boolean ):
-    IterableIterator<[readonly number[] | undefined,
-      NativeTransform4x4 | undefined,
+    IterableIterator<[SceneAbsoluteTransform | undefined,
       CanonicalMesh,
       CanonicalMaterial | undefined,
       BaseEntityType | undefined]>

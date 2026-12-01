@@ -577,7 +577,7 @@ function collectMeshes(stage, model, scene) {
   const seen = new Set()
 
   for (const walked of scene.walk()) {
-    const mesh = walked[2]
+    const mesh = walked[1]
     const geometry = mesh?.geometry
 
     if (typeof geometry?.getVertexCount !== 'function' || seen.has(mesh.localID)) {
@@ -636,7 +636,7 @@ function collectDisplacement(stage, model, scene) {
   let walkedMeshes = 0
 
   for (const walked of scene.walk()) {
-    const mesh = walked[2]
+    const mesh = walked[1]
     const geometry = mesh?.geometry
 
     if (typeof geometry?.getVertexCount !== 'function') {
@@ -678,11 +678,11 @@ function collectDisplacement(stage, model, scene) {
       continue
     }
 
-    // walked[4] is the owning product; mesh.localID names the shared
+    // walked[3] is the owning product; mesh.localID names the shared
     // representation item. With every placement now scored separately, the
     // latter would print the same expressID on all N rows of an instanced
     // geometry — and naming the product is what this stage is for.
-    placed.push({element: walked[4], centre, vertices: count})
+    placed.push({element: walked[3], centre, vertices: count})
   }
 
   // Meshes WALKED, not meshes placed. `fired` answers "did this probe see

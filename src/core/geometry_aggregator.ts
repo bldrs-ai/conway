@@ -1,6 +1,8 @@
-import { ConwayGeometry, GeometryCollection } from '../../dependencies/conway-geom'
+import { ConwayGeometry, GeometryCollection, NativeTransform4x4 } from
+  '../../dependencies/conway-geom'
 import { CanonicalMaterial, toNativeMaterial } from './canonical_material'
 import { CanonicalMeshType } from './canonical_mesh'
+import { NativeTransformScratch } from './native_transform_scratch'
 import { NativeVectorGeometryCollection, NativeVectorMaterial } from './native_types'
 import { WalkableScene } from './scene'
 
@@ -67,15 +69,44 @@ export default class GeometryAggregator {
    */
   public append< SceneEntityType >( scene: WalkableScene< SceneEntityType > ): void {
 
+    const conwaywasm = this.wasmModule
+
+    const identityTransform = conwaywasm.getIdentityTransform()
+
+    // Walks yield transforms as values (conway#817). addComponentWithTransform
+    // copies the matrix by value into the collection, so one native serves
+    // every component.
+    const scratch = new NativeTransformScratch( conwaywasm )
+
+    const outputSpaces = scene.isAllSpaces() || (!!this.options.outputSpaces)
+
+    try {
+      this.appendWalk_( scene, outputSpaces, scratch, identityTransform )
+    } finally {
+      scratch.delete()
+      identityTransform.delete()
+    }
+  }
+
+  /**
+   * The body of {@link append}.
+   *
+   * @param scene The scene to walk.
+   * @param outputSpaces Include space geometry.
+   * @param scratch Holds each placement as a native for the binding.
+   * @param identityTransform The native for a node with no placement.
+   */
+  private appendWalk_< SceneEntityType >(
+      scene: WalkableScene< SceneEntityType >,
+      outputSpaces: boolean,
+      scratch: NativeTransformScratch,
+      identityTransform: NativeTransform4x4 ): void {
+
     const conwaywasm       = this.wasmModule
     const materialGeometry = this.materialGeometry
     const maxGeometrySize  = this.options.maxGeometrySize
 
-    const identityTransform = conwaywasm.getIdentityTransform()
-
-    const outputSpaces = scene.isAllSpaces() || (!!this.options.outputSpaces)
-     
-    for (const [_, nativeTransform, geometry, material] of scene.walk( outputSpaces )) {
+    for (const [absoluteTransform, geometry, material] of scene.walk( outputSpaces )) {
       if (geometry.type === CanonicalMeshType.BUFFER_GEOMETRY && !geometry.temporary) {
 
         let geometryCollections = materialGeometry.get(material)
@@ -101,7 +132,7 @@ export default class GeometryAggregator {
 
         fullGeometry.addComponentWithTransform(
             geometry.geometry,
-            nativeTransform ?? identityTransform)
+            absoluteTransform !== void 0 ? scratch.set( absoluteTransform ) : identityTransform)
       }
     }
   }

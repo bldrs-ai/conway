@@ -3,6 +3,7 @@ import { ConwayGeometry, GeometryObject, NativeTransform4x4, ParamsLocalPlacemen
 import { CanonicalMaterial } from '../core/canonical_material'
 import { CanonicalMesh, CanonicalMeshType } from '../core/canonical_mesh'
 import { Model } from '../core/model'
+import { NativeTransformScratch } from '../core/native_transform_scratch'
 import { PackedMesh } from '../core/packed_mesh'
 import { WalkableScene, SceneListener, SceneListenerOptions } from '../core/scene'
 import {
@@ -344,13 +345,17 @@ export class AP214SceneBuilder implements WalkableScene< StepEntityBase< EntityT
     const triangleMaps: TriangleElementMap[] = []
     const elementMap = new Map<number, number[]>()
      
-    for (const [_, nativeTransform, geometry, material, entity] of this.walk()) {
+    // applyTransform reads the matrix and keeps nothing, so one native
+    // serves every mesh (walks yield values, conway#817).
+    const scratch = new NativeTransformScratch( this.conwayGeometry )
+
+    for (const [absoluteTransform, geometry, material, entity] of this.walk()) {
       if (geometry.type === CanonicalMeshType.BUFFER_GEOMETRY) {
 
         const clonedGeometry = geometry.geometry.clone()
 
-        if ( nativeTransform !== void 0 ) {
-          clonedGeometry.applyTransform(nativeTransform)
+        if ( absoluteTransform !== void 0 ) {
+          clonedGeometry.applyTransform(scratch.set(absoluteTransform))
         }
 
         const primitiveIndex = materialMap.get(material)
@@ -431,6 +436,8 @@ export class AP214SceneBuilder implements WalkableScene< StepEntityBase< EntityT
       }
     }
 
+    scratch.delete()
+
     return new PackedMesh<AP214StepModel>(
         this.model,
         materials,
@@ -452,13 +459,13 @@ export class AP214SceneBuilder implements WalkableScene< StepEntityBase< EntityT
   /**
    * Walk the current scene.
    *
-   * @yields Raw absolute matrix transform, the native absolute transform, the canonical mesh,
+   * @yields Raw absolute matrix transform (values, not a native: conway#817),
+   * the canonical mesh, the canonical material and the associated step
+   * element as it walks the hierarchy.
    * @param includeSpaces
-   * the canonical material and the associated step element as it walks the hierarchy.
    */
   public* walk(includeSpaces: boolean = false):
     IterableIterator<[readonly number[] | undefined,
-      NativeTransform4x4 | undefined,
       CanonicalMesh,
       CanonicalMaterial | undefined,
       StepEntityBase<EntityTypesAP214> | undefined]> {
@@ -486,7 +493,6 @@ export class AP214SceneBuilder implements WalkableScene< StepEntityBase< EntityT
 
         yield [
           parentNode?.absoluteTransform,
-          parentNode?.absoluteNativeTransform,
           geometry,
           material !== void 0 ? material[0] : void 0,
           node.relatedElementLocalId !== void 0 ?
@@ -498,7 +504,7 @@ export class AP214SceneBuilder implements WalkableScene< StepEntityBase< EntityT
 
   /**
    * Same as {@link walk}, but also yields each geometry instance's occurrence
-   * path (NAUO express ids) as a 6th element. Kept separate from `walk` (which
+   * path (NAUO express ids) as a 5th element. Kept separate from `walk` (which
    * satisfies the shared `WalkableScene` contract) so the AP214 shim can attach
    * per-instance occurrence identity to each emitted PlacedGeometry without
    * changing the interface every scene builder implements.
@@ -508,7 +514,6 @@ export class AP214SceneBuilder implements WalkableScene< StepEntityBase< EntityT
    */
   public* walkWithOccurrence(includeSpaces: boolean = false):
     IterableIterator<[readonly number[] | undefined,
-      NativeTransform4x4 | undefined,
       CanonicalMesh,
       CanonicalMaterial | undefined,
       StepEntityBase<EntityTypesAP214> | undefined,
@@ -531,7 +536,6 @@ export class AP214SceneBuilder implements WalkableScene< StepEntityBase< EntityT
 
         yield [
           parentNode?.absoluteTransform,
-          parentNode?.absoluteNativeTransform,
           geometry,
           material !== void 0 ? material[0] : void 0,
           node.relatedElementLocalId !== void 0 ?

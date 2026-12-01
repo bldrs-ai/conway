@@ -117,7 +117,7 @@ beforeAll( async () => {
   extraction = new IfcGeometryExtraction( conwayGeometry, model! )
   extractResult = extraction.extractIFCGeometryData()[ 0 ]
 
-  for ( const [ , , geometry, material, entity ] of extraction.scene.walk() ) {
+  for ( const [ , geometry, material, entity ] of extraction.scene.walk() ) {
 
     if ( entity?.expressID === void 0 ) {
       continue

@@ -76,7 +76,7 @@ function vertices(): number[][] {
 
   const points: number[][] = []
 
-  for (const [, , mesh] of scene.walk()) {
+  for (const [, mesh] of scene.walk()) {
 
     const geometry = (mesh as unknown as {
       geometry: { GetVertexData(): number, GetVertexDataSize(): number }
@@ -117,7 +117,7 @@ function triangles(): number[][][] {
 
   const result: number[][][] = []
 
-  for (const [, , mesh] of scene.walk()) {
+  for (const [, mesh] of scene.walk()) {
 
     const geometry = (mesh as unknown as {
       geometry: {

@@ -3250,6 +3250,10 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
     // head would free the last batch's, so they go with the rest.
     this.conwayGeometry_.releaseReplacedGeometry(true)
 
+    // And the few placement natives the scenes cache (conway#817).
+    this.conwayGeometry_.scene.releaseNatives()
+    this.conwayGeometry_.voidScene.releaseNatives()
+
     // The GetGeometry map holds references to the now-freed natives —
     // clear it so lookups degrade to the dummy instead of touching them.
     this.model[3].clear()
@@ -4985,7 +4989,7 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
 
         const retried = scene.walkNode(index)
 
-        if (retried === void 0 || retried[2] === void 0) {
+        if (retried === void 0 || retried[1] === void 0) {
 
           if (attempts + 1 >= DEMAND_PARKED_NODE_RETRIES) {
             pending.delete(index)
@@ -5002,8 +5006,8 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
 
       for (const candidate of scene.walkFrom(capturedCursor)) {
 
-        if (candidate[2] === void 0) {
-          pending.set(candidate[5], 0)
+        if (candidate[1] === void 0) {
+          pending.set(candidate[4], 0)
           continue
         }
 
@@ -5011,8 +5015,7 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
       }
     }
 
-    // eslint-disable-next-line no-unused-vars
-    for (const [_, nativeTransform, geometry, material, entity] of candidates()) {
+    for (const [absoluteTransform, geometry, material, entity] of candidates()) {
 
       // `candidates` never yields an unresolved geometry — the undefined
       // arm is the parked-node signal, handled there — but the tuple type
@@ -5054,10 +5057,11 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
 
       const expressID = model.getElementByLocalID(geometry.localID)?.expressID as number
 
-      // Full-precision float64 placement straight from the wasm boundary
-      // (glm::dmat4). NOT re-truncated through a gl-matrix Float32Array —
+      // Full-precision float64 placement: the doubles the scene read out of
+      // the glm::dmat4 it composed, kept in its Float64Array column
+      // (conway#817). NOT re-truncated through a gl-matrix Float32Array —
       // the recentre math runs in double precision (see coordination_f64).
-      const geometryTransform = nativeTransform?.getValues()
+      const geometryTransform = absoluteTransform
 
       if (!this._isCoordinated && this.recentreEnabled_()) {
 
@@ -5711,8 +5715,7 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
 
     let coordinationMatrix: ArrayLike<number> = this.classicCoordinationSeed_()
 
-    // eslint-disable-next-line no-unused-vars
-    for (const [_, nativeTransform, geometry, material, entity] of scene.walk()) {
+    for (const [absoluteTransform, geometry, material, entity] of scene.walk()) {
 
       if (geometry.type === CanonicalMeshType.BUFFER_GEOMETRY && !geometry.temporary) {
         let material_: CanonicalMaterial | undefined
@@ -5743,10 +5746,10 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
         // create PlacedGeometry
         const expressID = model.getElementByLocalID(geometry.localID)?.expressID as number
 
-        // Full-precision float64 placement straight from the wasm boundary
-        // (glm::dmat4) — never truncated through a gl-matrix Float32Array;
+        // Full-precision float64 placement, the glm::dmat4 doubles the scene
+        // keeps in its column (conway#817) — never truncated through a gl-matrix Float32Array;
         // the recentre math runs in double precision (see coordination_f64).
-        const geometryTransform = nativeTransform?.getValues()
+        const geometryTransform = absoluteTransform
 
         if (!this._isCoordinated && this.recentreEnabled_()) {
           coordinationMatrix = deriveCoordinationF64(
@@ -5880,8 +5883,7 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
       conwayTypesArray.push(value)
     })
 
-    // eslint-disable-next-line no-unused-vars
-    for (const [_, nativeTransform, geometry, material, entity] of scene.walk()) {
+    for (const [absoluteTransform, geometry, material, entity] of scene.walk()) {
 
       if (geometry.type === CanonicalMeshType.BUFFER_GEOMETRY && !geometry.temporary) {
 
@@ -5922,10 +5924,10 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
         // create PlacedGeometry
         const expressID = model.getElementByLocalID(geometry.localID)?.expressID as number
 
-        // Full-precision float64 placement straight from the wasm boundary
-        // (glm::dmat4) — never truncated through a gl-matrix Float32Array;
+        // Full-precision float64 placement, the glm::dmat4 doubles the scene
+        // keeps in its column (conway#817) — never truncated through a gl-matrix Float32Array;
         // the recentre math runs in double precision (see coordination_f64).
-        const geometryTransform = nativeTransform?.getValues()
+        const geometryTransform = absoluteTransform
 
         if (!this._isCoordinated && this.recentreEnabled_()) {
           Logger.info('Setting up coordinationMatrix')
@@ -6057,8 +6059,7 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
 
     let coordinationMatrix: ArrayLike<number> = this.classicCoordinationSeed_()
 
-    // eslint-disable-next-line no-unused-vars
-    for (const [_, nativeTransform, geometry, material, entity] of scene.walk()) {
+    for (const [absoluteTransform, geometry, material, entity] of scene.walk()) {
 
       if (geometry.type === CanonicalMeshType.BUFFER_GEOMETRY && !geometry.temporary) {
         let material_: CanonicalMaterial | undefined
@@ -6089,10 +6090,10 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
         // create PlacedGeometry
         const expressID = model.getElementByLocalID(geometry.localID)?.expressID as number
 
-        // Full-precision float64 placement straight from the wasm boundary
-        // (glm::dmat4) — never truncated through a gl-matrix Float32Array;
+        // Full-precision float64 placement, the glm::dmat4 doubles the scene
+        // keeps in its column (conway#817) — never truncated through a gl-matrix Float32Array;
         // the recentre math runs in double precision (see coordination_f64).
-        const geometryTransform = nativeTransform?.getValues()
+        const geometryTransform = absoluteTransform
 
         if (!this._isCoordinated && this.recentreEnabled_()) {
           Logger.info('Setting up coordinationMatrix')

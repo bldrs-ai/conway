@@ -108,7 +108,7 @@ function worldSize( forScene: AP214SceneBuilder ): number[] {
 
   const wasm = ( conwayGeometry as unknown as { wasmModule: { HEAPF32: Float32Array } } ).wasmModule
 
-  for ( const [ transform, , mesh ] of forScene.walk() ) {
+  for ( const [ transform, mesh ] of forScene.walk() ) {
 
     const geometry = ( mesh as unknown as { geometry: {
       GetVertexData(): number, GetVertexDataSize(): number } } ).geometry

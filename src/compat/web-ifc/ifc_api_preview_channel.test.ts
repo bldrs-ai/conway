@@ -525,9 +525,8 @@ describe( 'StreamedPreviewChannel', () => {
 
       for ( const walked of generation!.scene.walk() ) {
 
-        const [ , nativeTransform, , , entity ] = walked as [
-          unknown,
-          { getValues(): Float64Array | number[] } | undefined,
+        const [ absoluteTransform, , , entity ] = walked as [
+          ArrayLike< number > | undefined,
           unknown,
           unknown,
           { expressID?: number } | undefined,
@@ -538,7 +537,7 @@ describe( 'StreamedPreviewChannel', () => {
         }
 
         const list = instances.get( entity.expressID ) ?? []
-        list.push( nativeTransform !== void 0 ? [ ...nativeTransform.getValues() ] : [] )
+        list.push( absoluteTransform !== void 0 ? Array.from( absoluteTransform ) : [] )
         instances.set( entity.expressID, list )
       }
 

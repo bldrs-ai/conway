@@ -146,7 +146,7 @@ function placedDigest( scene: AP214SceneBuilder ): PlacedDigest[] {
 
   const rows: PlacedDigest[] = []
 
-  for ( const [ transform, , mesh, , entity, occurrencePath ]
+  for ( const [ transform, mesh, , entity, occurrencePath ]
     of scene.walkWithOccurrence() ) {
 
     const geometry = ( mesh as unknown as {

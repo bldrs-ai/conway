@@ -197,12 +197,17 @@ async function extractFixture(): Promise<ExtractResult> {
   const extraction = new IfcGeometryExtraction(conwayGeometry, model)
   const [result, scene] = extraction.extractIFCGeometryData()
 
-  for (const [, transform, geometry, , entity] of scene.walk()) {
+  for (const [transform, geometry, , entity] of scene.walk()) {
 
     const placed = geometry.geometry.clone()
 
     if (transform !== void 0) {
-      placed.applyTransform(transform)
+      // Walks yield values, not a native (conway#817).
+      const native = conwayGeometry.getIdentityTransform()
+
+      native.setValues(transform)
+      placed.applyTransform(native)
+      native.delete()
     }
 
     const vertices =
