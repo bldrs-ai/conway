@@ -468,6 +468,9 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
    * the same scene. Use it straight away, and ask again rather than hold
    * it across extraction work that may add a placement.
    *
+   * Only for a transform node: a geometry node has no matrix row, and its
+   * index would read another node's.
+   *
    * @param nodeIndex A transform node's index.
    * @return {NativeTransform4x4} The native.
    */

@@ -9938,8 +9938,10 @@ export class IfcGeometryExtraction {
       this.releaseReplacedGeometry()
 
       // The few absolute transforms the scenes keep as natives to compose
-      // placements (conway#817): nothing composes after the walk, and the
-      // walk's consumers read the stored values instead.
+      // placements (conway#817). The walk's consumers read the stored values
+      // instead; anything that composes later (a demand call re-extracting
+      // a product) refills the cache from the columns, bounded at 16 per
+      // scene, and ReleaseModelGeometry frees it again.
       this.scene.releaseNatives()
       this.voidScene.releaseNatives()
     }

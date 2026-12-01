@@ -39,7 +39,30 @@ beforeAll( async () => {
 
   model = parsed!
   extraction = new IfcGeometryExtraction( conwayGeometry, model )
+
+  // So model.geometry holds meshes the hand-built scenes below can name.
+  extraction.extractIFCGeometryData()
 } )
+
+/**
+ * @param count How many to take.
+ * @return {number[]} Local IDs of meshes in the fixture's store.
+ */
+function meshLocalIDs( count: number ): number[] {
+
+  const ids: number[] = []
+
+  for ( const mesh of model.geometry ) {
+    ids.push( ( mesh as { localID: number } ).localID )
+    if ( ids.length === count ) {
+      break
+    }
+  }
+
+  expect( ids.length ).toBe( count )
+
+  return ids
+}
 
 /**
  * A deterministic pseudo-random affine matrix with values that do not round
@@ -251,6 +274,92 @@ describe( 'IfcSceneBuilder columnar transforms (conway#817)', () => {
     }
 
     expect( placed ).toBeGreaterThan( 0 )
+  } )
+
+  test( 'replay with geometry events visits geometry and transforms in the old order', () => {
+
+    const scene = new IfcSceneBuilder( model, conwayGeometry, extraction.materials )
+    const [ g0, g1, g2, g3 ] = meshLocalIDs( 4 )
+
+    // root A { child B { g0 }, g1 }, root C { g2 }, a root g3
+    const a = scene.addTransform( 1, randomNative( 31 ) ).index
+    const b = scene.addTransform( 2, randomNative( 32 ) ).index
+    const n0 = scene.addGeometry( g0 ).index
+
+    scene.popTransform()
+
+    const n1 = scene.addGeometry( g1 ).index
+
+    scene.clearParentStack()
+
+    const c = scene.addTransform( 3, randomNative( 33 ) ).index
+    const n2 = scene.addGeometry( g2 ).index
+
+    scene.clearParentStack()
+
+    const n3 = scene.addGeometry( g3 ).index
+
+    const seen: string[] = []
+
+    scene.addSceneListener( {
+      onTransformAdded( node ) {
+        seen.push( `t${node.index}` )
+      },
+      onTransformUpdated() { /* unused */ },
+      onTransformRemoved() { /* unused */ },
+      onGeometryAdded( node, transform ) {
+        seen.push( `g${node.index}<${transform?.index ?? '-'}` )
+      },
+      onGeometryUpdated() { /* unused */ },
+      onGeometryRemoved() { /* unused */ },
+    }, { replayCurrentScene: true, disableGeometryEvents: false, disableTransformEvents: false } )
+
+    // The old replay: a stack seeded with the roots [A, C, g3], popping the
+    // last and pushing each transform's children (transforms and geometry
+    // alike) in insertion order.
+    expect( seen ).toEqual( [
+      `g${n3}<-`,
+      `t${c}`, `g${n2}<${c}`,
+      `t${a}`, `g${n1}<${a}`,
+      `t${b}`, `g${n0}<${b}`,
+    ] )
+
+    scene.releaseNatives()
+  } )
+
+  test( 'a native recycled from the full cache is loaded with its own node\'s values', () => {
+
+    const scene = new IfcSceneBuilder( model, conwayGeometry, extraction.materials )
+    const nodes: number[] = []
+
+    // 40 roots: each root's native is cached as it is added, so by the end
+    // the first 24 have been evicted and every ask for one recycles another
+    // node's native.
+    for ( let root = 0; root < 40; ++root ) {
+      scene.clearParentStack()
+      nodes.push( scene.addTransform( 2000 + root, randomNative( 100 + root ) ).index )
+    }
+
+    for ( const order of [ nodes, [ ...nodes ].reverse(), nodes.filter( ( _, i ) => i % 3 === 0 ) ] ) {
+
+      for ( const nodeIndex of order ) {
+
+        const view = scene.getByNodeIndex( nodeIndex )!
+
+        expect( view.type ).toBe( SceneNodeModelType.TRANSFORM )
+
+        if ( view.type !== SceneNodeModelType.TRANSFORM ) {
+          continue
+        }
+
+        expect( Array.from( scene.absoluteNativeTransform( nodeIndex ).getValues() ) )
+            .toEqual( Array.from( view.absoluteTransform ) )
+      }
+
+      expect( ( scene as any ).nativeCache_.size ).toBe( NATIVE_CACHE_CAPACITY )
+    }
+
+    scene.releaseNatives()
   } )
 
   test( 'replay visits nodes in the order the per-node children arrays did', () => {

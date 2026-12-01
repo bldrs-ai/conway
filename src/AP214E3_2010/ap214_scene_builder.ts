@@ -349,94 +349,96 @@ export class AP214SceneBuilder implements WalkableScene< StepEntityBase< EntityT
     // serves every mesh (walks yield values, conway#817).
     const scratch = new NativeTransformScratch( this.conwayGeometry )
 
-    for (const [absoluteTransform, geometry, material, entity] of this.walk()) {
-      if (geometry.type === CanonicalMeshType.BUFFER_GEOMETRY) {
+    try {
+      for (const [absoluteTransform, geometry, material, entity] of this.walk()) {
+        if (geometry.type === CanonicalMeshType.BUFFER_GEOMETRY) {
 
-        const clonedGeometry = geometry.geometry.clone()
+          const clonedGeometry = geometry.geometry.clone()
 
-        if ( absoluteTransform !== void 0 ) {
-          clonedGeometry.applyTransform(scratch.set(absoluteTransform))
-        }
+          if ( absoluteTransform !== void 0 ) {
+            clonedGeometry.applyTransform(scratch.set(absoluteTransform))
+          }
 
-        const primitiveIndex = materialMap.get(material)
+          const primitiveIndex = materialMap.get(material)
 
-        if (primitiveIndex === void 0) {
+          if (primitiveIndex === void 0) {
 
-          const triangleMap = new TriangleElementMap()
+            const triangleMap = new TriangleElementMap()
 
-          let materialIndex: number | undefined
+            let materialIndex: number | undefined
 
-          if (material !== void 0) {
-            materialIndex = materials.length
-            materials.push(material)
+            if (material !== void 0) {
+              materialIndex = materials.length
+              materials.push(material)
+            } else {
+              materialIndex = void 0
+            }
+
+            const entityLocalId = entity?.localID
+
+            triangleMap.addMappingRange(
+                0,
+               
+                Math.trunc(clonedGeometry.GetIndexDataSize() / 3),
+                entityLocalId ?? TriangleElementMap.NO_ELEMENT)
+
+            const newPrimitiveIndex = primitives.length
+
+            if (entityLocalId !== void 0) {
+
+              let currentPrimitives = elementMap.get(entityLocalId)
+
+              if (currentPrimitives === void 0) {
+
+                currentPrimitives = []
+                elementMap.set(entityLocalId, currentPrimitives)
+              }
+
+              if (!currentPrimitives.includes(newPrimitiveIndex)) {
+                currentPrimitives.push(newPrimitiveIndex)
+              }
+            }
+
+            materialMap.set(material, newPrimitiveIndex)
+
+            primitives.push([clonedGeometry, materialIndex])
+            triangleMaps.push(triangleMap)
+
           } else {
-            materialIndex = void 0
-          }
 
-          const entityLocalId = entity?.localID
+            const fullGeometry = primitives[primitiveIndex][0]
+            const triangleMap = triangleMaps[primitiveIndex]
 
-          triangleMap.addMappingRange(
-              0,
+            const entityLocalId = entity?.localID
+
+            triangleMap.addMappingRange(
+                triangleMap.size,
                
-              Math.trunc(clonedGeometry.GetIndexDataSize() / 3),
-              entityLocalId ?? TriangleElementMap.NO_ELEMENT)
+                triangleMap.size + Math.trunc(clonedGeometry.GetIndexDataSize() / 3),
+                entityLocalId ?? TriangleElementMap.NO_ELEMENT)
 
-          const newPrimitiveIndex = primitives.length
+            if (entityLocalId !== void 0) {
 
-          if (entityLocalId !== void 0) {
+              let currentPrimitives = elementMap.get(entityLocalId)
 
-            let currentPrimitives = elementMap.get(entityLocalId)
+              if (currentPrimitives === void 0) {
 
-            if (currentPrimitives === void 0) {
+                currentPrimitives = []
+                elementMap.set(entityLocalId, currentPrimitives)
+              }
 
-              currentPrimitives = []
-              elementMap.set(entityLocalId, currentPrimitives)
+              if (!currentPrimitives.includes(primitiveIndex)) {
+                currentPrimitives.push(primitiveIndex)
+              }
             }
 
-            if (!currentPrimitives.includes(newPrimitiveIndex)) {
-              currentPrimitives.push(newPrimitiveIndex)
-            }
+            fullGeometry.appendGeometry(clonedGeometry)
           }
-
-          materialMap.set(material, newPrimitiveIndex)
-
-          primitives.push([clonedGeometry, materialIndex])
-          triangleMaps.push(triangleMap)
-
-        } else {
-
-          const fullGeometry = primitives[primitiveIndex][0]
-          const triangleMap = triangleMaps[primitiveIndex]
-
-          const entityLocalId = entity?.localID
-
-          triangleMap.addMappingRange(
-              triangleMap.size,
-               
-              triangleMap.size + Math.trunc(clonedGeometry.GetIndexDataSize() / 3),
-              entityLocalId ?? TriangleElementMap.NO_ELEMENT)
-
-          if (entityLocalId !== void 0) {
-
-            let currentPrimitives = elementMap.get(entityLocalId)
-
-            if (currentPrimitives === void 0) {
-
-              currentPrimitives = []
-              elementMap.set(entityLocalId, currentPrimitives)
-            }
-
-            if (!currentPrimitives.includes(primitiveIndex)) {
-              currentPrimitives.push(primitiveIndex)
-            }
-          }
-
-          fullGeometry.appendGeometry(clonedGeometry)
         }
       }
+    } finally {
+      scratch.delete()
     }
-
-    scratch.delete()
 
     return new PackedMesh<AP214StepModel>(
         this.model,
