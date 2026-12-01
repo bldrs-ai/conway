@@ -141,8 +141,13 @@ implements StepIndexSink<TypeIDType> {
 
   private count_ = 0
 
-  /** Entries with inlineEntities and/or multiMapping, keyed by localID. */
-  private retained_ = new Map<number, StepIndexEntry<TypeIDType>>()
+  // Entries with inlineEntities and/or multiMapping, and their localIDs, as
+  // two parallel arrays in push (= ascending localID) order. Not a Map: D3D224
+  // retains ~10^5–10^6 entries, and Map growth was measurable on the
+  // resident parse (conway#814); every reader walks them in order anyway.
+  private retainedIDs_: number[] = []
+
+  private retainedEntries_: StepIndexEntry<TypeIDType>[] = []
 
   private expressIdsSorted_ = true
 
@@ -191,7 +196,8 @@ implements StepIndexSink<TypeIDType> {
     this.previousExpressID_ = entry.expressID
 
     if ( entry.inlineEntities !== void 0 || entry.multiMapping !== void 0 ) {
-      this.retained_.set( localID, entry )
+      this.retainedIDs_.push( localID )
+      this.retainedEntries_.push( entry )
     }
   }
 
@@ -202,7 +208,8 @@ implements StepIndexSink<TypeIDType> {
   public reset(): void {
     this.segments_.length = Math.min( this.segments_.length, 1 )
     this.count_ = 0
-    this.retained_.clear()
+    this.retainedIDs_ = []
+    this.retainedEntries_ = []
     this.expressIdsSorted_ = true
     this.previousExpressID_ = 0
   }
@@ -275,7 +282,9 @@ implements StepIndexSink<TypeIDType> {
       typeID: concatTypeIDColumn( this.segments_, rows, rows ),
       expressID: concatColumn( this.segments_, 'expressID', rows, rows ),
       topLevelCount: rows,
-      retained: [ ...this.retained_ ],
+      retained: this.retainedIDs_.map(
+          ( localID, where ) =>
+            [ localID, this.retainedEntries_[ where ] ] as [ number, StepIndexEntry<TypeIDType> ] ),
       expressIdsSorted: this.expressIdsSorted_,
     }
   }
@@ -290,7 +299,7 @@ implements StepIndexSink<TypeIDType> {
 
     const topLevel = this.count_
 
-    const unfolded = unfoldInlineEntities( this.retained_.values() )
+    const unfolded = unfoldInlineEntities( this.retainedEntries_ )
 
     const count = topLevel + unfolded.length
 
@@ -303,10 +312,16 @@ implements StepIndexSink<TypeIDType> {
 
     let complexEntries: Map<number, StepIndexEntry<TypeIDType>> | undefined
 
-    for ( const [ localID, entry ] of this.retained_ ) {
+    const retainedIDs = this.retainedIDs_
+    const retainedEntries = this.retainedEntries_
+
+    for ( let where = 0, end = retainedEntries.length; where < end; ++where ) {
+
+      const entry = retainedEntries[ where ]
+
       if ( entry.multiMapping !== void 0 ) {
         ( complexEntries ??= new Map() ).set(
-            localID, cloneIndexEntry( entry ) as StepIndexEntry<TypeIDType> )
+            retainedIDs[ where ], cloneIndexEntry( entry ) as StepIndexEntry<TypeIDType> )
       }
     }
 
