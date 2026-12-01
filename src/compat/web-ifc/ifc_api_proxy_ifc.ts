@@ -3263,9 +3263,16 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
     // rel-voids maps without going through the per-product seam.
     // Idempotent; one synchronous block, the same one the open used to
     // carry — the async pump below is the one that yields through it.
-    this.conwayGeometry_.prepareDemandExtraction()
+    //
+    // Under a geometry memoization budget for this call only (conway#824):
+    // the entities the batch reads, product entities included, are released
+    // when it ends, instead of staying memoized until invalidate.
+    return this.conwayGeometry_.withBoundedMemoization(() => {
 
-    return this.pumpGeometryBatch_(batchSize, meshCallback)
+      this.conwayGeometry_.prepareDemandExtraction()
+
+      return this.pumpGeometryBatch_(batchSize, meshCallback)
+    })
   }
 
   /**
@@ -3323,7 +3330,12 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
     await previous
 
     try {
-      return await this.pumpGeometryBatchAsync_(batchSize, meshCallback)
+      // Under a geometry memoization budget for this call only (conway#824),
+      // inside the pump lock: the entities the batch reads, product entities
+      // included, are released when it ends, instead of staying memoized
+      // until invalidate. A pump abandoned between calls holds no budget.
+      return await this.conwayGeometry_.withBoundedMemoizationAsync(
+          () => this.pumpGeometryBatchAsync_(batchSize, meshCallback))
     } finally {
       release()
     }

@@ -21,6 +21,8 @@ import IfcStepParser from '../ifc/ifc_step_parser'
 import { AP214GeometryExtraction } from '../AP214E3_2010/ap214_geometry_extraction'
 import AP214StepParser from '../AP214E3_2010/ap214_step_parser'
 import StepModelBase from './step_model_base'
+import { IfcProduct } from '../ifc/ifc4_gen'
+import { IfcAPI } from '../compat/web-ifc/ifc_api'
 import { canonicalMaterialToString } from '../core/canonical_material'
 
 
@@ -149,6 +151,125 @@ describe( 'geometry extraction bounds entity memoization (conway#821)', () => {
 
     expect( run.model.memoizationBudget ).toBeUndefined()
     expect( run.model.elementMemoization ).toBe( true )
+  } )
+
+  test( 'IFC demand path: memos are released per product, scene unchanged', () => {
+    // The per-product path, called the way the web-ifc proxy's pumps call
+    // it: prepare under the call's scope, then one product at a time by
+    // local ID. Before conway#824 nothing set a budget here, so every
+    // entity it touched stayed memoized until invalidate.
+    const run = boundedVersusUnbounded(
+        () => open( 'data/index.ifc', IfcStepParser.Instance ),
+        ( model ) => {
+          const extraction = new IfcGeometryExtraction( conwayGeometry, model )
+
+          extraction.withBoundedMemoization( () => extraction.prepareDemandExtraction() )
+
+          for ( const product of model.types( IfcProduct ) ) {
+            extraction.extractProductGeometryByLocalID( product.localID )
+          }
+
+          return extraction.scene
+        } )
+
+    expect( run.bounded.scene.length ).toBeGreaterThan( 0 )
+    expect( run.bounded.scene ).toEqual( run.unbounded.scene )
+
+    expect( run.releases ).toBeGreaterThan( 1 )
+    expect( run.unbounded.memos ).toBeGreaterThan( 100 )
+    expect( run.bounded.memos ).toBeLessThan( run.unbounded.memos / 4 )
+
+    // The budget is scoped to each call, so nothing is left set after it.
+    expect( run.model.memoizationBudget ).toBeUndefined()
+    expect( run.model.elementMemoization ).toBe( true )
+  } )
+
+  test( 'IFC demand path through the pump: memos released, meshes unchanged, ' +
+      'no budget between calls', async () => {
+    // What Share runs: a deferred open, then ExtractGeometryBatch until
+    // drained. Unbounded is the same pump with the release stubbed out.
+    const pump = async ( stubRelease: boolean ) => {
+
+      const stub = stubRelease ?
+        jest.spyOn( StepModelBase.prototype, 'releaseMemoizedEntitiesOverBudget' )
+            .mockImplementation( () => false ) : void 0
+
+      try {
+
+        const api = new IfcAPI()
+
+        await api.Init()
+
+        const modelID = await api.OpenModelStreamed(
+            new Uint8Array( fs.readFileSync( 'data/index.ifc' ) ),
+            { COORDINATE_TO_ORIGIN: true, USE_FAST_BOOLS: true, DEFER_GEOMETRY: true } )
+        const model = ( api as any ).models.get( modelID ).model[ 0 ]
+        const meshes: string[] = []
+        const budgetsBetweenCalls: unknown[] = []
+
+        for ( ;; ) {
+
+          const { extracted, remaining } = api.ExtractGeometryBatch( modelID, 2, ( mesh ) => {
+            for ( let i = 0; i < mesh.geometries.size(); ++i ) {
+              const placed = mesh.geometries.get( i )
+              const geometry: any = api.GetGeometry( modelID, placed.geometryExpressID )
+              meshes.push( `${mesh.expressID}:${placed.geometryExpressID}:` +
+                `${Array.from( placed.flatTransformation ).join( ',' )}:` +
+                `${geometry.GetVertexDataSize()}/${geometry.GetIndexDataSize()}` )
+              geometry.delete()
+            }
+          } )
+
+          budgetsBetweenCalls.push( model.memoizationBudget )
+
+          if ( extracted === 0 && remaining === 0 ) {
+            break
+          }
+        }
+
+        const memos = liveMemos( model )
+
+        api.CloseModel( modelID )
+
+        return { meshes, memos, budgetsBetweenCalls }
+
+      } finally {
+        stub?.mockRestore()
+      }
+    }
+
+    const unbounded = await pump( true )
+    const bounded = await pump( false )
+
+    expect( bounded.meshes.length ).toBeGreaterThan( 0 )
+    expect( bounded.meshes ).toEqual( unbounded.meshes )
+
+    expect( unbounded.memos ).toBeGreaterThan( 100 )
+    expect( bounded.memos ).toBeLessThan( unbounded.memos / 4 )
+
+    // Between calls — where a consumer can stop pumping for good — the
+    // model holds no budget.
+    expect( bounded.budgetsBetweenCalls.length ).toBeGreaterThan( 2 )
+    expect( bounded.budgetsBetweenCalls.every( ( budget ) => budget === void 0 ) ).toBe( true )
+  } )
+
+  test( 'IFC: a product that throws leaves no budget behind', () => {
+    const model = open( 'data/index.ifc', IfcStepParser.Instance )
+    const extraction = new IfcGeometryExtraction( conwayGeometry, model )
+
+    extraction.prepareDemandExtraction()
+
+    const product = model.types( IfcProduct )[ Symbol.iterator ]().next().value
+
+    jest.spyOn( extraction, 'extractProductGeometry' ).mockImplementation( () => {
+      expect( model.memoizationBudget ).toBe( 0 )
+      throw new Error( 'product failed' )
+    } )
+
+    expect( () => extraction.extractProductGeometryByLocalID( product.localID ) )
+        .toThrow( 'product failed' )
+
+    expect( model.memoizationBudget ).toBeUndefined()
   } )
 
   test( 'AP214: memos are released per demand unit, scene unchanged', () => {
