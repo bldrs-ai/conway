@@ -73,7 +73,7 @@ describe( 'bounded entity memoization (conway#821)', () => {
 
     const points = [ ...model.types( IfcCartesianPoint ) ]
 
-    expect( model.getElementByExpressID( first[ 0 ].expressID as number ) ).toBe( first[ 0 ] )
+    expect( model.getElementByExpressID( first[ 0 ].expressID as number ) === first[ 0 ] ).toBe( true )
     expect( liveMemos( model ) ).toBe( points.length )
     expect( model.memoizedSinceReleaseCount ).toBe( points.length )
 
@@ -85,7 +85,7 @@ describe( 'bounded entity memoization (conway#821)', () => {
     // rebuilds an equal one from the still-cached descriptor.
     const again = model.getElementByExpressID( first[ 0 ].expressID as number ) as IfcCartesianPoint
 
-    expect( again ).not.toBe( first[ 0 ] )
+    expect( again === first[ 0 ] ).toBe( false )
     expect( again.expressID ).toBe( first[ 0 ].expressID )
     expect( Array.from( again.Coordinates ) ).toEqual( Array.from( first[ 0 ].Coordinates ) )
     expect( ( model as any ).descriptorCache_[ again.localID ] )
@@ -126,13 +126,13 @@ describe( 'bounded entity memoization (conway#821)', () => {
 
       const next = model.getElementByExpressID( expressID )
 
-      expect( next ).not.toBe( previous )
+      expect( next === previous ).toBe( false )
       previous = next
     }
 
     // The third release keeps it: same object back, and nothing left to track.
     expect( model.releaseMemoizedEntitiesOverBudget() ).toBe( true )
-    expect( model.getElementByExpressID( expressID ) ).toBe( previous )
+    expect( model.getElementByExpressID( expressID ) === previous ).toBe( true )
     expect( model.memoizedSinceReleaseCount ).toBe( 0 )
     expect( liveMemos( model ) ).toBe( 1 )
   } )
@@ -149,6 +149,29 @@ describe( 'bounded entity memoization (conway#821)', () => {
 
     expect( model.memoizedSinceReleaseCount ).toBe( 0 )
     expect( liveMemos( model ) ).toBe( 0 )
+  } )
+
+  test( 'invalidate resets the release counts, so a pin lasts until invalidate', () => {
+    const model = openIndexIfc()
+    model.memoizationBudget = 0
+    model.memoizationPinAfterReleases = 1
+
+    const expressID = ( model.types( IfcCartesianPoint ).next().value as IfcCartesianPoint )
+        .expressID as number
+
+    // One release, then the next read pins.
+    expect( model.releaseMemoizedEntitiesOverBudget() ).toBe( true )
+    const pinned = model.getElementByExpressID( expressID )
+    model.releaseMemoizedEntitiesOverBudget()
+    expect( model.getElementByExpressID( expressID ) === pinned ).toBe( true )
+
+    model.invalidate()
+
+    // After invalidate the count starts over: the first release drops it.
+    const fresh = model.getElementByExpressID( expressID )
+    expect( fresh === pinned ).toBe( false )
+    expect( model.releaseMemoizedEntitiesOverBudget() ).toBe( true )
+    expect( model.getElementByExpressID( expressID ) === fresh ).toBe( false )
   } )
 
   test( 'with memoization off nothing is memoized or tracked', () => {

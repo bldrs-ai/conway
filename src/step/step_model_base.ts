@@ -83,6 +83,12 @@ export const GEOMETRY_MEMOIZATION_BUDGET = 0
  * pins exactly that shared working set, while the per-product bulk (points,
  * faces, the product's own representation) is released as before.
  *
+ * Bounded: a pinned entity is one more than this many units touched, so
+ * the pinned set is a subset of what unbounded memoization retained. On
+ * top of it, each pinned entity's decoded fields can keep up to this many
+ * stale copies of released children alive (a field caches the object it
+ * read, and a release does not reach into it).
+ *
  * Measured against `main` with the CLI, 3 interleaved runs, min geometry
  * time / median peak RSS: 3 restores the time (geometry is faster than
  * unbounded on all five bench models) and keeps the memory; 2 pins too
@@ -740,8 +746,11 @@ implements Iterable<BaseEntity>, Model {
    */
   public invalidate( dropVtable: boolean = false ): void {
 
-    // Every memo is dropped below, so nothing is left to release.
+    // Every memo is dropped below, so nothing is left to release, and the
+    // release counts start over: a pin lasts until invalidate, and the
+    // count_-byte column is part of what invalidate frees.
     this.memoizedSinceRelease_ = []
+    this.memoReleaseCounts_ = void 0
 
     if ( dropVtable ) {
 

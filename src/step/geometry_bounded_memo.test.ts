@@ -21,6 +21,7 @@ import IfcStepParser from '../ifc/ifc_step_parser'
 import { AP214GeometryExtraction } from '../AP214E3_2010/ap214_geometry_extraction'
 import AP214StepParser from '../AP214E3_2010/ap214_step_parser'
 import StepModelBase from './step_model_base'
+import { canonicalMaterialToString } from '../core/canonical_material'
 
 
 const WASM_INIT_TIMEOUT_MS = 60_000
@@ -73,7 +74,8 @@ function liveMemos( model: any ): number {
 
 /**
  * A comparable signature of a scene: per walked geometry node, its
- * transform, the element it belongs to and the mesh's local ID.
+ * transform, the element it belongs to, the mesh's local ID, vertex and
+ * triangle counts, and its material.
  *
  * @param scene The scene builder.
  * @return {string[]} One entry per node.
@@ -81,11 +83,14 @@ function liveMemos( model: any ): number {
 function sceneSignature( scene: any ): string[] {
   const out: string[] = []
 
-  for ( const [ transform, , mesh, , entity ] of scene.walk( true ) ) {
+  for ( const [ transform, , mesh, material, entity ] of scene.walk( true ) ) {
     out.push( JSON.stringify( [
       transform !== void 0 ? Array.from( transform as number[] ) : null,
       entity?.expressID ?? null,
       mesh?.localID ?? null,
+      mesh?.geometry?.getVertexCount() ?? null,
+      mesh?.geometry?.getTriangleCount() ?? null,
+      material !== void 0 ? canonicalMaterialToString( material ) : null,
     ] ) )
   }
 
