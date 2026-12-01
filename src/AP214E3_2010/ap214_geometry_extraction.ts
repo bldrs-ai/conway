@@ -5627,17 +5627,15 @@ export class AP214GeometryExtraction {
 
     } else if ( from instanceof surface_of_revolution ) {
 
-      this.extractSurfaceOfRevolution( from, nativeSurface )
-
-      if ( !nativeSurface.revolution.active ) {
+      // Not read back through nativeSurface.revolution: each read of a value
+      // property builds fresh native copies of its handle fields (conway#816).
+      if ( !this.extractSurfaceOfRevolution( from, nativeSurface ) ) {
         return
       }
 
     } else if ( from instanceof surface_of_linear_extrusion ) {
 
-      this.extractSurfaceOfLinearExtrusion( from, nativeSurface )
-
-      if (!nativeSurface.extrusion.active) {
+      if ( !this.extractSurfaceOfLinearExtrusion( from, nativeSurface ) ) {
         return
       }
 
@@ -5653,8 +5651,12 @@ export class AP214GeometryExtraction {
    *
    * @param from
    * @param nativeSurface
+   * @return {boolean} Whether the surface was set; read this rather than
+   * the property, whose every read builds fresh native copies (conway#816).
    */
-  extractSurfaceOfLinearExtrusion(from: surface_of_linear_extrusion, nativeSurface: SurfaceObject) {
+  extractSurfaceOfLinearExtrusion(
+      from: surface_of_linear_extrusion,
+      nativeSurface: SurfaceObject ): boolean {
 
     // AP214's swept_curve is a bare curve, not a profile_def, so it goes
     // through extractCurve + createNativeIfcProfile like the revolution
@@ -5666,7 +5668,7 @@ export class AP214GeometryExtraction {
     if ( nativeCurve === void 0 ) {
 
       Logger.warning('Couldn\'t get curve profile for linear extrusion surface')
-      return
+      return false
     }
 
     const holes = this.nativeVectorCurve()
@@ -5704,6 +5706,8 @@ export class AP214GeometryExtraction {
     }
 
     nativeProfile.delete()
+
+    return true
   }
 
   /**
@@ -5711,15 +5715,19 @@ export class AP214GeometryExtraction {
    *
    * @param from
    * @param nativeSurface
+   * @return {boolean} Whether the surface was set; read this rather than
+   * the property, whose every read builds fresh native copies (conway#816).
    */
-  extractSurfaceOfRevolution(from: surface_of_revolution, nativeSurface: SurfaceObject) {
+  extractSurfaceOfRevolution(
+      from: surface_of_revolution,
+      nativeSurface: SurfaceObject ): boolean {
 
     const sweptCurve = from.swept_curve
 
     const nativeCurve = this.extractCurve(sweptCurve)
 
     if ( nativeCurve === void 0 ) {
-      return
+      return false
     }
 
     const axisDirection = this.extractAxis1Placement3D( from.axis_position, from.localID, true )
@@ -5753,6 +5761,8 @@ export class AP214GeometryExtraction {
     // The revolution is a value property: the surface holds copies.
     direction.delete()
     nativeProfile.delete()
+
+    return true
   }
 
   /**

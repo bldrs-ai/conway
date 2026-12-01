@@ -3364,6 +3364,10 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
     // the one the SHARE-1NK crash came from.
     this.model[0].geometryResidency.evictToBudget()
 
+    // Replaced rel-void results go at the same point, for the same reason:
+    // the previous batch's meshes have been copied out by now.
+    this.conwayGeometry_.releaseReplacedGeometry()
+
     const products = this.demandProducts_ ?? []
     const aggregates = this.demandAggregates_ ?? []
     const budget = Math.max(batchSize, 1)
@@ -4618,6 +4622,10 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
     // ifc_api.ts for the same contract stated from the embedder side.
     this.model[0].geometryResidency.evictToBudget()
 
+    // Rel-void results a later product replaced in the store: freed here,
+    // with the eviction, once the previous batch has been copied out.
+    this.conwayGeometry_.releaseReplacedGeometry()
+
     const products = this.demandProducts_ ?? []
     const aggregates = this.demandAggregates_ ?? []
 
@@ -5502,6 +5510,9 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
           residency.setBudgetBytes(resume)
           residency.evictToBudget()
         }
+
+        // The whole model has been served through meshCallback by now.
+        this.conwayGeometry_.releaseReplacedGeometry()
       }
 
     } finally {
@@ -5604,6 +5615,9 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
           residency.setBudgetBytes(suspendedBudgetBytes)
           residency.evictToBudget()
         }
+
+        // The whole model has been served through meshCallback by now.
+        this.conwayGeometry_.releaseReplacedGeometry()
       }
 
       return

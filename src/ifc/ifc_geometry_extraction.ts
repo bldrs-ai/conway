@@ -444,6 +444,12 @@ export class IfcGeometryExtraction {
    */
   private readonly relVoidResults_ = new WeakSet< GeometryObject >()
 
+  /**
+   * relVoidSubtract results a later product's result replaced in the store,
+   * waiting to be freed by {@link releaseReplacedGeometry}.
+   */
+  private replacedRelVoidResults_: GeometryObject[] = []
+
   private linearScalingFactor: number
 
   private ifcProjectName:string | null
@@ -5510,18 +5516,16 @@ export class IfcGeometryExtraction {
 
     } else if (surface instanceof IfcSurfaceOfRevolution) {
 
-      this.extractSurfaceOfRevolution(surface, nativeSurface)
-
-      if (!nativeSurface.revolution.active) {
+      // Not read back through nativeSurface.revolution: each read of a value
+      // property builds fresh native copies of its handle fields (conway#816).
+      if (!this.extractSurfaceOfRevolution(surface, nativeSurface)) {
         Logger.warning('revolution surface not active, returning')
 
       }
 
     } else if (surface instanceof IfcSurfaceOfLinearExtrusion) {
 
-      this.extractSurfaceOfLinearExtrusion(surface, nativeSurface)
-
-      if (!nativeSurface.extrusion.active) {
+      if (!this.extractSurfaceOfLinearExtrusion(surface, nativeSurface)) {
         Logger.warning('linear extrusion surface not active, returning')
 
       }
@@ -5559,15 +5563,19 @@ export class IfcGeometryExtraction {
    *
    * @param from
    * @param nativeSurface
+   * @return {boolean} Whether the surface was set; read this rather than
+   * the property, whose every read builds fresh native copies (conway#816).
    */
-  extractSurfaceOfLinearExtrusion(from: IfcSurfaceOfLinearExtrusion, nativeSurface: SurfaceObject) {
+  extractSurfaceOfLinearExtrusion(
+      from: IfcSurfaceOfLinearExtrusion,
+      nativeSurface: SurfaceObject ): boolean {
 
     const profile = this.extractProfile(from.SweptCurve)
 
     if (profile?.nativeProfile === void 0) {
 
       Logger.error('Could not get curve profile for linear extrusion surface')
-      return
+      return false
     }
 
     const directionCoords = from.ExtrudedDirection.DirectionRatios
@@ -5582,6 +5590,8 @@ export class IfcGeometryExtraction {
       },
       profile: profile?.nativeProfile,
     }
+
+    return true
   }
 
   /**
@@ -5589,14 +5599,18 @@ export class IfcGeometryExtraction {
    *
    * @param from
    * @param nativeSurface
+   * @return {boolean} Whether the surface was set; read this rather than
+   * the property, whose every read builds fresh native copies (conway#816).
    */
-  extractSurfaceOfRevolution(from: IfcSurfaceOfRevolution, nativeSurface: SurfaceObject) {
+  extractSurfaceOfRevolution(
+      from: IfcSurfaceOfRevolution,
+      nativeSurface: SurfaceObject ): boolean {
 
     const sweptCurve = from.SweptCurve
 
     if (!(sweptCurve instanceof IfcArbitraryOpenProfileDef)) {
       Logger.warning('Unexpected 3D profile type for surface of revolution')
-      return
+      return false
     }
 
     const profile = this.extractProfile(sweptCurve)
@@ -5604,7 +5618,7 @@ export class IfcGeometryExtraction {
     if (profile === void 0 || profile.curve === void 0) {
 
       Logger.warning('Missing profile type for surface of revolution')
-      return
+      return false
     }
 
     const axisDirection = this.extractAxis1Placement3D(from.AxisPosition, from.localID, true)
@@ -5620,6 +5634,8 @@ export class IfcGeometryExtraction {
     // The revolution is a value property: the surface holds a copy of the
     // direction (conway#816). The profile is the memo's, not ours.
     direction.delete()
+
+    return true
   }
 
   /**
@@ -6720,14 +6736,21 @@ export class IfcGeometryExtraction {
 
       // A representation item several products share is voided once per
       // product and stored under the ITEM's local ID, so each product's
-      // result replaces the last one's (1,234 shared items, 4,214 replaced
-      // results on one large model). Nothing else holds a replaced result —
-      // it is stored under this one key, and only here — so free it rather
-      // than orphan it. What the store ends up holding is unchanged.
+      // result replaces the last one's in the store (1,234 shared items,
+      // 4,214 replaced results on one large model). Nothing in the store or
+      // the residency accounting keeps a replaced result after this add —
+      // it was stored under this one key only — but a consumer may still
+      // hold its handle, or a heap view over its buffers, from when the
+      // earlier product was added (a scene listener, or a pump batch whose
+      // meshes have not been copied out yet). So it is not freed here: it
+      // waits for releaseReplacedGeometry, which runs where residency
+      // eviction does, at the end of the walk and at the start of the next
+      // pump batch (geometry_residency.ts's eviction rule). What the store
+      // ends up holding is unchanged.
       const replaced = this.model.geometry.getByLocalID(from.localID)
 
       if (replaced !== void 0 && this.relVoidResults_.has(replaced.geometry)) {
-        this.model.geometry.delete(from.localID)
+        this.replacedRelVoidResults_.push(replaced.geometry)
       }
 
       this.model.geometry.add(canonicalMesh)
@@ -8050,6 +8073,31 @@ export class IfcGeometryExtraction {
     }
 
     this.prepareExtractionMaps_()
+  }
+
+  /**
+   * Free the rel-void results that later products' results replaced in the
+   * store (see {@link applyRelVoidToRepresentation}). Nothing in the store
+   * references them any more, so this is the only place they are freed.
+   *
+   * Call it where residency eviction runs, when no consumer can still be
+   * holding a mesh from an earlier product: the whole-model walk calls it
+   * at its end, and the web-ifc proxy's pumps at the start of each batch,
+   * after the embedder has copied out the previous batch's meshes.
+   */
+  public releaseReplacedGeometry(): void {
+
+    const replaced = this.replacedRelVoidResults_
+
+    if ( replaced.length === 0 ) {
+      return
+    }
+
+    this.replacedRelVoidResults_ = []
+
+    for ( const geometry of replaced ) {
+      geometry.delete()
+    }
   }
 
   /**
@@ -9760,6 +9808,9 @@ export class IfcGeometryExtraction {
     } finally {
       this.model.elementMemoization = previousMemoizationState
       this.model.memoizationBudget = previousMemoizationBudget
+
+      // The walk is over (or abandoned), so no product's mesh is in flight.
+      this.releaseReplacedGeometry()
     }
   }
 }
