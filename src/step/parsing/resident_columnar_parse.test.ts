@@ -83,8 +83,21 @@ function expectModelParity( actual: any, expected: any ): void {
   expect( Array.from( actual.typeID_ ) ).toEqual( Array.from( expected.typeID_ ) )
   expect( Array.from( actual.expressID_ ) ).toEqual( Array.from( expected.expressID_ ) )
 
-  expect( [ ...( actual.complexIndexEntries_?.keys() ?? [] ) ] )
-      .toEqual( [ ...( expected.complexIndexEntries_?.keys() ?? [] ) ] )
+  // Contents, not just keys: a clone that lost a multi-mapping sub-entry or
+  // copied a wrong field would otherwise pass.
+  const complexFields = ( entries: Map< number, any > | undefined ) =>
+    [ ...( entries ?? [] ) ].map( ( [ localID, entry ] ) => [
+      localID,
+      entry.address, entry.length, entry.typeID, entry.expressID,
+      entry.inlineEntities?.length,
+      ( entry.multiMapping ?? [] ).map(
+          ( sub: any ) => [ sub.address, sub.length, sub.typeID, sub.expressID ] ),
+    ] )
+
+  expect( complexFields( actual.complexIndexEntries_ ) )
+      .toEqual( complexFields( expected.complexIndexEntries_ ) )
+  expect( complexFields( actual.complexEntries_ ) )
+      .toEqual( complexFields( expected.complexEntries_ ) )
 
   const types = new Set( expected.typeIndex.types() )
 
@@ -223,10 +236,8 @@ describe( 'resident parse builds through ColumnarIndexSink (conway#814)', () => 
       expectNoObjectIndex( watch, model )
       expectModelParity( model, expected.model )
 
-      if ( name !== 'as1-oc-214.stp' ) {
-        // Guard against a trivially passing case: inline rows exist.
-        expect( ( model as any ).count_ ).toBeGreaterThan( ( model as any ).firstInlineElement_ )
-      }
+      // Guard against a trivially passing case: inline rows exist.
+      expect( ( model as any ).count_ ).toBeGreaterThan( ( model as any ).firstInlineElement_ )
 
       jest.restoreAllMocks()
     }
