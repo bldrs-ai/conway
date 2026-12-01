@@ -38,6 +38,7 @@ import {
 } from '../../dependencies/conway-geom'
 import { CanonicalMaterial, ColorRGBA } from '../core/canonical_material'
 import { CanonicalMesh, CanonicalMeshType } from '../core/canonical_mesh'
+import { freeBSplineSurfaceVectors } from '../core/free_bspline_surface'
 import { CanonicalProfile } from '../core/canonical_profile'
 import { CsgMemoization } from '../core/csg_operations'
 import { ObjectPool } from '../core/native_pool'
@@ -1840,6 +1841,9 @@ export class AP214GeometryExtraction {
       const defaultGeometry = (new (this.wasmModule.IfcGeometry)) as GeometryObject
       // resize has a required second parameter to set default values
       nativeVectorGeometry_.resize(initialSize, defaultGeometry)
+      // resize copies the value into each slot; the handle's own object is
+      // ours to free (conway#816).
+      defaultGeometry.delete()
     }
 
     return nativeVectorGeometry_
@@ -1890,6 +1894,7 @@ export class AP214GeometryExtraction {
       // resize has a required second parameter to set default values
       const defaultProfile = new (this.wasmModule.IfcProfile as any)
       nativeVectorProfile_.resize(initialSize, defaultProfile)
+      defaultProfile.delete()
     }
 
     return nativeVectorProfile_
@@ -1914,6 +1919,7 @@ export class AP214GeometryExtraction {
       // resize has a required second parameter to set default values
       const defaultCurve = new (this.wasmModule.IfcCurve as any)
       nativeVectorCurve_.resize(initialSize, defaultCurve)
+      defaultCurve.delete()
     }
 
     return nativeVectorCurve_
@@ -2733,6 +2739,10 @@ export class AP214GeometryExtraction {
       if (axis2PlacementTransform !== void 0) {
         geometry.applyTransform(axis2PlacementTransform)
       }
+
+      // getAxis2Placement3D returns by value and nothing keeps this handle
+      // (conway#816).
+      axis2PlacementTransform.delete()
 
       const canonicalMesh: CanonicalMesh = {
         type: CanonicalMeshType.BUFFER_GEOMETRY,
@@ -3625,8 +3635,16 @@ export class AP214GeometryExtraction {
         }
       }
     }
-       
-    return this.conwayModel.getBSplineCurve(params)
+
+    const curve = this.conwayModel.getBSplineCurve(params)
+
+    // A value object: the native side copied every vector (conway#816).
+    params.points2.delete()
+    params.points3.delete()
+    params.knots.delete()
+    params.weights.delete()
+
+    return curve
   }
 
 
@@ -3693,7 +3711,19 @@ export class AP214GeometryExtraction {
     parametersTrimmedCurve.trim2Cartesian2D ??= { x: 0, y: 0 }
     parametersTrimmedCurve.trim2Cartesian3D ??= { x: 0, y: 0, z: 0 }
 
-    return this.conwayModel.getAP214Circle(parametersCircle)
+    const curve = this.conwayModel.getAP214Circle(parametersCircle)
+
+    // Free whichever placement was made for this call; the value object took
+    // a copy, and the other is a shared identity matrix (conway#816).
+    if ( axis2Placement2D !== this.identity2DNativeMatrix ) {
+      axis2Placement2D.delete()
+    }
+
+    if ( axis2Placement3D !== this.identity3DNativeMatrix ) {
+      axis2Placement3D.delete()
+    }
+
+    return curve
   }
 
   
@@ -3762,7 +3792,19 @@ export class AP214GeometryExtraction {
     parametersTrimmedCurve.trim2Cartesian2D ??= { x: 0, y: 0 }
     parametersTrimmedCurve.trim2Cartesian3D ??= { x: 0, y: 0, z: 0 }
 
-    return this.conwayModel.getAP214Circle(parametersCircle)
+    const curve = this.conwayModel.getAP214Circle(parametersCircle)
+
+    // Free whichever placement was made for this call; the value object took
+    // a copy, and the other is a shared identity matrix (conway#816).
+    if ( axis2Placement2D !== this.identity2DNativeMatrix ) {
+      axis2Placement2D.delete()
+    }
+
+    if ( axis2Placement3D !== this.identity3DNativeMatrix ) {
+      axis2Placement3D.delete()
+    }
+
+    return curve
   }
 
   /**
@@ -4740,7 +4782,13 @@ export class AP214GeometryExtraction {
       to: StdVector<StdVector< Vector3 >>): void {
 
     for (const list of from) {
-      to.push_back( this.extractPointList3D( list ) )
+
+      // push_back copies the row in, so the row's own vector is ours to free
+      // (conway#816).
+      const row = this.extractPointList3D( list )
+
+      to.push_back( row )
+      row.delete()
     }
   }
 
@@ -5527,13 +5575,21 @@ export class AP214GeometryExtraction {
       
     if ( from instanceof plane ) {
 
-      nativeSurface.transformation = this.extractPlane(from)
+      this.setSurfaceTransformation_( nativeSurface, this.extractPlane(from) )
 
     } else if ( from instanceof b_spline_surface ) {
 
-      nativeSurface.bspline = this.extractBSplineSurface(from)
+      const bspline = this.extractBSplineSurface(from)
 
-      if (!nativeSurface.bspline.active) {
+      nativeSurface.bspline = bspline
+
+      // A value property: the surface took copies of every vector, so ours
+      // are freed (conway#816). The flag is read from the local rather than
+      // back through the property, because each read of a value property
+      // builds a fresh JS copy, with fresh native vectors in it.
+      freeBSplineSurfaceVectors( bspline )
+
+      if (!bspline.active) {
         return
       }
 
@@ -5613,15 +5669,24 @@ export class AP214GeometryExtraction {
       return
     }
 
+    const holes = this.nativeVectorCurve()
+    const profiles = this.nativeVectorProfile()
+
     const parameters: ParamsCreateNativeIfcProfile = {
       curve: nativeCurve,
-      holes: this.nativeVectorCurve(),
+      holes,
       isConvex: false,
       isComposite: false,
-      profiles: this.nativeVectorProfile(),
+      profiles,
     }
 
     const nativeProfile = this.conwayModel.createNativeIfcProfile(parameters)
+
+    // Every native here crosses into a value object or a value property, so
+    // the wasm side keeps copies and these handles are ours to free
+    // (conway#816).
+    holes.delete()
+    profiles.delete()
 
     const extrusionAxis = from.extrusion_axis
     const depth = extrusionAxis.magnitude
@@ -5637,6 +5702,8 @@ export class AP214GeometryExtraction {
       },
       profile: nativeProfile,
     }
+
+    nativeProfile.delete()
   }
 
   /**
@@ -5658,22 +5725,64 @@ export class AP214GeometryExtraction {
     const axisDirection = this.extractAxis1Placement3D( from.axis_position, from.localID, true )
 
     // create native IfcProfile vector
+    const holes = this.nativeVectorCurve()
+    const profiles = this.nativeVectorProfile()
+
     const parameters: ParamsCreateNativeIfcProfile = {
       curve: nativeCurve,
       // TODO(nickcastel50): support profiles with holes (out of scope at the moment)
-      holes: this.nativeVectorCurve(),
+      holes,
       isConvex: false,
       isComposite: false,
-      profiles: this.nativeVectorProfile(),
+      profiles,
     }
 
     const nativeProfile = this.conwayModel.createNativeIfcProfile(parameters)
 
+    holes.delete()
+    profiles.delete()
+
+    const direction = this.conwayModel.getAxis1Placement3D(axisDirection)
+
     nativeSurface.revolution = {
       active: true,
-      direction: this.conwayModel.getAxis1Placement3D(axisDirection),
+      direction: direction,
       profile: nativeProfile,
     }
+
+    // The revolution is a value property: the surface holds copies.
+    direction.delete()
+    nativeProfile.delete()
+  }
+
+  /**
+   * Free a 4x4 transform made for one call, unless it is the shared identity
+   * a caller substituted for a missing one.
+   *
+   * @param transform The transform.
+   */
+  private deleteUnlessIdentity3D_( transform: NativeTransform4x4 ): void {
+
+    if ( transform !== this.identity3DNativeMatrix ) {
+      transform.delete()
+    }
+  }
+
+  /**
+   * Set a surface's transformation from a placement made for it, and free
+   * the placement: `transformation` is a value property, so the surface
+   * keeps a copy and the handle would otherwise outlive the load
+   * (conway#816).
+   *
+   * @param nativeSurface The native surface.
+   * @param transformation A placement this call takes ownership of.
+   */
+  private setSurfaceTransformation_(
+      nativeSurface: SurfaceObject,
+      transformation: NativeTransform4x4 ): void {
+
+    nativeSurface.transformation = transformation
+    transformation.delete()
   }
 
   /**
@@ -5689,7 +5798,8 @@ export class AP214GeometryExtraction {
     const transform =
       this.extractAxis2Placement3D(location, from.localID, true)
 
-    nativeSurface.transformation = this.getAxis2Placement3D(transform, location.expressID)
+    this.setSurfaceTransformation_(
+        nativeSurface, this.getAxis2Placement3D(transform, location.expressID))
     nativeSurface.cylinder = { active: true, radius: from.radius }
   }
 
@@ -5706,7 +5816,8 @@ export class AP214GeometryExtraction {
     const transform =
       this.extractAxis2Placement3D(location, from.localID, true)
 
-    nativeSurface.transformation = this.getAxis2Placement3D(transform, location.expressID)
+    this.setSurfaceTransformation_(
+        nativeSurface, this.getAxis2Placement3D(transform, location.expressID))
     nativeSurface.sphere = { active: true, radius: from.radius }
   }
 
@@ -5724,7 +5835,8 @@ export class AP214GeometryExtraction {
     const transform =
       this.extractAxis2Placement3D(location, from.localID, true)
 
-    nativeSurface.transformation = this.getAxis2Placement3D(transform, location.expressID)
+    this.setSurfaceTransformation_(
+        nativeSurface, this.getAxis2Placement3D(transform, location.expressID))
     nativeSurface.cone = { active: true, radius: from.radius, semiAngle: from.semi_angle }
   }
 
@@ -5741,7 +5853,8 @@ export class AP214GeometryExtraction {
     const transform =
       this.extractAxis2Placement3D(location, from.localID, true)
 
-    nativeSurface.transformation = this.getAxis2Placement3D(transform, location.expressID)
+    this.setSurfaceTransformation_(
+        nativeSurface, this.getAxis2Placement3D(transform, location.expressID))
     nativeSurface.torus = {
       active: true,
       majorRadius: from.major_radius,
@@ -8360,7 +8473,8 @@ export class AP214GeometryExtraction {
         if( !(placement1 instanceof placement) || !(placement2 instanceof placement) ) {
           return [void 0, true]
         }
-        const from = this.extractRawPlacement( placement1 )?.invert() ?? this.identity3DNativeMatrix
+        const rawFrom = this.extractRawPlacement( placement1 )
+        const from = rawFrom?.invert() ?? this.identity3DNativeMatrix
         const to = this.extractRawPlacement( placement2 ) ?? this.identity3DNativeMatrix
         const localPlacementParameters: ParamsLocalPlacement = {
           useRelPlacement: true,
@@ -8368,6 +8482,12 @@ export class AP214GeometryExtraction {
           relPlacement: to,
         }
         transform = this.conwayModel.getLocalPlacement(localPlacementParameters)
+
+        // Every placement above was made for this call and copied into its
+        // value object; only the shared identity is kept (conway#816).
+        rawFrom?.delete()
+        this.deleteUnlessIdentity3D_( from )
+        this.deleteUnlessIdentity3D_( to )
       } else if ( transformOperator instanceof cartesian_transformation_operator_3d ) {
         transform = this.extractCartesianTransformOperator3D( transformOperator )
       }
