@@ -23,6 +23,7 @@ import {
   Vector,
 } from './ifc_api'
 import { StepExternalByteStore, WindowedStepBufferProvider } from '../../step/step_buffer_provider'
+import { GEOMETRY_MEMOIZATION_BUDGET } from '../../step/step_model_base'
 import { IfcApiModelPassthrough } from './ifc_api_model_passthrough'
 import { NodeValueHandle } from './properties_passthrough'
 import * as glmatrix from 'gl-matrix'
@@ -1821,67 +1822,74 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
       } )
     }
 
-    for ( const product of model.types( IfcProduct ) ) {
+    // Both passes under one geometry memoization scope (conway#824), as
+    // the whole-model walk runs under one budget: the product list itself
+    // is read here, so product entities are memoized inside it and
+    // released at product boundaries rather than kept until invalidate.
+    await conwayGeometry.withBoundedMemoizationAsync( async () => {
 
-      if ( aggregateTargets.has( product.localID ) ) {
-        continue
+      for ( const product of model.types( IfcProduct ) ) {
+
+        if ( aggregateTargets.has( product.localID ) ) {
+          continue
+        }
+
+        pending.push( product.localID )
+
+        if ( pending.length >= EXTRACT_BATCH ) {
+          await flushProductBatch()
+        }
       }
 
-      pending.push( product.localID )
+      await flushProductBatch()
 
-      if ( pending.length >= EXTRACT_BATCH ) {
-        await flushProductBatch()
-      }
-    }
+      // The aggregate pass follows the same rule as the product loop above
+      // (see the note in pumpGeometryBatchAsync_'s aggregate loop): over a
+      // store that faults windows in, no relationship prefetch, and each
+      // related product's step runs with its captured views tracked and
+      // dropped; over an async-only store, prefetch and pin as before.
+      //
+      // Per step, not per relationship: a view keeps its window alive after
+      // the LRU evicts it, so tracking across a whole relationship would hold
+      // every window that relationship read until its last part, and a
+      // relationship can span most of a file.
+      for ( const relAggregate of model.types( IfcRelAggregates ) ) {
 
-    await flushProductBatch()
+        const leafSpans: { address: number, length: number }[] = []
+        const pins = faultsIn ? new Set< number >() :
+          await conwayGeometry.ensureResidentForAggregateExtract(
+              relAggregate, leafSpans )
 
-    // The aggregate pass follows the same rule as the product loop above
-    // (see the note in pumpGeometryBatchAsync_'s aggregate loop): over a
-    // store that faults windows in, no relationship prefetch, and each
-    // related product's step runs with its captured views tracked and
-    // dropped; over an async-only store, prefetch and pin as before.
-    //
-    // Per step, not per relationship: a view keeps its window alive after
-    // the LRU evicts it, so tracking across a whole relationship would hold
-    // every window that relationship read until its last part, and a
-    // relationship can span most of a file.
-    for ( const relAggregate of model.types( IfcRelAggregates ) ) {
+        try {
+          if ( faultsIn ) {
 
-      const leafSpans: { address: number, length: number }[] = []
-      const pins = faultsIn ? new Set< number >() :
-        await conwayGeometry.ensureResidentForAggregateExtract(
-            relAggregate, leafSpans )
+            const stepper =
+              conwayGeometry.extractRelAggregateGeometryIncremental( relAggregate )
 
-      try {
-        if ( faultsIn ) {
-
-          const stepper =
-            conwayGeometry.extractRelAggregateGeometryIncremental( relAggregate )
-
-          while ( model.readTrackingSourceViews( () => stepper.next() ).done !== true ) {
-            // Each step is one related product; see above.
+            while ( model.readTrackingSourceViews( () => stepper.next() ).done !== true ) {
+              // Each step is one related product; see above.
+            }
+          } else {
+            conwayGeometry.extractRelAggregateGeometry( relAggregate )
           }
-        } else {
-          conwayGeometry.extractRelAggregateGeometry( relAggregate )
+        } catch ( error ) {
+          Logger.error(
+              `Error extracting aggregate ${relAggregate.expressID}: ` +
+              `${error instanceof Error ? error.message : String( error )}` )
+        } finally {
+          model.releaseSourceViews( pins )
+          model.unpinLocalIDs( pins )
+          for ( const span of leafSpans ) {
+            model.unpinAddressRange( span.address, span.length )
+          }
         }
-      } catch ( error ) {
-        Logger.error(
-            `Error extracting aggregate ${relAggregate.expressID}: ` +
-            `${error instanceof Error ? error.message : String( error )}` )
-      } finally {
-        model.releaseSourceViews( pins )
-        model.unpinLocalIDs( pins )
-        for ( const span of leafSpans ) {
-          model.unpinAddressRange( span.address, span.length )
-        }
-      }
 
-      ++completed
-      tracker?.update( completed, {
-        residentSourceMb: model.residentSourceBytes / BYTES_PER_MIB,
-      } )
-    }
+        ++completed
+        tracker?.update( completed, {
+          residentSourceMb: model.residentSourceBytes / BYTES_PER_MIB,
+        } )
+      }
+    } )
 
     const endTime = Date.now()
 
@@ -2329,6 +2337,33 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
     }
 
     return lineData
+  }
+
+  /**
+   * Run a read under bounded entity memoization (conway#824): what it
+   * memoizes is released when the last open scope on the model closes,
+   * instead of staying memoized until invalidate. See
+   * StepModelBase.beginBoundedMemoization.
+   *
+   * For index-time reads that touch most products, such as the spatial
+   * tree: a product entity memoized outside any scope keeps the decoded
+   * fields the geometry pump later hangs its representation graph on, for
+   * the model's life, which undoes the pump's own bound.
+   *
+   * @param unit The read.
+   * @return {Promise<T>} What `unit` resolved to.
+   */
+  async withBoundedEntityMemoization< T >( unit: () => Promise< T > ): Promise< T > {
+
+    const model = this.model[0]
+
+    model.beginBoundedMemoization( GEOMETRY_MEMOIZATION_BUDGET )
+
+    try {
+      return await unit()
+    } finally {
+      model.endBoundedMemoization()
+    }
   }
 
   /**
@@ -3251,8 +3286,29 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
           'source — use ExtractGeometryBatchAsync' )
     }
 
-    this.checkShardPreconditions_()
-    this.ensureDemandWorklists_()
+    // Under a geometry memoization budget for this call only (conway#824):
+    // the entities the call reads, product entities included (the worklist
+    // walks them), are released when it ends, instead of staying memoized
+    // until invalidate.
+    return this.conwayGeometry_.withBoundedMemoization(() => {
+
+      this.checkShardPreconditions_()
+      this.ensureDemandWorklists_()
+
+      return this.prepareAndPumpGeometryBatch_(batchSize, meshCallback)
+    })
+  }
+
+  /**
+   * The rest of {@link extractGeometryBatch}, inside its memoization scope.
+   *
+   * @param batchSize Max products to extract this call (min 1).
+   * @param meshCallback Receives each newly-extracted product's mesh.
+   * @return {object} `{extracted, remaining}`.
+   */
+  private prepareAndPumpGeometryBatch_(
+      batchSize: number,
+      meshCallback?: (mesh: FlatMesh) => void ): {extracted: number, remaining: number} {
 
     // The prep a deferred open used to run at open (conway#748). Here
     // rather than left to the first extractProductGeometryByLocalID, which
@@ -3323,7 +3379,12 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
     await previous
 
     try {
-      return await this.pumpGeometryBatchAsync_(batchSize, meshCallback)
+      // Under a geometry memoization budget for this call only (conway#824),
+      // inside the pump lock: the entities the batch reads, product entities
+      // included, are released when it ends, instead of staying memoized
+      // until invalidate. A pump abandoned between calls holds no budget.
+      return await this.conwayGeometry_.withBoundedMemoizationAsync(
+          () => this.pumpGeometryBatchAsync_(batchSize, meshCallback))
     } finally {
       release()
     }

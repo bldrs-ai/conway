@@ -8115,6 +8115,68 @@ export class IfcGeometryExtraction {
   }
 
   /**
+   * Run geometry work under bounded entity memoization (conway#821/#824):
+   * a StepModelBase.beginBoundedMemoization scope for the length of `unit`,
+   * so the geometry budget is set unless one already is, and when the last
+   * open scope closes — a throw included — what was memoized is released
+   * and the budget restored. Product boundaries inside it release as they do
+   * in the whole-model walk ({@link extractProductGeometry}).
+   *
+   * The whole-model walk sets the budget itself, for the whole walk. This
+   * is for the per-product demand path, which had none: the web-ifc
+   * proxy's batch pumps (what Share's IFC loads run) wrap each call in it,
+   * and {@link extractProductGeometryByLocalID} wraps itself for any other
+   * caller. Scoped to one call so nothing holds the budget between calls:
+   * a pump abandoned between batches leaves nothing set.
+   *
+   * The scope has to cover reading the product entity itself, not just its
+   * extraction: an entity memoized outside it keeps its decoded fields, and
+   * through them the product's whole representation graph, for the
+   * model's life, whatever the memos inside it released.
+   *
+   * Releasing never changes what is extracted: entity identity is not
+   * guaranteed across reads (StepModelBase.elementMemoization), and the
+   * extraction keys its caches by local ID.
+   *
+   * @param unit The work.
+   * @return {T} What `unit` returned.
+   */
+  public withBoundedMemoization< T >( unit: () => T ): T {
+
+    const model = this.model
+
+    model.beginBoundedMemoization( GEOMETRY_MEMOIZATION_BUDGET )
+
+    try {
+      return unit()
+    } finally {
+      model.endBoundedMemoization()
+    }
+  }
+
+  /**
+   * Async twin of {@link withBoundedMemoization}, for a pump call that
+   * awaits paging between its synchronous extraction blocks. The budget is
+   * held across those awaits; memos anything else takes meanwhile are
+   * released with the rest, which is always correct.
+   *
+   * @param unit The work.
+   * @return {Promise<T>} What `unit` resolved to.
+   */
+  public async withBoundedMemoizationAsync< T >( unit: () => Promise< T > ): Promise< T > {
+
+    const model = this.model
+
+    model.beginBoundedMemoization( GEOMETRY_MEMOIZATION_BUDGET )
+
+    try {
+      return await unit()
+    } finally {
+      model.endBoundedMemoization()
+    }
+  }
+
+  /**
    * Extract one product's geometry into the scene by local ID — the demand
    * path's entry (Phase B2). Requires {@link prepareDemandExtraction} (or a
    * prior whole-model walk) so the shared maps exist.
@@ -8134,15 +8196,19 @@ export class IfcGeometryExtraction {
 
     this.prepareExtractionMaps_()
 
-    const element = this.model.getElementByLocalID( localID )
+    // The product read included — see withBoundedMemoization.
+    return this.withBoundedMemoization( () => {
 
-    if ( !( element instanceof IfcProduct ) ) {
-      return false
-    }
+      const element = this.model.getElementByLocalID( localID )
 
-    this.extractProductGeometry( element )
+      if ( !( element instanceof IfcProduct ) ) {
+        return false
+      }
 
-    return true
+      this.extractProductGeometry( element )
+
+      return true
+    } )
   }
 
   /**
@@ -9700,7 +9766,6 @@ export class IfcGeometryExtraction {
     let result: ExtractResult = ExtractResult.INCOMPLETE
 
     const previousMemoizationState = this.model.elementMemoization
-    const previousMemoizationBudget = this.model.memoizationBudget
 
     try {
 
@@ -9716,8 +9781,10 @@ export class IfcGeometryExtraction {
       // Under the threshold, memoize within a product and release at the
       // next product boundary (extractProductGeometry), rather than keep
       // every entity the walk touches until invalidate — see
-      // GEOMETRY_MEMOIZATION_BUDGET for why the budget is zero.
-      this.model.memoizationBudget = GEOMETRY_MEMOIZATION_BUDGET
+      // GEOMETRY_MEMOIZATION_BUDGET for why the budget is zero. One scope
+      // for the whole walk, through the same counted mechanism every other
+      // reader uses (StepModelBase.beginBoundedMemoization).
+      this.model.beginBoundedMemoization( GEOMETRY_MEMOIZATION_BUDGET )
 
       this.prepareExtractionMaps_()
 
@@ -9821,7 +9888,7 @@ export class IfcGeometryExtraction {
       return [result, this.scene]
     } finally {
       this.model.elementMemoization = previousMemoizationState
-      this.model.memoizationBudget = previousMemoizationBudget
+      this.model.endBoundedMemoization()
 
       // The walk is over (or abandoned), so no product's mesh is in flight.
       this.releaseReplacedGeometry()

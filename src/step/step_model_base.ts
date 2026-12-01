@@ -312,6 +312,23 @@ implements Iterable<BaseEntity>, Model {
    */
   public memoizationPinAfterReleases: number = MEMOIZATION_PIN_AFTER_RELEASES
 
+  /**
+   * Schema type IDs whose entities are never pinned by
+   * {@link memoizationPinAfterReleases}: released every time, however often
+   * they come back (conway#824). Pinning is for the shared working set
+   * (directions, styles, materials, placements). An entity whose decoded
+   * fields hold a large per-entity graph, like an IFC product's
+   * representation, must not be pinned just because several readers
+   * touched it (the index-time tree, the pump's worklist, its extraction):
+   * pinned, it would keep that whole graph for the model's life.
+   */
+  public memoizationPinExemptTypeIDs?: ReadonlySet< number >
+
+  // Open bounded-memoization scopes (beginBoundedMemoization), and whether
+  // the outermost one set the budget and so owns restoring it.
+  private boundedMemoizationDepth_ = 0
+  private boundedMemoizationOwnsBudget_ = false
+
   // Times each local ID's memo has been released, saturating at 255. In a
   // side column rather than on the descriptor: a field added at release
   // time changes the descriptor's hidden class, which measurably cost
@@ -834,6 +851,60 @@ implements Iterable<BaseEntity>, Model {
   }
 
   /**
+   * How many {@link beginBoundedMemoization} scopes are open.
+   *
+   * @return {number} The count.
+   */
+  public get boundedMemoizationDepth(): number {
+    return this.boundedMemoizationDepth_
+  }
+
+  /**
+   * Open a bounded-memoization scope (conway#824): while any scope is open
+   * the model runs under {@link GEOMETRY_MEMOIZATION_BUDGET}-style bounded
+   * memoization, and when the LAST one closes, what was memoized is
+   * released and the budget restored.
+   *
+   * Counted rather than saved and restored per scope, because scopes from
+   * different readers overlap without nesting: a pump call and the tree
+   * read Share makes at the index both await, so either can close first.
+   * With save/restore, the first to close would remove the budget from
+   * under the other, which would then memoize untracked for good.
+   *
+   * If a budget is already set when the first scope opens (the whole-model
+   * walk sets its own), the scopes leave it, and its release, to whoever
+   * set it.
+   *
+   * @param budget The budget to run under (GEOMETRY_MEMOIZATION_BUDGET).
+   */
+  public beginBoundedMemoization( budget: number ): void {
+
+    if ( this.boundedMemoizationDepth_++ === 0 && this.memoizationBudget === void 0 ) {
+      this.memoizationBudget = budget
+      this.boundedMemoizationOwnsBudget_ = true
+    }
+  }
+
+  /**
+   * Close a scope {@link beginBoundedMemoization} opened. Call it exactly
+   * once per begin, in a `finally`.
+   */
+  public endBoundedMemoization(): void {
+
+    if ( --this.boundedMemoizationDepth_ > 0 ) {
+      return
+    }
+
+    this.boundedMemoizationDepth_ = 0
+
+    if ( this.boundedMemoizationOwnsBudget_ ) {
+      this.boundedMemoizationOwnsBudget_ = false
+      this.releaseMemoizedEntitiesOverBudget()
+      this.memoizationBudget = void 0
+    }
+  }
+
+  /**
    * Drop the entity memo of everything memoized since the last release,
    * if that is more than {@link memoizationBudget} entities. A no-op when
    * no budget is set. Call it only between units of work: an entity a
@@ -887,7 +958,7 @@ implements Iterable<BaseEntity>, Model {
 
         const releases = counts[ localID ]
 
-        if ( releases >= pinAfter ) {
+        if ( releases >= pinAfter && !this.isPinExempt_( localID ) ) {
           continue
         }
 
@@ -898,6 +969,25 @@ implements Iterable<BaseEntity>, Model {
         descriptor.entity = void 0
       }
     }
+  }
+
+  /**
+   * Whether a local ID's type is in {@link memoizationPinExemptTypeIDs}.
+   *
+   * @param localID The local ID.
+   * @return {boolean} True if it is never pinned.
+   */
+  private isPinExempt_( localID: number ): boolean {
+
+    const exempt = this.memoizationPinExemptTypeIDs
+
+    if ( exempt === void 0 ) {
+      return false
+    }
+
+    const typeID = this.typeIDOf( localID )
+
+    return typeID !== void 0 && exempt.has( typeID )
   }
 
   /**
