@@ -196,8 +196,12 @@ describe( 'exportGltf progress', () => {
 
     const events: ProgressEvent[] = []
     const { result } = runExport( ONE_BYTE, new ProgressTracker( ( event ) => events.push( event ), 0 ) )
+    const phases = byPhase( events )
 
-    for ( const [phase, phaseEvents] of byPhase( events ) ) {
+    // Else the loop below checks nothing.
+    expect( phases.size ).toBe( TARGETS.length + 1 )
+
+    for ( const [phase, phaseEvents] of phases ) {
       if ( phase === 'exportAggregate' ) {
         continue
       }
