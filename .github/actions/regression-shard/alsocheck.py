@@ -611,6 +611,21 @@ def rendered_codes(codes: list[str], png_dir: Path) -> tuple[list[str],
     return done, none
 
 
+def candidate_unrendered(codes: list[str], png_dir: Path) -> list[str]:
+    """Codes the BASE rendered and the candidate did not.
+
+    rendered_codes passes a code with one image, because a base engine can
+    legitimately fail on a model the fix makes loadable. The reverse is not
+    legitimate: a candidate that loses a model the base rendered is the
+    regression this job exists to show. conway#830 went green with D3D224's
+    candidate export failing (its single ~1.34 GB GLB could not be copied
+    out) and only "after: not rendered" in the comment to say so.
+    """
+    return [code for code in codes
+            if (png_dir / f'{code}-before.png').is_file() and
+            not (png_dir / f'{code}-after.png').is_file()]
+
+
 def private_render_comment(codes: list[str], png_dir: Path, repo: str,
                            branch: str, dest: str,
                            write_token: bool) -> list[str]:
@@ -657,6 +672,13 @@ def private_render_comment(codes: list[str], png_dir: Path, repo: str,
                   '> Rendered nothing for: '
                   + ', '.join(f'`{c}`' for c in none)
                   + '. `visual-diff-private` fails for this.', '']
+    lost = candidate_unrendered(codes, png_dir)
+    if lost:
+        lines += ['> [!WARNING]',
+                  '> The candidate rendered nothing for: '
+                  + ', '.join(f'`{c}`' for c in lost)
+                  + ', where the base did. `visual-diff-private` fails '
+                  'for this.', '']
     lines += rows
     return lines
 
@@ -668,8 +690,10 @@ def cmd_private_render_comment(args: argparse.Namespace) -> None:
                                    args.dest, args.write_token == 'true')
     Path(args.out).write_text('\n'.join(lines) + '\n', encoding='utf-8')
     _, none = rendered_codes(codes, png_dir)
-    # Codes only (public), for the final push step to fail on.
-    _write_outputs({'unrendered': ' '.join(none)})
+    lost = candidate_unrendered(codes, png_dir)
+    # Codes only (public), for the final push step to fail on: those with no
+    # image at all, then those whose candidate lost a model the base rendered.
+    _write_outputs({'unrendered': ' '.join(none + lost)})
 
 
 def main() -> None:

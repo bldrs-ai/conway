@@ -405,6 +405,14 @@ jobs:
               fi
               continue
             fi
+            if [ ! -f "$cand" ] && [ "$rc" -eq 3 ]; then
+              # ifc_regression_main's RELEASED_TOPOLOGY_EXIT_CODE (conway#818):
+              # it writes no digest by design, so "extraction failed" would
+              # name the wrong cause.
+              echo "::error::No digest produced for $f -- the walk read a geometry after releasing its canonical topology (exit 3, conway#818; see the 'Released canonical topology was read' line above)."
+              status=1
+              continue
+            fi
             if [ ! -f "$cand" ]; then
               echo "::error::No digest produced for $f -- parsing or geometry extraction likely failed for this model (see log above)."
               status=1; continue
@@ -1829,7 +1837,7 @@ jobs:
             exit 1
           fi
           if [ -n "$UNRENDERED" ]; then
-            echo "::error::Rendered nothing for: ${UNRENDERED}. A requested model with no image cannot pass."
+            echo "::error::Missing renders for: ${UNRENDERED}. Each has no image at all, or no candidate image where the base rendered one. A requested model the candidate does not render cannot pass."
             exit 1
           fi
 

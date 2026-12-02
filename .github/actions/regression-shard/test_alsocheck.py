@@ -660,7 +660,23 @@ class PrivateRenderCommentTest(unittest.TestCase):
                 env={**os.environ, 'ENTRIES': '["O10", "PSB900"]',
                      'GITHUB_OUTPUT': str(out)},
                 check=True, capture_output=True)
-            self.assertEqual(out.read_text().strip(), 'unrendered=PSB900')
+            # O10 has only a base image: the candidate lost it.
+            self.assertEqual(out.read_text().strip(), 'unrendered=PSB900 O10')
+
+    def test_candidate_lost_a_model_the_base_rendered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            png = Path(tmp)
+            (png / 'D3D224-before.png').write_bytes(b'x')  # candidate failed
+            (png / 'O10-after.png').write_bytes(b'x')      # base could not load
+            (png / 'PSB900-before.png').write_bytes(b'x')
+            (png / 'PSB900-after.png').write_bytes(b'x')
+            codes = ['D3D224', 'O10', 'PSB900']
+            self.assertEqual(alsocheck.candidate_unrendered(codes, png),
+                             ['D3D224'])
+            text = '\n'.join(alsocheck.private_render_comment(
+                codes, png, 'r/p', 'b', 'd', write_token=True))
+        self.assertIn('The candidate rendered nothing for: `D3D224`', text)
+        self.assertNotIn('`O10`, where', text)
 
 
 class ShardListTest(unittest.TestCase):
