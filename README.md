@@ -99,7 +99,7 @@ Conway has a test application for parsing IFC step files to see the performance 
 You can set up an alias to reference the latest package or build from source and use yarn cli:
 
 ```
-alias conway='yarn cli'
+alias conway='yarn cli'   # runs the compiled TS directly; `yarn step` is the STEP equivalent
 OR
 alias conway='npx --package=@bldrs-ai/conway@latest exec cli'
 ```
