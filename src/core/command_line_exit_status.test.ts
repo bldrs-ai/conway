@@ -157,6 +157,33 @@ describe('exporter CLIs report failure in their exit status', () => {
       }
     }, SUBPROCESS_TIMEOUT_MS)
 
+    test(`${name}: a removed flag (--glb-draco) exits non-zero and writes nothing`, () => {
+      const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'conway-exit-status-'))
+
+      try {
+        const copy = path.join(scratch, path.basename(fixture))
+        fs.copyFileSync(fixture, copy)
+
+        // Flag before the path: undeclared, yargs would take the path as
+        // the flag's value and fail on the missing positional instead.
+        let stderr = ''
+
+        try {
+          execFileSync('node',
+              ['--experimental-specifier-resolution=node', entry, '-g', '--glb-draco', copy],
+              { cwd: scratch, timeout: SUBPROCESS_TIMEOUT_MS, stdio: 'pipe' })
+        } catch (err) {
+          expect((err as { status?: number }).status).toBe(1)
+          stderr = `${(err as { stderr?: Buffer }).stderr ?? ''}${(err as { stdout?: Buffer }).stdout ?? ''}`
+        }
+
+        expect(stderr).toMatch(/--glb-draco was removed/)
+        expect(fs.readdirSync(scratch)).toEqual([path.basename(copy)])
+      } finally {
+        fs.rmSync(scratch, { recursive: true, force: true })
+      }
+    }, SUBPROCESS_TIMEOUT_MS)
+
     test(`${name}: a failed GLB write exits non-zero`, () => {
       // A directory where the GLB goes makes its writeFileSync throw
       // (EISDIR), even as root, where a read-only directory wouldn't. The

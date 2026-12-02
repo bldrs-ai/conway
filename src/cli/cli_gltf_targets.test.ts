@@ -30,6 +30,12 @@ describe( 'cliGltfTargets', () => {
         .map( ( t ) => t.format ) ).toEqual( [ 'glb', 'gltf' ] )
   } )
 
+  test( 'the removed --glb-draco / --gltf-draco fail, naming the replacement', () => {
+
+    expect( () => gltfExportFlags( { 'glb-draco': true } ) ).toThrow( /--glb-draco was removed/ )
+    expect( () => gltfExportFlags( { 'gltf-draco': false } ) ).toThrow( /--gltf-draco was removed: use --gltf/ )
+  } )
+
   test( '--no-glb alone asks for nothing', () => {
 
     expect( cliGltfTargets( 'model', gltfExportFlags( { glb: false } ) ) ).toEqual( [] )

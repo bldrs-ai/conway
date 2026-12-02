@@ -23,10 +23,11 @@ pipeline a downstream consumer actually uses.
 
 - `src/core/geometry_convertor.ts` — `toGltf()` / `toGltfs()` with a
   generator pattern; chunked binary output via WASM
-- `src/ifc/ifc_command_line_main.ts` — `--glb`, `--gltf`, `--glb-draco`,
-  `--gltf-draco` flags
-- `src/AP214E3_2010/ap214_command_line_main.ts` — `-g` flag emits OBJ
-  + glTF + GLB together
+- `src/ifc/ifc_command_line_main.ts` and
+  `src/AP214E3_2010/ap214_command_line_main.ts` — `-g` writes one
+  `<model>.glb` (Draco by default; `--no-draco`, `--gltf`, `--no-glb`;
+  `src/cli/cli_gltf_targets.ts`). A golden should be taken from the
+  `--no-draco` output, since Draco is lossy.
 - `src/rendering/threejs/` — Three.js viewer scene (can load the emitted
   GLBs, but no headless render path)
 - `benchmarks/conway0.3.695_test-models/` — historical PNG snapshots

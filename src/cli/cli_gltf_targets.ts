@@ -31,6 +31,16 @@ export interface CliGltfFlags {
 }
 
 /**
+ * Flags the IFC CLI took before the single-GLB change, and what replaces
+ * each. yargs is not strict, so without this check an old command line
+ * would be accepted and silently write something else.
+ */
+const REMOVED_FLAGS: Readonly< Record< string, string > > = {
+  'glb-draco': '-g alone now writes a Draco GLB',
+  'gltf-draco': 'use --gltf (Draco by default; --no-draco for plain)',
+}
+
+/**
  * Declare the export flags on a CLI's yargs builder.
  *
  * @param yargs The command's builder.
@@ -52,6 +62,14 @@ export function addGltfExportOptions( yargs: Argv ): void {
     type: 'boolean',
     default: true,
   } )
+
+  // Declared, hidden and without a default, so gltfExportFlags can refuse
+  // them. Declared as booleans because an undeclared `--glb-draco model.ifc`
+  // makes yargs take the model path as the flag's value, and the run then
+  // fails on the missing positional instead of naming the replacement.
+  for ( const flag of Object.keys( REMOVED_FLAGS ) ) {
+    yargs.option( flag, { type: 'boolean', hidden: true } )
+  }
 }
 
 /**
@@ -59,8 +77,18 @@ export function addGltfExportOptions( yargs: Argv ): void {
  *
  * @param argv The parsed arguments.
  * @return The flags, defaults applied.
+ * @throws {RangeError} When a removed flag (`--glb-draco`, `--gltf-draco`)
+ * is given, naming its replacement; the CLIs report it and exit 1.
  */
 export function gltfExportFlags( argv: Record< string, unknown > ): CliGltfFlags {
+
+  for ( const [flag, replacement] of Object.entries( REMOVED_FLAGS ) ) {
+    // Absent unless given: the option has no default. `--no-glb-draco`
+    // counts too; it is still the old command line.
+    if ( argv[ flag ] !== void 0 ) {
+      throw new RangeError( `--${flag} was removed: ${replacement}` )
+    }
+  }
 
   return {
     glb: ( argv[ 'glb' ] as boolean | undefined ) ?? true,

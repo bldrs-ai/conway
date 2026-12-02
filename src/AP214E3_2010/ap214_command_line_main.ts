@@ -131,12 +131,21 @@ async function doWork() {
       const fields = (argv['fields'] as string[] | undefined) ??
             ['expressID', 'type', 'localID']
       const geometry = (argv['geometry'] as boolean | undefined)
-      const exportFlags = gltfExportFlags(argv)
       const strict = (argv['strict'] as boolean | undefined) ?? false
       const noOutput = (argv['nooutput'] as boolean | undefined)
       const limitCSG = !(argv['limitcsg'] as boolean | undefined)
       const maxCSGDepth = (argv['csgdepth'] as number | undefined)
       let maxGeometrySize: number
+      let exportFlags: CliGltfFlags
+
+      // Before the parse, like --maxchunk: a removed flag fails at once.
+      try {
+        exportFlags = gltfExportFlags(argv)
+      } catch (error) {
+        Logger.error(`${(error as Error).message}`)
+        process.exitCode = 1
+        return
+      }
 
       // Checked before the parse, so a bad --maxchunk fails at once rather
       // than after the whole geometry pass.
