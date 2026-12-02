@@ -29,6 +29,14 @@ export interface GeometryChunk {
   offset: number
 
   count: number
+
+  /**
+   * The chunk's geometry allocation in bytes: the sum of its collections'
+   * `currentSize`, the same measure `maxGeometrySize` caps. Export progress
+   * (core/gltf_export.ts) weights each chunk by it, because a chunk's
+   * encode time follows its geometry, not its position in the list.
+   */
+  geometryBytes: number
 }
 
 export interface AggregatedNativeGeometry {
@@ -88,9 +96,14 @@ export default class GeometryAggregator {
    * Add a scene to this aggregator's batch geometry.
    *
    * @param scene
+   * @param onAppended Called after each geometry is added, with the running
+   * count of geometries this call has added. Export progress uses it as the
+   * aggregation stage's tick; it must not throw.
    * @return {void}
    */
-  public append< SceneEntityType >( scene: WalkableScene< SceneEntityType > ): void {
+  public append< SceneEntityType >(
+      scene: WalkableScene< SceneEntityType >,
+      onAppended?: ( appended: number ) => void ): void {
 
     const conwaywasm = this.wasmModule
 
@@ -104,7 +117,7 @@ export default class GeometryAggregator {
     const outputSpaces = scene.isAllSpaces() || (!!this.options.outputSpaces)
 
     try {
-      this.appendWalk_( scene, outputSpaces, scratch, identityTransform )
+      this.appendWalk_( scene, outputSpaces, scratch, identityTransform, onAppended )
     } finally {
       scratch.delete()
       identityTransform.delete()
@@ -118,16 +131,20 @@ export default class GeometryAggregator {
    * @param outputSpaces Include space geometry.
    * @param scratch Holds each placement as a native for the binding.
    * @param identityTransform The native for a node with no placement.
+   * @param onAppended See {@link append}.
    */
   private appendWalk_< SceneEntityType >(
       scene: WalkableScene< SceneEntityType >,
       outputSpaces: boolean,
       scratch: NativeTransformScratch,
-      identityTransform: NativeTransform4x4 ): void {
+      identityTransform: NativeTransform4x4,
+      onAppended?: ( appended: number ) => void ): void {
 
     const conwaywasm       = this.wasmModule
     const materialGeometry = this.materialGeometry
     const maxGeometrySize  = this.options.maxGeometrySize
+
+    let appended = 0
 
     for (const [absoluteTransform, geometry, material] of scene.walk( outputSpaces )) {
       if (geometry.type === CanonicalMeshType.BUFFER_GEOMETRY && !geometry.temporary) {
@@ -156,6 +173,8 @@ export default class GeometryAggregator {
         fullGeometry.addComponentWithTransform(
             geometry.geometry,
             absoluteTransform !== void 0 ? scratch.set( absoluteTransform ) : identityTransform)
+
+        onAppended?.( ++appended )
       }
     }
   }
@@ -181,6 +200,7 @@ export default class GeometryAggregator {
     let currentChunk: GeometryChunk = {
       offset: 0,
       count: 0,
+      geometryBytes: 0,
     }
 
     chunks.push( currentChunk )
@@ -225,6 +245,7 @@ export default class GeometryAggregator {
           currentChunk = {
             offset: outputGeometry.size(),
             count: 0,
+            geometryBytes: 0,
           }
 
           chunks.push( currentChunk )
@@ -233,6 +254,7 @@ export default class GeometryAggregator {
 
         ++currentChunk.count
         currentChunkByteSize += geometryCurrentSize
+        currentChunk.geometryBytes += geometryCurrentSize
 
         outputGeometry.push_back(geometry)
       }

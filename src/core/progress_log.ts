@@ -55,6 +55,13 @@ const STAGE_LABELS: Record<string, string> = {
   sceneBuild: 'Scene',
   serialize: 'Writing',
   convert: 'Convert',
+  // Export phases (core/progress.ts ExportProgressPhase). Spelled out, not
+  // title-cased from the id, so the format names read as formats.
+  exportAggregate: 'Aggregate',
+  exportGlb: 'Export GLB',
+  exportGlbDraco: 'Export GLB Draco',
+  exportGltf: 'Export glTF',
+  exportGltfDraco: 'Export glTF Draco',
 }
 
 const BAR_FULL_DOTS = 16

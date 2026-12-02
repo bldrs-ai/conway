@@ -10,8 +10,10 @@ import AP214StepModel from './ap214_step_model'
 import AP214StepParser from './ap214_step_parser'
 import { AP214SceneBuilder } from './ap214_scene_builder'
 import { ConwayGeometry } from '../../dependencies/conway-geom'
-import GeometryAggregator, { maxChunkBytes } from '../core/geometry_aggregator'
-import GeometryConvertor, { writeGltfOutputs } from '../core/geometry_convertor'
+import { maxChunkBytes } from '../core/geometry_aggregator'
+import { GltfExportTarget, exportGltf } from '../core/gltf_export'
+import { ProgressTracker } from '../core/progress'
+import { CliProgressRenderer } from '../cli/cli_progress_renderer'
 import { wasmHeapByteLength } from '../core/wasm_heap'
 import { AP214GeometryExtraction } from './ap214_geometry_extraction'
 import { ExtractResult } from '../core/shared_constants'
@@ -370,91 +372,58 @@ function logOutputError(message: string): void {
  * run failed, so a caller such as scripts/visual_diff_report.cjs doesn't take
  * it for a clean export. A failed generation or file write carries on with
  * the other outputs. Buffers are written from zero-copy views of the native
- * output, one chunk at a time (GeometryConvertor.toGltfOutputs, conway#833).
+ * output, one chunk at a time (GeometryConvertor.toGltfOutputs, conway#833),
+ * through the shared exportGltf the IFC CLI uses too.
+ *
+ * This CLI has no load progress display, so the export brings its own: the
+ * same renderer and line format as the IFC CLI's, on stderr, from the
+ * aggregate stage to a Total line that covers the export alone.
  *
  * @param scene The scene to serialize
  * @param fileNameNoExtension The file name of the AP214 file sans extension.
  * @param maxGeometrySize The max geometry size per segment.
- * @param includeSpaces Should spaces be included when walking this.
  */
 function serializeGeometry(
     scene: AP214SceneBuilder,
     fileNameNoExtension: string,
     maxGeometrySize: number  ) {
 
-  const geometryAggregator =
-    new GeometryAggregator(
-        conwaywasm, { maxGeometrySize: maxGeometrySize } )
+  // In the order they have always been written, with the same base names.
+  const targets: GltfExportTarget[] = [
+    { format: 'glb', fileUri: `${fileNameNoExtension}_test`, label: 'GLB' },
+    { format: 'glbDraco', fileUri: `${fileNameNoExtension}_test_draco`, label: 'GLB Draco' },
+    { format: 'gltf', fileUri: `${fileNameNoExtension}`, label: 'GLTF' },
+    { format: 'gltfDraco', fileUri: `${fileNameNoExtension}_draco`, label: 'Draco GLTF' },
+  ]
 
-  geometryAggregator.append(scene)
+  const progressRenderer = new CliProgressRenderer()
+  const tracker = new ProgressTracker(progressRenderer.onProgress)
+  const exportStart = Date.now()
 
-  const aggregatedGeometry = geometryAggregator.aggregateNative()
+  const result = exportGltf(conwaywasm, scene, {
+    maxGeometrySize: maxGeometrySize,
+    targets: targets,
+    write: writeOutputFile,
+    logError: logOutputError,
+    progress: tracker,
+  })
 
-  if (aggregatedGeometry.geometry.size() === 0) {
+  progressRenderer.done(Date.now() - exportStart, Memory.usedHeapMb())
+
+  if (result.geometryCount === 0) {
     Logger.warning('No Geometry Found')
     return
   }
 
-  const convertor = new GeometryConvertor(conwaywasm)
-
-  const startTimeGlb = Date.now()
-  if (writeGltfOutputs(
-      convertor.toGltfOutputs(aggregatedGeometry, true, false, `${fileNameNoExtension}_test`),
-      'GLB',
-      writeOutputFile,
-      logOutputError) > 0) {
+  if (result.failures > 0) {
     process.exitCode = 1
   }
 
-  const endTimeGlb = Date.now()
-  const executionTimeInMsGlb = endTimeGlb - startTimeGlb
+  Logger.info(`There were ${result.chunkCount} geometry chunks`)
 
-  // draco test
-  const startTimeGlbDraco = Date.now()
-  if (writeGltfOutputs(
-      convertor.toGltfOutputs(aggregatedGeometry, true, true, `${fileNameNoExtension}_test_draco`),
-      'GLB Draco',
-      writeOutputFile,
-      logOutputError) > 0) {
-    process.exitCode = 1
-  }
-
-  const endTimeGlbDraco = Date.now()
-  const executionTimeInMsGlbDraco = endTimeGlbDraco - startTimeGlbDraco
-
-  const startTimeGltf = Date.now()
-  if (writeGltfOutputs(
-      convertor.toGltfOutputs(aggregatedGeometry, false, false, `${fileNameNoExtension}`),
-      'GLTF',
-      writeOutputFile,
-      logOutputError) > 0) {
-    process.exitCode = 1
-  }
-
-  const endTimeGltf = Date.now()
-  const executionTimeInMsGltf = endTimeGltf - startTimeGltf
-
-  const startTimeGltfDraco = Date.now()
-  if (writeGltfOutputs(
-      convertor.toGltfOutputs(aggregatedGeometry, false, true, `${fileNameNoExtension}_draco`),
-      'Draco GLTF',
-      writeOutputFile,
-      logOutputError) > 0) {
-    process.exitCode = 1
-  }
-
-  const endTimeGltfDraco = Date.now()
-  const executionTimeInMsGltfDraco = endTimeGltfDraco - startTimeGltfDraco
-
-  // clean up
-  aggregatedGeometry.geometry.delete()
-  aggregatedGeometry.materials.delete()
-
-  Logger.info(`There were ${aggregatedGeometry.chunks.length} geometry chunks`)
-  Logger.info(`GLB Generation took ${executionTimeInMsGlb} milliseconds to execute.`)
-  Logger.info(`GLTF Generation took ${executionTimeInMsGltf} milliseconds to execute.`)
-  Logger.info(`GLB Draco Generation took ${executionTimeInMsGlbDraco} milliseconds to execute.`)
-  Logger.info(`GLTF Draco Generation took ${executionTimeInMsGltfDraco} milliseconds to execute.`)
+  targets.forEach((target, index) => {
+    Logger.info(`${target.label} Generation took ${result.targetMs[index]} milliseconds to execute.`)
+  })
 }
 
 
