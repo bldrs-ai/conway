@@ -30,7 +30,7 @@ import { describe, expect, test, beforeAll } from '@jest/globals'
 import { ConwayGeometry } from '../../dependencies/conway-geom'
 import { CanonicalMesh, CanonicalMeshType } from '../core/canonical_mesh'
 import GeometryAggregator from '../core/geometry_aggregator'
-import GeometryConvertor from '../core/geometry_convertor'
+import GeometryConvertor, { writeGltfOutputs } from '../core/geometry_convertor'
 import { ExtractResult } from '../core/shared_constants'
 import Logger from '../logging/logger'
 import ParsingBuffer from '../parsing/parsing_buffer'
@@ -342,21 +342,18 @@ function glbOf( meshes: CanonicalMesh[] ): Buffer {
   const convertor = new GeometryConvertor( conwayGeometry )
   const out: Buffer[] = []
 
-  for ( const result of convertor.toGltfs( aggregated, true, false, 'release-topology' ) ) {
-
-    expect( result.success ).toBe( true )
-
-    const buffers = result.buffers!
-
-    for ( let index = 0; index < buffers.size(); ++index ) {
-      convertor.withBufferView( buffers, index, ( bytes ) => {
+  // The CLI's own write path (conway#833): zero-copy views, deleted per chunk.
+  const failures = writeGltfOutputs(
+      convertor.toGltfOutputs( aggregated, true, false, 'release-topology' ),
+      'GLB',
+      ( _uri, bytes ) => {
         out.push( Buffer.from( bytes ) )
-      })
-    }
+      },
+      ( message ) => {
+        throw new Error( message )
+      } )
 
-    result.bufferUris?.delete()
-    buffers.delete()
-  }
+  expect( failures ).toBe( 0 )
 
   aggregated.geometry.delete()
   aggregated.materials.delete()

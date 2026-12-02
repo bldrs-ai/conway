@@ -42,6 +42,29 @@ export interface AggregatedNativeGeometry {
 }
 
 /**
+ * Convert the CLIs' `--maxchunk` (megabytes of geometry allocation per chunk)
+ * to the byte ceiling GeometryAggregator takes as `maxGeometrySize`.
+ *
+ * Multiplies rather than shifting: `<<` truncates to a signed 32-bit integer,
+ * so `2048 << 20` was -2147483648 and `4096 << 20` was 0, and every geometry
+ * then overflowed the ceiling into a chunk of its own — on D3D224 that was
+ * about 1.85 million glTF/bin pairs instead of one GLB (conway#833).
+ *
+ * @param megabytes The ceiling in megabytes; must be finite and positive.
+ * @return The ceiling in bytes.
+ * @throws {RangeError} When `megabytes` is not a finite positive number.
+ */
+export function maxChunkBytes( megabytes: number ): number {
+
+  if ( !Number.isFinite( megabytes ) || megabytes <= 0 ) {
+    throw new RangeError( `--maxchunk must be a positive number of megabytes, got ${megabytes}` )
+  }
+
+  // eslint-disable-next-line no-magic-numbers
+  return megabytes * ( 1024 * 1024 )
+}
+
+/**
  * Aggregates scene geometry and then allows incremental batches
  * of geometry output to be fed to a convertor.
  */
