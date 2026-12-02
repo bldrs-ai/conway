@@ -1,0 +1,472 @@
+/* eslint-disable @typescript-eslint/no-explicit-any, no-magic-numbers */
+// conway#842: a memo release (conway#821) also releases the entity's plain
+// descriptor, so geometry no longer keeps one descriptor object per entity
+// it touched until `invalidate(true)`; and the vtable slots the released
+// descriptors leave in the append-only builder are reclaimed by
+// `compactVtable`.
+import fs from 'fs'
+
+import { describe, expect, test } from '@jest/globals'
+
+import IfcStepParser from '../ifc/ifc_step_parser'
+import IfcStepModel from '../ifc/ifc_step_model'
+import { IfcCartesianPoint } from '../ifc/ifc4_gen'
+import ParsingBuffer from '../parsing/parsing_buffer'
+import AP214StepParser from '../AP214E3_2010/ap214_step_parser'
+import AP214StepModel from '../AP214E3_2010/ap214_step_model'
+import EntityTypesAP214 from '../AP214E3_2010/AP214E3_2010_gen/entity_types_ap214.gen'
+import { ColumnarIndexSink } from './parsing/columnar_index'
+import { buildIndexStreaming } from './parsing/streaming_index_builder'
+import { BufferByteSource } from './parsing/byte_source'
+import { ParseResult } from './parsing/step_parser'
+import { InMemoryStepByteStore, WindowedStepBufferProvider } from './step_buffer_provider'
+import StepEntityBase from './step_entity_base'
+import StepModelBase from './step_model_base'
+
+
+/** Never pin: every release drops the memo, and with it the descriptor. */
+const NEVER_PIN = Number.POSITIVE_INFINITY
+
+
+/**
+ * Parse an IFC file resident.
+ *
+ * @param path The file.
+ * @return {IfcStepModel} The model.
+ */
+function openIfc( path: string ): IfcStepModel {
+  const input = new ParsingBuffer( new Uint8Array( fs.readFileSync( path ) ) )
+  const parser = IfcStepParser.Instance
+  const [ header ] = parser.parseHeader( input )
+  const model = parser.parseDataToModelForHeader( header as any, input )[ 1 ]
+
+  expect( model ).toBeDefined()
+
+  return model as IfcStepModel
+}
+
+/**
+ * Parse an AP214 file resident.
+ *
+ * @param path The file.
+ * @return {AP214StepModel} The model.
+ */
+function openAP214( path: string ): AP214StepModel {
+  const input = new ParsingBuffer( new Uint8Array( fs.readFileSync( path ) ) )
+  const parser = AP214StepParser.Instance
+
+  parser.parseHeader( input )
+
+  const model = parser.parseDataToModel( input )[ 1 ]
+
+  expect( model ).toBeDefined()
+
+  return model as AP214StepModel
+}
+
+/**
+ * Parse an IFC or AP214 file resident, by extension.
+ *
+ * @param path The file.
+ * @return {StepModelBase} The model.
+ */
+function openResident( path: string ): StepModelBase< any > {
+  return path.endsWith( '.ifc' ) ? openIfc( path ) : openAP214( path )
+}
+
+/**
+ * The model's cached descriptor for a local ID, if any.
+ *
+ * @param model The model.
+ * @param localID The local ID.
+ * @return {any} The descriptor or undefined.
+ */
+function cached( model: StepModelBase< any >, localID: number ): any {
+  return ( model as any ).descriptorCache_[ localID ]
+}
+
+/**
+ * Every decoded field of an entity, as a string: each attribute in
+ * schema order read through its generated getter, references as their
+ * express ID (or inline local ID), lists recursively. A getter that throws
+ * contributes its message, so a record that fails to decode must fail the
+ * same way after a release.
+ *
+ * @param entity The entity.
+ * @return {string} The dump.
+ */
+function dump( entity: StepEntityBase< any > ): string {
+
+  const value = ( item: unknown ): unknown => {
+
+    if ( item instanceof StepEntityBase ) {
+      return item.expressID !== void 0 ? `#${item.expressID}` : `inline:${item.localID}`
+    }
+
+    if ( Array.isArray( item ) || ArrayBuffer.isView( item ) ) {
+      return Array.from( item as ArrayLike< unknown >, value )
+    }
+
+    return item
+  }
+
+  const fields: unknown[] = [ entity.type ]
+
+  for ( const [ name ] of entity.orderedFields ) {
+    try {
+      fields.push( [ name, value( ( entity as any )[ name ] ) ] )
+    } catch ( ex ) {
+      fields.push( [ name, `throws: ${( ex as Error ).message}` ] )
+    }
+  }
+
+  return JSON.stringify( fields )
+}
+
+
+describe( 'descriptors are released with their memos (conway#842)', () => {
+
+  test( 'a released plain descriptor leaves the cache; the switch keeps it', () => {
+
+    for ( const release of [ true, false ] ) {
+
+      const model = openIfc( 'data/index.ifc' )
+      model.memoizationBudget = 0
+      model.memoizationPinAfterReleases = NEVER_PIN
+      model.releaseDescriptorsWithMemos = release
+
+      const points = [ ...model.types( IfcCartesianPoint ) ]
+
+      expect( points.length ).toBeGreaterThan( 10 )
+
+      for ( const point of points ) {
+        expect( cached( model, point.localID ) ).toBeDefined()
+      }
+
+      expect( model.releaseMemoizedEntitiesOverBudget() ).toBe( true )
+
+      for ( const point of points ) {
+        expect( cached( model, point.localID ) === void 0 ).toBe( release )
+      }
+    }
+  } )
+
+  test.each( [ 'data/index.ifc', 'data/as1-oc-214.stp' ] )(
+      'every entity of %s decodes the same after its descriptor was released', ( path ) => {
+
+    // Baseline: unbounded memoization, nothing ever released.
+    const baselineModel = openResident( path )
+    const baseline: string[] = []
+
+    for ( let localID = 0; localID < baselineModel.size; ++localID ) {
+      const entity = baselineModel.getElementByLocalID( localID )
+      baseline.push( entity !== void 0 ? dump( entity ) : 'none' )
+    }
+
+    const model = openResident( path )
+    model.memoizationBudget = 0
+    model.memoizationPinAfterReleases = NEVER_PIN
+
+    let rebuilt = 0
+    const held: Array< [ StepEntityBase< any >, string ] > = []
+
+    for ( let localID = 0; localID < model.size; ++localID ) {
+
+      const first = model.getElementByLocalID( localID )
+
+      if ( first === void 0 ) {
+        expect( baseline[ localID ] ).toBe( 'none' )
+        continue
+      }
+
+      const before = dump( first )
+
+      expect( before ).toBe( baseline[ localID ] )
+
+      // A complex record keeps its multi-entity (and so its entity identity)
+      // across a release: it is left as it is, so only check it decodes.
+      if ( ( model as any ).complexEntries_?.has( localID ) ) {
+        model.releaseMemoizedEntitiesOverBudget()
+        expect( dump( model.getElementByLocalID( localID ) as StepEntityBase< any > ) )
+            .toBe( before )
+        continue
+      }
+
+      const firstDescriptor = cached( model, localID )
+
+      model.releaseMemoizedEntitiesOverBudget()
+
+      expect( cached( model, localID ) ).toBeUndefined()
+
+      // The next read rematerialises the descriptor and re-scans the record.
+      const again = model.getElementByLocalID( localID ) as StepEntityBase< any >
+      const againDescriptor = cached( model, localID )
+
+      expect( again === first ).toBe( false )
+      expect( againDescriptor === firstDescriptor ).toBe( false )
+      expect( dump( again ) ).toBe( before )
+
+      ++rebuilt
+
+      // The released entity is still held here, on its own descriptor.
+      held.push( [ first, before ] )
+
+      model.releaseMemoizedEntitiesOverBudget()
+    }
+
+    expect( rebuilt ).toBeGreaterThan( 100 )
+
+    // A compaction moves the cached descriptors' slices and leaves the held
+    // ones on the old buffers: both keep decoding the same.
+    model.compactVtable()
+
+    for ( const [ entity, before ] of held ) {
+      expect( dump( entity ) ).toBe( before )
+    }
+
+    for ( let localID = 0; localID < model.size; ++localID ) {
+      const entity = model.getElementByLocalID( localID )
+      expect( entity !== void 0 ? dump( entity ) : 'none' ).toBe( baseline[ localID ] )
+    }
+  } )
+
+  test( 'a pinned entity keeps its descriptor', () => {
+
+    const model = openIfc( 'data/index.ifc' )
+    model.memoizationBudget = 0
+    model.memoizationPinAfterReleases = 1
+
+    const expressID =
+      ( model.types( IfcCartesianPoint ).next().value as IfcCartesianPoint ).expressID as number
+
+    // Released once (descriptor dropped), then read again: pinned from now on.
+    model.releaseMemoizedEntitiesOverBudget()
+    const pinned = model.getElementByExpressID( expressID ) as IfcCartesianPoint
+    const descriptor = cached( model, pinned.localID )
+
+    expect( descriptor ).toBeDefined()
+
+    model.releaseMemoizedEntitiesOverBudget()
+
+    expect( cached( model, pinned.localID ) ).toBe( descriptor )
+    expect( model.getElementByExpressID( expressID ) ).toBe( pinned )
+  } )
+
+  test( 'complex entries are left as they are', () => {
+
+    const model = openAP214( 'data/as1-oc-214.stp' )
+    const complexEntries = ( model as any ).complexEntries_ as Map< number, any >
+
+    expect( complexEntries.size ).toBeGreaterThan( 0 )
+
+    model.memoizationBudget = 0
+    model.memoizationPinAfterReleases = NEVER_PIN
+
+    const before = new Map< number, string >()
+
+    for ( const [ localID, complex ] of complexEntries ) {
+
+      const entity = model.getElementByLocalID( localID ) as StepEntityBase< any >
+
+      expect( entity ).toBeDefined()
+      before.set( localID, dump( entity ) )
+      expect( complex.multiMapping?.some( ( mapped: any ) => mapped.vtableIndex !== void 0 ) )
+          .toBe( true )
+    }
+
+    // Read every plain record too, so the release has something to drop.
+    for ( let localID = 0; localID < model.size; ++localID ) {
+      model.getElementByLocalID( localID )
+    }
+
+    model.releaseMemoizedEntitiesOverBudget()
+    model.compactVtable()
+
+    for ( const [ localID, complex ] of complexEntries ) {
+
+      expect( complexEntries.get( localID ) ).toBe( complex )
+      expect( cached( model, localID ) ).toBeUndefined()
+      expect( complex.multiEntity ).toBeDefined()
+      expect( dump( model.getElementByLocalID( localID ) as StepEntityBase< any > ) )
+          .toBe( before.get( localID ) )
+    }
+  } )
+
+  test( 'windowed: a descriptor holding a view is kept, a view-less one goes', () => {
+
+    const bytes = new Uint8Array( fs.readFileSync( 'data/as1-oc-214.stp' ) )
+    const sink = new ColumnarIndexSink< EntityTypesAP214 >()
+    const built = buildIndexStreaming(
+        new BufferByteSource( bytes ), AP214StepParser.Instance, 64 * 1024, void 0, sink )
+
+    expect( built.result ).toBe( ParseResult.COMPLETE )
+
+    const model = new AP214StepModel( void 0, sink.finalize(),
+        new WindowedStepBufferProvider( new InMemoryStepByteStore( bytes, true ), 4096, 2 ) )
+
+    model.trackCapturedSourceViews = true
+    model.memoizationBudget = 0
+    model.memoizationPinAfterReleases = NEVER_PIN
+
+    expect( model.isSourceExternal ).toBe( true )
+
+    // `withView` reads a field (capturing a window view); `viewless` is
+    // only materialised.
+    const withView = model.getElementByLocalID( 0 ) as StepEntityBase< any >
+    const before = dump( withView )
+    const viewless = model.getElementByLocalID( 1 ) as StepEntityBase< any >
+
+    expect( cached( model, withView.localID ).buffer ).toBeDefined()
+    expect( cached( model, viewless.localID ).buffer ).toBeUndefined()
+
+    const capturedBefore = model.capturedSourceViewCount
+
+    model.releaseMemoizedEntitiesOverBudget()
+
+    expect( cached( model, withView.localID ) ).toBeDefined()
+    expect( cached( model, viewless.localID ) ).toBeUndefined()
+
+    // Its view dropped by name, the kept descriptor is still in the
+    // captured-view set; the next release takes it out of both.
+    const descriptor = cached( model, withView.localID )
+
+    model.releaseSourceViews( [ withView.localID ] )
+    model.getElementByLocalID( withView.localID )
+    model.releaseMemoizedEntitiesOverBudget()
+
+    expect( cached( model, withView.localID ) ).toBeUndefined()
+    expect( ( model as any ).capturedViews_.has( descriptor ) ).toBe( false )
+    expect( model.capturedSourceViewCount ).toBeLessThan( capturedBefore )
+
+    // And it reads the same, faulting its window back in.
+    expect( dump( model.getElementByLocalID( withView.localID ) as StepEntityBase< any > ) )
+        .toBe( before )
+  } )
+
+  test( 'compaction bounds the vtable over repeated release and re-read', () => {
+
+    const passes = 12
+
+    const run = ( compactMinSlots: number ) => {
+
+      const model = openIfc( 'data/index.ifc' )
+      model.memoizationBudget = 0
+      model.memoizationPinAfterReleases = NEVER_PIN
+      model.vtableCompactMinSlots = compactMinSlots
+
+      const builder = ( model as any ).vtableBuilder_
+      let firstPass = 0
+      let maxLength = 0
+      let reference: string | undefined
+
+      for ( let pass = 0; pass < passes; ++pass ) {
+
+        const decoded: string[] = []
+
+        for ( let localID = 0; localID < model.size; ++localID ) {
+          const entity = model.getElementByLocalID( localID )
+          decoded.push( entity !== void 0 ? dump( entity ) : 'none' )
+        }
+
+        const all = decoded.join( '\n' )
+
+        reference ??= all
+        expect( all ).toBe( reference )
+
+        if ( pass === 0 ) {
+          firstPass = builder.length
+        }
+
+        maxLength = Math.max( maxLength, builder.length )
+
+        model.releaseMemoizedEntitiesOverBudget()
+      }
+
+      return { firstPass, maxLength }
+    }
+
+    const compacted = run( 256 )
+    const uncompacted = run( Number.POSITIVE_INFINITY )
+
+    expect( compacted.firstPass ).toBeGreaterThan( 256 )
+
+    // Without compaction every pass re-pushes its slots.
+    expect( uncompacted.maxLength ).toBeGreaterThanOrEqual( compacted.firstPass * passes )
+
+    // With it, the builder never holds much more than two passes' worth.
+    expect( compacted.maxLength ).toBeLessThanOrEqual( compacted.firstPass * 3 )
+  } )
+
+  test.each( [ 'data/index.ifc', 'data/as1-oc-214.stp' ] )(
+      'compaction moves every cached descriptor of %s and they still decode the same', ( path ) => {
+
+    const model = openResident( path )
+    const builder = ( model as any ).vtableBuilder_
+
+    const readAll = () => {
+      const decoded: string[] = []
+
+      for ( let localID = 0; localID < model.size; ++localID ) {
+        const entity = model.getElementByLocalID( localID )
+        decoded.push( entity !== void 0 ? dump( entity ) : 'none' )
+      }
+
+      return decoded
+    }
+
+    // A first pass under a release leaves dead slots at the front of the
+    // builder, so the live ones move to new indices.
+    model.memoizationBudget = 0
+    model.memoizationPinAfterReleases = NEVER_PIN
+    readAll()
+    model.releaseMemoizedEntitiesOverBudget()
+    model.memoizationBudget = void 0
+
+    // No budget: every descriptor stays cached, each with its vtable.
+    const before = readAll()
+    const pushed = builder.length
+
+    let live = 0
+
+    for ( const descriptor of ( model as any ).descriptorCache_ ) {
+      live += descriptor?.vtableCount ?? 0
+    }
+
+    // Plus the complex entries' mapped class references.
+    for ( const complex of ( model as any ).complexEntries_?.values() ?? [] ) {
+      live += complex.vtableCount ?? 0
+
+      for ( const mapped of complex.multiMapping ?? [] ) {
+        live += mapped.vtableCount ?? 0
+      }
+    }
+
+    expect( live ).toBeGreaterThan( 100 )
+    expect( model.compactVtable() ).toBe( live )
+    expect( builder.length ).toBe( live )
+    expect( live ).toBeLessThan( pushed )
+
+    // Drop the entity memos but keep the descriptors, so the next read
+    // decodes through the moved slices.
+    model.invalidate( false )
+
+    expect( readAll() ).toEqual( before )
+  } )
+
+  test( 'invalidate(true) forgets the dropped-slot count', () => {
+
+    const model = openIfc( 'data/index.ifc' )
+    model.memoizationBudget = 0
+    model.memoizationPinAfterReleases = NEVER_PIN
+
+    void [ ...model.types( IfcCartesianPoint ) ].map( ( point ) => point.Coordinates )
+    model.releaseMemoizedEntitiesOverBudget()
+
+    expect( ( model as any ).vtableDroppedSlots_ ).toBeGreaterThan( 0 )
+
+    model.invalidate( true )
+
+    expect( ( model as any ).vtableDroppedSlots_ ).toBe( 0 )
+    expect( ( model as any ).vtableBuilder_.length ).toBe( 0 )
+  } )
+} )
