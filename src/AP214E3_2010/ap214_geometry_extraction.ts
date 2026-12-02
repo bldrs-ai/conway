@@ -6822,9 +6822,14 @@ export class AP214GeometryExtraction {
     const identityBearingSolidExpressIDs = model.withBoundedMemoization(
         () => new AP214ProductStructureExtraction( model ).identityBearingSolidExpressIDs() )
 
+    // resolveExpressID, not getElementByExpressID(...).localID: the scope
+    // above has closed, so materializing each solid here would re-memoize it
+    // untracked, and geometry extraction would then decode through that
+    // entity, pinning its graph until invalidate (#845 review). Every ID the
+    // pass returns is one it decoded, so the two lookups agree.
     for ( const solidExpressID of identityBearingSolidExpressIDs ) {
 
-      const solidLocalID = model.getElementByExpressID( solidExpressID )?.localID
+      const solidLocalID = model.resolveExpressID( solidExpressID )
 
       if ( solidLocalID !== void 0 ) {
         solidOccurrenceLocalIDs.add( solidLocalID )

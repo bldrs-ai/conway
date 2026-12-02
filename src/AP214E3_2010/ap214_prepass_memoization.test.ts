@@ -25,6 +25,11 @@ const WASM_INIT_TIMEOUT_MS = 60_000
 
 const FIXTURE = 'data/as1-oc-214.stp'
 
+// A part with several named bodies, so the identity-bearing solid read
+// returns IDs (as1-oc-214 returns none) and the code that turns them into
+// local IDs runs.
+const MULTIBODY_FIXTURE = 'data/ap214-multibody-part.step'
+
 const conwayGeometry = new ConwayGeometry()
 
 beforeAll( async () => {
@@ -41,8 +46,8 @@ afterEach( () => {
  *
  * @return {any} The model.
  */
-function openFixture(): any {
-  const input = new ParsingBuffer( new Uint8Array( fs.readFileSync( FIXTURE ) ) )
+function openFixture( fixture: string = FIXTURE ): any {
+  const input = new ParsingBuffer( new Uint8Array( fs.readFileSync( fixture ) ) )
   const parser = AP214StepParser.Instance
 
   parser.parseHeader( input )
@@ -96,6 +101,17 @@ describe( 'AP214 pre-passes leave no untracked memos (conway#844)', () => {
     extraction.extractAP214GeometryData()
 
     expect( model.memoizationBudget ).toBeUndefined()
+  } )
+
+  test( 'identity-bearing solids are not re-memoized after the scope closes', () => {
+    // #845 review: converting the returned express IDs to local IDs by
+    // materializing each solid, after the scope had closed, re-memoized
+    // every one of them untracked.
+    const model = openFixture( MULTIBODY_FIXTURE )
+
+    new AP214GeometryExtraction( conwayGeometry, model ).prepareDemandExtraction()
+
+    expect( untrackedMemos( model ) ).toEqual( [] )
   } )
 
   test( 'the identity-bearing solid read runs in a scope that is released', () => {
