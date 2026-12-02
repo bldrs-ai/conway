@@ -688,7 +688,8 @@ function staleBundleFiles(sourceDir, bundleDir) {
 
 /**
  * Whether `compiled/Dist` (see `BUNDLE_DIST`) is a current copy of the source
- * Dist. Silent when it does not exist: nothing runs from it then.
+ * Dist. Silent when it does not exist and no bundle does either; a bundle
+ * without it is fatal.
  *
  * Stale is fatal only when a bundle exists in `compiled/examples` to run from
  * it. `yarn test` recreates `compiled/Dist` (and the bundles) as a side effect,
@@ -707,6 +708,15 @@ function inspectBundleDist(options = {}) {
     examplesDir = defaults.examplesDir} = options
 
   if (!fs.existsSync(bundleDir)) {
+    // A bundle without its Dist (e.g. `bundle-examples` interrupted between
+    // its `rm` and `cp`) is still a runnable entry point that fails at wasm
+    // init, so that case is as fatal as a stale copy.
+    if (bundlesPresent(examplesDir)) {
+      return {status: 'stale', fatal: true,
+        message: 'compiled/Dist does not exist but compiled/examples has bundled tools that load wasm from it',
+        remedy: 'yarn bundle-examples (rebundles and recopies Dist); `yarn cli` and `yarn step` do not use it',
+        files: []}
+    }
     return {status: 'absent', fatal: false, message: 'compiled/Dist does not exist',
       remedy: null, files: []}
   }

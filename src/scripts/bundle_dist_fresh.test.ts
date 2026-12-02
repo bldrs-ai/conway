@@ -49,6 +49,14 @@ describe( 'compiled/Dist freshness', () => {
         .toMatchObject( { status: 'absent', fatal: false } )
   } )
 
+  test( 'a bundle whose Dist is gone (interrupted bundle-examples) is fatal', () => {
+    fs.rmSync( bundle, { recursive: true } )
+    fs.writeFileSync( path.join( examples, 'cli-bundled.cjs' ), '' )
+    const verdict = inspectBundleDist( { sourceDir: source, bundleDir: bundle, examplesDir: examples } )
+    expect( verdict ).toMatchObject( { status: 'stale', fatal: true } )
+    expect( verdict.remedy ).toContain( 'yarn bundle-examples' )
+  } )
+
   test( 'an identical copy is ok', () => {
     fs.cpSync( source, bundle, { recursive: true } )
     expect( inspectBundleDist( { sourceDir: source, bundleDir: bundle, examplesDir: examples } ) )

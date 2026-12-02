@@ -28,8 +28,8 @@ for (const warning of warnings) {
 }
 
 // compiled/Dist, the copy the esbuild bundles load (conway#836). Checked when
-// it exists, and a stale one is as fatal as a stale Dist: the bundled tools run
-// from it. Reported before the main verdict so neither hides the other.
+// it or a bundle exists; stale (or missing under a bundle) is fatal when a bundle
+// exists to run from it. Reported before the main verdict so neither hides the other.
 const bundle = inspectBundleDist()
 let bundleBlocks = false
 
