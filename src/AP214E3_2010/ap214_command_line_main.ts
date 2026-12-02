@@ -10,8 +10,8 @@ import AP214StepModel from './ap214_step_model'
 import AP214StepParser from './ap214_step_parser'
 import { AP214SceneBuilder } from './ap214_scene_builder'
 import { ConwayGeometry } from '../../dependencies/conway-geom'
-import GeometryAggregator from '../core/geometry_aggregator'
-import GeometryConvertor from '../core/geometry_convertor'
+import GeometryAggregator, { maxChunkBytes } from '../core/geometry_aggregator'
+import GeometryConvertor, { writeGltfOutputs } from '../core/geometry_convertor'
 import { wasmHeapByteLength } from '../core/wasm_heap'
 import { AP214GeometryExtraction } from './ap214_geometry_extraction'
 import { ExtractResult } from '../core/shared_constants'
@@ -131,6 +131,19 @@ async function doWork() {
       const noOutput = (argv['nooutput'] as boolean | undefined)
       const limitCSG = !(argv['limitcsg'] as boolean | undefined)
       const maxCSGDepth = (argv['csgdepth'] as number | undefined)
+      const DEFAULT_CHUNK = 128
+      let maxGeometrySize: number
+
+      // Checked before the parse, so a bad --maxchunk fails at once rather
+      // than after the whole geometry pass.
+      try {
+        maxGeometrySize =
+          maxChunkBytes((argv['maxchunk'] as number | undefined) ?? DEFAULT_CHUNK)
+      } catch (error) {
+        Logger.error(`${(error as Error).message}`)
+        process.exitCode = 1
+        return
+      }
 
       try {
         indexAP214Buffer = fs.readFileSync(ap214File)
@@ -209,10 +222,6 @@ async function doWork() {
         if (result !== void 0) {
           const scene = result
 
-          const DEFAULT_CHUNK = 128
-          const MEGABYTE_SHIFT = 20
-          const maxChunk = (argv['maxchunk'] as number | undefined) ?? DEFAULT_CHUNK
-          const maxGeometrySize = maxChunk << MEGABYTE_SHIFT
 
           if (noOutput === undefined || !noOutput) {
             serializeGeometry(scene, fileName, maxGeometrySize)
@@ -328,14 +337,34 @@ async function doWork() {
 
 
 /**
+ * Write one export buffer. `bytes` views wasm memory and is only valid during
+ * the call (see writeGltfOutputs).
+ *
+ * @param uri The file to write.
+ * @param bytes The buffer's bytes.
+ */
+function writeOutputFile(uri: string, bytes: Uint8Array): void {
+  fs.writeFileSync(uri, bytes)
+}
+
+/**
+ * Log one export failure.
+ *
+ * @param message The failure message.
+ */
+function logOutputError(message: string): void {
+  Logger.error(message)
+}
+
+/**
  * Serialize the geometry.
  *
  * A failure here logs and sets `process.exitCode = 1` rather than throwing:
  * what was already written stays usable, but the exit status still says the
  * run failed, so a caller such as scripts/visual_diff_report.cjs doesn't take
  * it for a clean export. A failed generation or file write carries on with
- * the other outputs; a buffer/URI count mismatch returns at once, skipping
- * the formats after it.
+ * the other outputs. Buffers are written from zero-copy views of the native
+ * output, one chunk at a time (GeometryConvertor.toGltfOutputs, conway#833).
  *
  * @param scene The scene to serialize
  * @param fileNameNoExtension The file name of the AP214 file sans extension.
@@ -363,42 +392,12 @@ function serializeGeometry(
   const convertor = new GeometryConvertor(conwaywasm)
 
   const startTimeGlb = Date.now()
-  const glbResults =
-    convertor.toGltfs(
-        aggregatedGeometry,
-        true,
-        false,
-        `${fileNameNoExtension}_test`)
-
-  for (const glbResult of glbResults) {
-    if (glbResult.success) {
-
-      if (glbResult.buffers.size() !== glbResult.bufferUris.size()) {
-        Logger.error('Buffer size != Buffer URI size!\n')
-        process.exitCode = 1
-        return
-      }
-
-      for (let uriIndex = 0; uriIndex < glbResult.bufferUris.size(); uriIndex++) {
-        const uri = glbResult.bufferUris.get(uriIndex)
-
-        try {
-          // A view of the native buffer, freed after the write — see
-          // GeometryConvertor.withBufferView (conway#807).
-          convertor.withBufferView(glbResult.buffers, uriIndex, (managedBuffer) =>
-            fs.writeFileSync(uri, managedBuffer))
-        } catch (err) {
-          Logger.error(`Error writing to file: ${err}`)
-          process.exitCode = 1
-        }
-      }
-    } else {
-      Logger.error('GLB generation unsuccessful')
-      process.exitCode = 1
-    }
-
-    glbResult.bufferUris?.delete()
-    glbResult.buffers?.delete()
+  if (writeGltfOutputs(
+      convertor.toGltfOutputs(aggregatedGeometry, true, false, `${fileNameNoExtension}_test`),
+      'GLB',
+      writeOutputFile,
+      logOutputError) > 0) {
+    process.exitCode = 1
   }
 
   const endTimeGlb = Date.now()
@@ -406,129 +405,36 @@ function serializeGeometry(
 
   // draco test
   const startTimeGlbDraco = Date.now()
-  const glbDracoResults =
-    convertor.toGltfs(
-        aggregatedGeometry,
-        true,
-        true,
-        `${fileNameNoExtension}_test_draco`)
-
-  for (const glbDracoResult of glbDracoResults) {
-
-    if (glbDracoResult.success) {
-
-      if (glbDracoResult.buffers.size() !== glbDracoResult.bufferUris.size()) {
-        Logger.error('Buffer size != Buffer URI size!\n')
-        process.exitCode = 1
-        return
-      }
-
-      for (let uriIndex = 0; uriIndex < glbDracoResult.bufferUris.size(); uriIndex++) {
-        const uri = glbDracoResult.bufferUris.get(uriIndex)
-
-        try {
-          // A view of the native buffer, freed after the write — see
-          // GeometryConvertor.withBufferView (conway#807).
-          convertor.withBufferView(glbDracoResult.buffers, uriIndex, (managedBuffer) =>
-            fs.writeFileSync(uri, managedBuffer))
-        } catch (err) {
-          Logger.error(`Error writing to file: ${err}`)
-          process.exitCode = 1
-        }
-      }
-    } else {
-      console.error('GLB Draco generation unsuccessful')
-      process.exitCode = 1
-    }
-
-    glbDracoResult.bufferUris?.delete()
-    glbDracoResult.buffers?.delete()
+  if (writeGltfOutputs(
+      convertor.toGltfOutputs(aggregatedGeometry, true, true, `${fileNameNoExtension}_test_draco`),
+      'GLB Draco',
+      writeOutputFile,
+      logOutputError) > 0) {
+    process.exitCode = 1
   }
 
   const endTimeGlbDraco = Date.now()
   const executionTimeInMsGlbDraco = endTimeGlbDraco - startTimeGlbDraco
 
   const startTimeGltf = Date.now()
-  const gltfResults =
-    convertor.toGltfs(
-        aggregatedGeometry,
-        false,
-        false,
-        `${fileNameNoExtension}`)
-
-  for (const gltfResult of gltfResults) {
-
-    if (gltfResult.success) {
-
-      if (gltfResult.buffers.size() !== gltfResult.bufferUris.size()) {
-        Logger.error('Buffer size !== Buffer URI size!\n')
-        process.exitCode = 1
-        return
-      }
-
-      for (let uriIndex = 0; uriIndex < gltfResult.bufferUris.size(); uriIndex++) {
-        const uri = gltfResult.bufferUris.get(uriIndex)
-
-        try {
-          // A view of the native buffer, freed after the write — see
-          // GeometryConvertor.withBufferView (conway#807).
-          convertor.withBufferView(gltfResult.buffers, uriIndex, (managedBuffer) =>
-            fs.writeFileSync(uri, managedBuffer))
-        } catch (err) {
-          Logger.error(`Error writing to file: ${err}`)
-          process.exitCode = 1
-        }
-      }
-    } else {
-      Logger.error('GLTF generation unsuccessful')
-      process.exitCode = 1
-    }
-
-    gltfResult.bufferUris?.delete()
-    gltfResult.buffers?.delete()
+  if (writeGltfOutputs(
+      convertor.toGltfOutputs(aggregatedGeometry, false, false, `${fileNameNoExtension}`),
+      'GLTF',
+      writeOutputFile,
+      logOutputError) > 0) {
+    process.exitCode = 1
   }
 
   const endTimeGltf = Date.now()
   const executionTimeInMsGltf = endTimeGltf - startTimeGltf
 
   const startTimeGltfDraco = Date.now()
-  const gltfResultsDraco =
-    convertor.toGltfs(
-        aggregatedGeometry,
-        false,
-        true,
-        `${fileNameNoExtension}_draco`)
-
-  for (const gltfResultDraco of gltfResultsDraco) {
-
-    if (gltfResultDraco.success) {
-
-      if (gltfResultDraco.buffers.size() !== gltfResultDraco.bufferUris.size()) {
-        Logger.error('Buffer size !== Buffer URI size!\n')
-        process.exitCode = 1
-        return
-      }
-
-      for (let uriIndex = 0; uriIndex < gltfResultDraco.bufferUris.size(); uriIndex++) {
-        const uri = gltfResultDraco.bufferUris.get(uriIndex)
-
-        try {
-          // A view of the native buffer, freed after the write — see
-          // GeometryConvertor.withBufferView (conway#807).
-          convertor.withBufferView(gltfResultDraco.buffers, uriIndex, (managedBuffer) =>
-            fs.writeFileSync(uri, managedBuffer))
-        } catch (err) {
-          Logger.error(`Error writing to file: ${err}`)
-          process.exitCode = 1
-        }
-      }
-    } else {
-      Logger.error('Draco GLTF generation unsuccessful')
-      process.exitCode = 1
-    }
-
-    gltfResultDraco.bufferUris?.delete()
-    gltfResultDraco.buffers?.delete()
+  if (writeGltfOutputs(
+      convertor.toGltfOutputs(aggregatedGeometry, false, true, `${fileNameNoExtension}_draco`),
+      'Draco GLTF',
+      writeOutputFile,
+      logOutputError) > 0) {
+    process.exitCode = 1
   }
 
   const endTimeGltfDraco = Date.now()

@@ -1,8 +1,8 @@
 import {
   ConwayGeometry,
   GeometryObject,
+  GltfOutput,
   ResultsGltf,
-  StdVector,
 } from '../../dependencies/conway-geom'
 import { AggregatedNativeGeometry } from './geometry_aggregator'
 import { NativeVectorGeometryCollection, NativeVectorMaterial } from './native_types'
@@ -81,33 +81,52 @@ export default class GeometryConvertor {
   }
 
   /**
-   * Run `visit` on a zero-copy view of one buffer of a toGltf result, then
-   * free the native copy the view points into.
+   * Convert chunked geometry to one glTF / GLB per chunk, each result held
+   * natively and read through zero-copy views (bldrs-ai/conway#833).
    *
-   * `buffers.get(index)` is embind's register_vector `get`, which returns a
-   * COPY of the native vector wrapped in a new handle. Unless that handle is
-   * deleted, every buffer read this way stays on the wasm heap until the JS
-   * wrapper happens to be garbage collected, which an export never waits for:
-   * on D3D224 (bldrs-ai/conway#807) each 600-750 MB GLB chunk's copy stayed
-   * resident, and the next export in the same process ran the 4 GB heap out
-   * with std::bad_alloc. The view is only valid inside `visit`.
+   * Prefer this to toGltfs for writing files: toGltfs's `ResultsGltf.buffers`
+   * is copied when it is read, and its `get` copies the buffer twice more; on
+   * a single ~1.34 GB GLB those copies ran the 4 GB wasm heap out
+   * (std::bad_alloc).
    *
-   * @param buffers The `buffers` of a successful toGltf result.
-   * @param index Which buffer to read.
-   * @param visit Called with a view of the buffer's bytes.
-   * @return Whatever `visit` returns.
+   * Each yielded output must be deleted by the caller, and should be before
+   * the next is requested, so only one chunk's output is resident at a time;
+   * writeGltfOutputs does both.
+   *
+   * @param geometry - The aggregated, chunked geometry.
+   * @param isGlb - Write a single GLB per chunk rather than a .gltf + .bin.
+   * @param outputDraco - Draco-compress the meshes.
+   * @param fileUri - Base file name; each chunk's index is appended.
+   * @yields {GltfOutput} One owned native output per chunk.
    */
-  public withBufferView< T >(
-      buffers: StdVector< StdVector< number > >,
-      index: number,
-      visit: ( bytes: Uint8Array ) => T ): T {
+  public* toGltfOutputs(
+      geometry: AggregatedNativeGeometry,
+      isGlb: boolean,
+      outputDraco: boolean,
+      fileUri: string ): IterableIterator< GltfOutput > {
 
-    const nativeBuffer = buffers.get( index )
+    const chunkDigits = geometry.chunks.length.toString().length
 
-    try {
-      return visit( this.wasmModule.wasmModule.getUint8Array( nativeBuffer ) )
-    } finally {
-      nativeBuffer.delete()
+    let currentChunkIndex = 0
+
+    for ( const chunk of geometry.chunks ) {
+
+      // Same uri rule as toGltfs, so the written file names don't change.
+      const chunkUri =
+        geometry.chunks.length > 0 ?
+        `${fileUri}${currentChunkIndex.toString().padStart( chunkDigits, '0' )}` :
+        fileUri
+
+      yield this.wasmModule.toGltfOutput(
+          geometry.geometry,
+          geometry.materials,
+          isGlb,
+          outputDraco,
+          chunkUri,
+          chunk.offset,
+          chunk.count )
+
+      ++currentChunkIndex
     }
   }
 
@@ -148,4 +167,72 @@ export default class GeometryConvertor {
 
     return noResults
   }
+}
+
+
+/**
+ * Write every buffer of every output to the file its uri names, deleting each
+ * output once written (or once it has failed), so one chunk's buffers are
+ * freed before the next chunk is generated.
+ *
+ * Failures are logged and counted rather than thrown, so one bad chunk does
+ * not stop the rest being written; the CLIs turn the count into exit code 1.
+ *
+ * The order of the reads per buffer is load-bearing (GltfOutput's lifetime
+ * contract, conway-geom#227): `uri(i)` can grow wasm memory, and on the
+ * single-threaded build growth detaches any view already taken, which
+ * `fs.writeFileSync` would write as an empty file without an error. So the
+ * expected length and the uri are read first, the view last, its length is
+ * checked, and it is written synchronously before anything calls into wasm.
+ *
+ * @param outputs Outputs from GeometryConvertor.toGltfOutputs.
+ * @param label Names the format in the failure messages, e.g. `GLB Draco`.
+ * @param write Writes one buffer synchronously; the view is only valid
+ * during the call.
+ * @param logError Receives each failure message.
+ * @return The number of failures (unsuccessful chunks plus failed writes).
+ */
+export function writeGltfOutputs(
+    outputs: Iterable< GltfOutput >,
+    label: string,
+    write: ( uri: string, bytes: Uint8Array ) => void,
+    logError: ( message: string ) => void ): number {
+
+  let failures = 0
+
+  for ( const output of outputs ) {
+    try {
+      if ( !output.success() ) {
+        logError( `${label} generation unsuccessful` )
+        ++failures
+        continue
+      }
+
+      const bufferCount = output.size()
+
+      for ( let index = 0; index < bufferCount; ++index ) {
+        try {
+          const expected = output.byteLength( index )
+          // May grow wasm memory: must come before bytes().
+          const uri = output.uri( index )
+          const view = output.bytes( index )
+
+          if ( view.byteLength !== expected ) {
+            // A detached view (memory grew under it) reads as length 0.
+            throw new Error(
+                `${uri}: view of ${view.byteLength} bytes, expected ${expected}`)
+          }
+
+          write( uri, view )
+        } catch ( err ) {
+          logError( `Error writing to file: ${err}` )
+          ++failures
+        }
+      }
+    } finally {
+      output.delete()
+    }
+  }
+
+  return failures
 }
