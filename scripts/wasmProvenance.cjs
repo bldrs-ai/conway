@@ -111,6 +111,35 @@ const DIST_TARGETS = [
  */
 const BUNDLE_DIST = path.join(REPO_ROOT, 'compiled', 'Dist')
 
+/**
+ * The three paths `inspectBundleDist` reads, under `root`. `CONWAY_BUNDLE_ROOT`
+ * moves them all to a temp layout so a test can stage a stale `compiled/Dist`
+ * without touching the real one (which `ifc_direct_parse_schema_gates.test.ts`
+ * rewrites on every `yarn test`, in a parallel Jest worker).
+ *
+ * @param {string} [root]
+ * @return {{sourceDir: string, bundleDir: string, examplesDir: string}}
+ */
+function bundlePaths(root = process.env.CONWAY_BUNDLE_ROOT || REPO_ROOT) {
+  return {
+    sourceDir: path.join(root, 'dependencies', 'conway-geom', 'Dist'),
+    bundleDir: path.join(root, 'compiled', 'Dist'),
+    examplesDir: path.join(root, 'compiled', 'examples'),
+  }
+}
+
+/**
+ * @param {string} examplesDir
+ * @return {boolean} whether any esbuild bundle (`*-bundled.cjs`) exists to run
+ */
+function bundlesPresent(examplesDir) {
+  try {
+    return fs.readdirSync(examplesDir).some((name) => name.endsWith('-bundled.cjs'))
+  } catch {
+    return false
+  }
+}
+
 const MARKER_NAME = '.wasm-provenance.json'
 
 const GATED_TARGET = 'ConwayGeomWasmNodeMT'
@@ -645,7 +674,10 @@ function staleBundleFiles(sourceDir, bundleDir) {
       continue
     }
 
-    if (!fs.existsSync(source) || !fs.readFileSync(source).equals(fs.readFileSync(bundled))) {
+    // Size first: it settles the common mismatch without reading either file.
+    if (!fs.existsSync(source) ||
+        fs.statSync(source).size !== fs.statSync(bundled).size ||
+        !fs.readFileSync(source).equals(fs.readFileSync(bundled))) {
       stale.push(name)
     }
   }
@@ -658,28 +690,39 @@ function staleBundleFiles(sourceDir, bundleDir) {
  * Whether `compiled/Dist` (see `BUNDLE_DIST`) is a current copy of the source
  * Dist. Silent when it does not exist: nothing runs from it then.
  *
- * @param {{sourceDir?: string, bundleDir?: string}} [options] overridable for tests
+ * Stale is fatal only when a bundle exists in `compiled/examples` to run from
+ * it. `yarn test` recreates `compiled/Dist` (and the bundles) as a side effect,
+ * so the directory alone proves nothing, and a partial local wasm rebuild must
+ * not fail `yarn setup` over files only bundled tools use; without a bundle it
+ * is a warning.
+ *
+ * @param {{sourceDir?: string, bundleDir?: string, examplesDir?: string}} [options]
+ *   overridable for tests; the defaults follow `CONWAY_BUNDLE_ROOT`
  * @return {{status: 'absent'|'ok'|'stale', fatal: boolean, message: string,
  *   remedy: string|null, files: string[]}}
  */
-function inspectBundleDist({sourceDir = DIST_TARGETS[1], bundleDir = BUNDLE_DIST} = {}) {
+function inspectBundleDist(options = {}) {
+  const defaults = bundlePaths()
+  const {sourceDir = defaults.sourceDir, bundleDir = defaults.bundleDir,
+    examplesDir = defaults.examplesDir} = options
+
   if (!fs.existsSync(bundleDir)) {
-    return {status: 'absent', fatal: false, message: `${path.relative(REPO_ROOT, bundleDir)} does not exist`,
+    return {status: 'absent', fatal: false, message: 'compiled/Dist does not exist',
       remedy: null, files: []}
   }
 
   const files = staleBundleFiles(sourceDir, bundleDir)
-  const rel = path.relative(REPO_ROOT, bundleDir)
+  const rel = 'compiled/Dist'
 
   if (files.length === 0) {
-    return {status: 'ok', fatal: false, message: `${rel} matches ${path.relative(REPO_ROOT, sourceDir)}`,
+    return {status: 'ok', fatal: false, message: `${rel} matches ${'dependencies/conway-geom/Dist'}`,
       remedy: null, files}
   }
 
   return {
     status: 'stale',
-    fatal: true,
-    message: `${rel} differs from ${path.relative(REPO_ROOT, sourceDir)} (${files.join(', ')}); the ` +
+    fatal: bundlesPresent(examplesDir),
+    message: `${rel} differs from ${'dependencies/conway-geom/Dist'} (${files.join(', ')}); the ` +
       'bundled tools (yarn browser, yarn validator, the published bin entries) load wasm from it',
     remedy: 'yarn bundle-examples (rebundles and recopies Dist); `yarn cli` and `yarn step` do not use it',
     files,
@@ -727,6 +770,8 @@ module.exports = {
   SENTINEL,
   inspect,
   inspectBundleDist,
+  bundlePaths,
+  bundlesPresent,
   staleBundleFiles,
   BUNDLE_DIST,
   loadedArtifacts,

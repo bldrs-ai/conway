@@ -27,7 +27,7 @@ const { execFileSync } = require('child_process')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
-const {ALL_TARGETS, BUNDLE_DIST, shaForPackageVersion, writeMarker} = require('./wasmProvenance.cjs')
+const {ALL_TARGETS, BUNDLE_DIST, bundlePaths, bundlesPresent, shaForPackageVersion, writeMarker} = require('./wasmProvenance.cjs')
 
 const PACKAGE = '@bldrs-ai/conway'
 const VERSION = process.env.CONWAY_PREBUILT_WASM_VERSION || 'latest'
@@ -150,6 +150,13 @@ function main() {
     }
     if (refreshed !== null) {
       console.log(`  - ${path.relative(REPO_ROOT, refreshed)} (the bundles' copy)`)
+    }
+    // The bundles carry the TS they were built from; new wasm under an old
+    // bundle is the mismatch behind conway#836, and the check cannot see it.
+    if (bundlesPresent(bundlePaths().examplesDir)) {
+      console.warn('[prebuilt-wasm] NOTE: compiled/examples/*-bundled.cjs exist and were built ' +
+        'before this wasm; run `yarn bundle-examples` before using yarn browser / yarn validator ' +
+        'or the published bin entries. `yarn cli` / `yarn step` are unaffected.')
     }
     console.log('[prebuilt-wasm] done. NOTE: this is the last-published build; ' +
       'rebuild from source if you changed the conway-geom submodule. ' +

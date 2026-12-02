@@ -12,7 +12,8 @@
  * around.
  *
  * A stale `compiled/Dist` (the copy `yarn bundle-examples` makes, which the
- * bundled tools load) is also fatal; it is not checked when it does not exist.
+ * bundled tools load) is also fatal when a `compiled/examples/*-bundled.cjs`
+ * exists to run from it, a warning otherwise; it is not checked when absent.
  *
  * `--warn-only` never exits non-zero, for call sites that want the notice
  * without the block. `yarn precommit` uses it.
