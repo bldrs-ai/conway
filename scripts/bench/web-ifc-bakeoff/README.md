@@ -45,7 +45,8 @@ python3 bakeoff.py --summarize results/<timestamp>.jsonl
 Before it measures conway, the driver runs `yarn build-incremental` in
 `--conway-root` (skip with `--no-build`), then refuses a build that isn't the
 checkout's: `check-compiled-fresh`, and the wasm-provenance check behind
-`yarn check-wasm-fresh` for the wasm the runner loads. Records carry
+`yarn check-wasm-fresh`, scoped to the NodeMT wasm the runner loads. The runner
+also clears `FORCE_SINGLE_THREAD` and fails a run whose build is not NodeMT. Records carry
 `conwayRev`, the checkout's HEAD, with `+dirty` when `src/` or
 `dependencies/` has uncommitted changes.
 

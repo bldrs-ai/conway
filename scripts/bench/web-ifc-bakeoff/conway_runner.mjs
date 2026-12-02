@@ -34,6 +34,12 @@ if (!conwayRoot || !modelPath) {
   process.exit(2)
 }
 
+// The conway arm is NodeMT by definition (README, "Builds"). initialize()
+// picks the single-threaded Node build when FORCE_SINGLE_THREAD=true, which a
+// shell set up for Jest may export (AGENTS.md), so drop it here and check
+// the build initialize() actually chose below.
+delete process.env.FORCE_SINGLE_THREAD
+
 const compiled = (rel) => pathToFileURL(path.join(conwayRoot, 'compiled', rel)).href
 // Kept as a namespace: wasmType is a live binding set during initialize(),
 // so destructuring it here would freeze the empty string.
@@ -58,6 +64,11 @@ Logger.setLogLevel(LogLevel.ERROR)
 const conwaywasm = new ConwayGeometry()
 if (!(await conwaywasm.initialize())) {
   console.log(JSON.stringify({ ok: false, error: 'wasm init failed' }))
+  process.exit(1)
+}
+if (conwayGeom.wasmType !== 'NodeMT') {
+  console.log(JSON.stringify({ ok: false, engine: 'conway',
+    error: `expected the NodeMT build, got ${conwayGeom.wasmType || 'none'}` }))
   process.exit(1)
 }
 Environment.checkEnvironment()

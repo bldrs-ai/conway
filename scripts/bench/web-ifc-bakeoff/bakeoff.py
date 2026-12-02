@@ -260,7 +260,7 @@ def check_conway_build(root, build=True):
     - `scripts/check-compiled-fresh.cjs`: every source tsc compiles has an
       output (it does not compare content);
     - `scripts/wasmProvenance.cjs#inspect`, the check behind
-      `yarn check-wasm-fresh`: the wasm the runner loads was built from this
+      `yarn check-wasm-fresh`: the NodeMT wasm the runner loads was built from this
       checkout's conway-geom submodule;
     and, before both, `yarn build-incremental` unless --no-build: output
     CONTENT is current only by tsc's say (its buildinfo hashes source text,
@@ -281,13 +281,15 @@ def check_conway_build(root, build=True):
         sys.stderr.write(r.stdout + r.stderr)
         sys.exit(f'error: check-compiled-fresh failed in {root}; '
                  'run `yarn build-incremental` before measuring')
-    # wasmProvenance's inspect() rather than check-wasm-fresh.cjs: the script
-    # also fails on a stale compiled/Dist, the copy the esbuild bundles load,
-    # which conway_runner.mjs never touches (it imports
-    # compiled/dependencies/conway-geom).
+    # wasmProvenance's inspect() rather than check-wasm-fresh.cjs, scoped to
+    # GATED_TARGET (NodeMT) like the repo's other NodeMT-only consumers: the
+    # script also fails on a stale compiled/Dist (the copy the esbuild bundles
+    # load) and a stale single-thread Node build (Jest's), and
+    # conway_runner.mjs loads neither.
     r = subprocess.run(
         ['node', '-e',
-         'const r = require("./scripts/wasmProvenance.cjs").inspect();'
+         'const p = require("./scripts/wasmProvenance.cjs");'
+         'const r = p.inspect({targets: [p.GATED_TARGET]});'
          'console.log(JSON.stringify({status: r.status, fatal: r.fatal,'
          ' message: r.message, remedy: r.remedy}))'],
         cwd=root, capture_output=True, text=True)
