@@ -45,6 +45,8 @@ const { execFile, execFileSync } = require('child_process')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+// The renderer the report shells out to; required only for its chunk order.
+const { sortChunkPaths } = require('./render_glb.cjs')
 
 function parseArgs() {
   const args = process.argv.slice(2)
@@ -123,8 +125,8 @@ function cliFor(modelPath) {
 
 /**
  * Export a model to GLB with one engine. Runs the CLI in a scratch cwd
- * (the exporter writes output files into cwd) and resolves to ALL non-Draco
- * GLB chunk paths (large models export as several chunk files that only
+ * (the exporter writes output files into cwd) and resolves to ALL
+ * uncompressed GLB chunk paths (large models export as several chunk files that only
  * form the whole model together — rendering just one silently drops the
  * rest), or an empty list if the export produced nothing.
  *
@@ -142,7 +144,14 @@ function exportGlb(packageRoot, modelPath, scratchDir, timeoutMs) {
   return new Promise((resolve) => {
     execFile(
         process.execPath,
-        ['--experimental-specifier-resolution=node', cli, '-g', modelPath],
+        // --no-draco: -g now writes one Draco GLB (cli/cli_gltf_targets.ts), and
+        // Draco is lossy, so rendering it would move every baseline. An
+        // engine from before that change has no such flag, ignores it (yargs
+        // is not strict) and writes its four outputs as it always did; the
+        // filter below then picks its plain `<model>_test<N>.glb` chunks,
+        // and the new engine's `<model>.glb` / `<model>_<N>.glb`. Both are
+        // the same bytes for the same geometry.
+        ['--experimental-specifier-resolution=node', cli, '-g', '--no-draco', modelPath],
         // maxBuffer well above the CLI's chatter: execFile kills a child that
         // overflows it, which would read as an export failure. SIGKILL, not
         // the default SIGTERM, for the same reason the batch runner uses it
@@ -163,10 +172,12 @@ function exportGlb(packageRoot, modelPath, scratchDir, timeoutMs) {
                   (diagnostic ? `; ${diagnostic}` : '')
             }
           }
-          const glbs = fs.readdirSync(scratchDir)
+          // Natural order, not lexical: `model_10.glb` after `model_2.glb`.
+          // render_glb re-sorts the same way, so this is for the report's
+          // own consistency; see compareChunkPaths.
+          const glbs = sortChunkPaths(fs.readdirSync(scratchDir)
               .filter((f) => f.endsWith('.glb') && !f.includes('draco'))
-              .map((f) => path.join(scratchDir, f))
-              .sort()
+              .map((f) => path.join(scratchDir, f)))
           resolve({ glbs, diagnostic, seconds: (Date.now() - started) / 1000 })
         },
     )

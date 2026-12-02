@@ -17,7 +17,7 @@
  * where <in> / <before> / <after> is one of:
  *
  *   a path                  "model.glb", or "Wiesenplatz 7, 4057 Basel.glb"
- *   a comma-joined list     "model_test0.glb,model_test1.glb"
+ *   a comma-joined list     "model.glb,model_1.glb"
  *   a JSON array           '["a b, c.glb","d.glb"]'
  *
  * Chunk lists exist because conway's CLI splits large models across files
@@ -721,9 +721,72 @@ function resolveGlbPaths(spec) {
       'exists.)')
 }
 
-/** Load one comma-separated GLB list into a single world-space soup. */
+/**
+ * Compare two chunk paths in natural order: runs of digits compare as
+ * numbers, everything else by UTF-16 code unit.
+ *
+ * Chunk order is not cosmetic. robustProjectedBounds frames the camera from
+ * a stride sample of the concatenated soup, so the same chunks in a
+ * different order can frame differently, and a visual diff would show a
+ * regression that is only an ordering (codex on #840). Lexical order put
+ * `model_10.glb` before `model_2.glb` (the CLIs' unpadded names since #840);
+ * the older zero-padded `model_test07.glb` names sort the same either way.
+ * `model.glb` still comes before `model_1.glb`, since '.' < '_'.
+ *
+ * @param {string} a A path.
+ * @param {string} b A path.
+ * @return {number} Negative, zero or positive, for Array.prototype.sort.
+ */
+function compareChunkPaths(a, b) {
+  const tokens = (text) => text.match(/\d+|\D+/g) || []
+  const left = tokens(a)
+  const right = tokens(b)
+  const count = Math.min(left.length, right.length)
+
+  for (let index = 0; index < count; index++) {
+    const x = left[index]
+    const y = right[index]
+
+    if (x === y) {
+      continue
+    }
+
+    const isNumeric = /^\d/.test(x) && /^\d/.test(y)
+
+    if (isNumeric) {
+      // BigInt: a digit run in a path can exceed 2^53. Equal values with
+      // different zero padding fall through to the code-unit order.
+      const difference = BigInt(x) - BigInt(y)
+
+      if (difference !== 0n) {
+        return difference < 0n ? -1 : 1
+      }
+    }
+
+    return x < y ? -1 : 1
+  }
+
+  return left.length - right.length
+}
+
+/**
+ * Chunk paths in natural order (compareChunkPaths), as a new array.
+ *
+ * @param {string[]} paths The chunk paths.
+ * @return {string[]} The same paths, sorted.
+ */
+function sortChunkPaths(paths) {
+  return paths.slice().sort(compareChunkPaths)
+}
+
+/**
+ * Load one comma-separated GLB list into a single world-space soup.
+ *
+ * The chunks are read in natural order whatever order the list gives, so
+ * the framing does not depend on how a caller happened to list them.
+ */
 function loadTriangles(glbPathList) {
-  const paths = resolveGlbPaths(glbPathList)
+  const paths = sortChunkPaths(resolveGlbPaths(glbPathList))
   // Sized from every chunk's JSON first, then filled chunk by chunk, so
   // the triangles exist once: no per-chunk arrays to merge, and only one
   // chunk's file in memory at a time (conway#807).
@@ -817,5 +880,6 @@ if (require.main === module) {
 
 module.exports = {
   diffPixels, resolveGlbPaths, countTriangleFloats, collectTriangles, loadTriangles,
+  compareChunkPaths, sortChunkPaths,
   robustProjectedBounds, countOutside, cameraBasis, projectedBounds,
 }

@@ -24,6 +24,11 @@ index_test.obj
 index_test_draco.bin
 index_test_draco.glb
 index_test_draco.gltf
+# -g on data/index.ifc since the single-GLB CLI (cli/cli_gltf_targets.ts)
+data/index.glb
+data/index.gltf
+data/index.bin
+data/index_[0-9]*.glb
 /.vs
 Momentum*
 v8.json

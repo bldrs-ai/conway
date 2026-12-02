@@ -12,7 +12,8 @@ import { IfcPropertyExtraction } from './ifc_property_extraction'
 import { ConwayGeometry }
   from '../../dependencies/conway-geom'
 import { IfcSceneBuilder } from './ifc_scene_builder'
-import { GltfExportTarget, exportGltf } from '../core/gltf_export'
+import { exportGltf } from '../core/gltf_export'
+import { CliGltfFlags, addGltfExportOptions, cliGltfTargets, gltfExportFlags } from '../cli/cli_gltf_targets'
 import { wasmHeapByteLength } from '../core/wasm_heap'
 import { maxChunkBytes } from '../core/geometry_aggregator'
 import Logger, { LogLevel } from '../logging/logger'
@@ -99,30 +100,11 @@ function doWork() {
             alias: 'f',
           })
           yargs2.option('geometry', {
-            describe: 'Output Geometry in GLTF + GLB formats',
+            describe: 'Output geometry: <model>.glb, Draco-compressed (see --draco, --gltf, --glb)',
             type: 'boolean',
             alias: 'g',
           })
-          yargs2.option("gltf", {
-            describe: "Output GLTF format",
-            type: "boolean",
-            alias: "gltf",
-          })
-          yargs2.option("glb", {
-            describe: "Output GLB format",
-            type: "boolean",
-            alias: "glb",
-          })
-          yargs2.option("gltf-draco", {
-            describe: "Output GLTF format with Draco compression",
-            type: "boolean",
-            alias: "gltf-draco",
-          })
-          yargs2.option("glb-draco", {
-            describe: "Output GLB format with Draco compression",
-            type: "boolean",
-            alias: "glb-draco",
-          })
+          addGltfExportOptions(yargs2)
           yargs2.option('nooutput', {
             describe: 'Run geometry processing but do not output files.',
             type: 'boolean',
@@ -202,11 +184,16 @@ function doWork() {
             process.exitCode = 1
             return
           }
-          const outputGltf = (argv['gltf'] as boolean | undefined)
-          const outputGlb = (argv['glb'] as boolean | undefined)
-          const outputGltfDraco = (argv['gltf-draco'] as boolean |
-            undefined)
-          const outputGlbDraco = (argv['glb-draco'] as boolean | undefined)
+          let exportFlags: CliGltfFlags
+
+          // Before the parse, like --maxchunk: a removed flag fails at once.
+          try {
+            exportFlags = gltfExportFlags(argv)
+          } catch (error) {
+            Logger.error(`${(error as Error).message}`)
+            process.exitCode = 1
+            return
+          }
           const verbose = (argv['verbose'] as boolean | undefined) ?? false
           const quiet = (argv['quiet'] as boolean | undefined) ?? false
 
@@ -385,12 +372,8 @@ function doWork() {
               if (noOutput === undefined || !noOutput) {
                 // exportGltf reports its own phases (aggregate, then one
                 // per format) to the tracker.
-                if (outputGltf === undefined && outputGlb === undefined &&
-                    outputGltfDraco === undefined && outputGlbDraco === undefined) {
-                    serializeGeometry(scene, fileName, maxGeometrySize, true, true, true, true, includeSpace, tracker)
-                  } else {
-                  serializeGeometry(scene, fileName, maxGeometrySize, outputGltf, outputGlb, outputGltfDraco, outputGlbDraco, includeSpace, tracker)
-                }
+                serializeGeometry(
+                    scene, fileName, maxGeometrySize, exportFlags, includeSpace, tracker)
               }
             }
 
@@ -551,48 +534,29 @@ function logOutputError(message: string): void {
  * the other outputs. Buffers are written from zero-copy views of the native
  * output, one chunk at a time (GeometryConvertor.toGltfOutputs, conway#833),
  * through the shared exportGltf, which also reports the export's progress
- * phases to the tracker.
+ * phases to the tracker. What is written, and its names, comes from the
+ * flags (cli/cli_gltf_targets.ts).
  *
- * @param scene
- * @param fileNameNoExtension
- * @param maxGeometrySize
- * @param outputGltf
- * @param outputGlb
- * @param outputGltfDraco
- * @param outputGlbDraco
- * @param includeSpaces
+ * @param scene The scene to serialize.
+ * @param fileNameNoExtension The model's path without its extension.
+ * @param maxGeometrySize The per-chunk geometry ceiling in bytes.
+ * @param flags Which outputs to write.
+ * @param includeSpaces Include space geometry.
  * @param tracker The load's progress tracker, when progress is displayed.
  */
 function serializeGeometry(
     scene: IfcSceneBuilder,
     fileNameNoExtension: string,
     maxGeometrySize: number,
-    outputGltf:boolean = false,
-    outputGlb:boolean = false,
-    outputGltfDraco:boolean = false,
-    outputGlbDraco:boolean = false,
+    flags: CliGltfFlags,
     includeSpaces?: boolean,
     tracker?: ProgressTracker ) {
 
-  // In the order they have always been written, with the same base names.
-  const targets: GltfExportTarget[] = []
+  const targets = cliGltfTargets(fileNameNoExtension, flags)
 
-  if (outputGlb) {
-    targets.push({ format: 'glb', fileUri: `${fileNameNoExtension}_test`, label: 'GLB' })
-  }
-
-  if (outputGlbDraco) {
-    targets.push({
-      format: 'glbDraco', fileUri: `${fileNameNoExtension}_test_draco`, label: 'GLB Draco' })
-  }
-
-  if (outputGltf) {
-    targets.push({ format: 'gltf', fileUri: `${fileNameNoExtension}`, label: 'GLTF' })
-  }
-
-  if (outputGltfDraco) {
-    targets.push({
-      format: 'gltfDraco', fileUri: `${fileNameNoExtension}_draco`, label: 'Draco GLTF' })
+  if (targets.length === 0) {
+    Logger.warning('--no-glb without --gltf: no output requested')
+    return
   }
 
   const result = exportGltf(conwaywasm, scene, {

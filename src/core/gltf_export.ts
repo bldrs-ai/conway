@@ -1,6 +1,6 @@
 import { ConwayGeometry } from '../../dependencies/conway-geom'
 import GeometryAggregator from './geometry_aggregator'
-import GeometryConvertor, { writeGltfOutputs } from './geometry_convertor'
+import GeometryConvertor, { ChunkUriScheme, writeGltfOutputs } from './geometry_convertor'
 import {
   ExportProgressPhase,
   ProgressCallback,
@@ -30,11 +30,17 @@ export interface GltfExportTarget {
   readonly format: GltfExportFormat
 
   /**
-   * The base uri handed to the writer; each chunk's index is appended to
-   * it (GeometryConvertor.toGltfOutputs), and the writer adds the
-   * extension.
+   * The base uri; {@link chunkUri} derives each chunk's from it, and the
+   * writer adds the extension.
    */
   readonly fileUri: string
+
+  /**
+   * Names each chunk. Defaults to the convertor's original scheme
+   * (`indexedChunkUri`: `model0`, `model1`, ...); the CLIs pass
+   * `modelChunkUri` (`model`, `model_1`, ...).
+   */
+  readonly chunkUri?: ChunkUriScheme
 
   /** Names the format in failure messages, e.g. `GLB Draco`. */
   readonly label: string
@@ -176,7 +182,8 @@ export function exportGltf< SceneEntityType >(
       let doneBytes = 0
 
       failures += writeGltfOutputs(
-          convertor.toGltfOutputs( aggregated, format.isGlb, format.draco, target.fileUri ),
+          convertor.toGltfOutputs(
+              aggregated, format.isGlb, format.draco, target.fileUri, target.chunkUri ),
           target.label,
           options.write,
           options.logError,

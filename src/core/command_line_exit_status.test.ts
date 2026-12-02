@@ -52,17 +52,33 @@ for (const { entry } of CLIS) {
 }
 
 /**
- * The first GLB a CLI writes for an input: `<name>_test0.glb` next to it
- * (`${fileNameNoExtension}_test` in each CLI's serializeGeometry, plus the
- * chunk index). The good-export case checks the name, so a change to it
- * fails there rather than silently missing the failed-write case.
+ * The first GLB a CLI writes for an input: `<name>.glb` next to it
+ * (cli/cli_gltf_targets.ts; a second chunk would be `<name>_1.glb`). The
+ * good-export case checks the name, so a change to it fails there rather
+ * than silently missing the failed-write case.
  *
  * @param input Path of the model being exported.
  * @return {string} Path of the GLB the CLI writes for chunk 0.
  */
 function firstGlbFor(input: string): string {
   return path.join(path.dirname(input),
-      `${path.basename(input, path.extname(input))}_test0.glb`)
+      `${path.basename(input, path.extname(input))}.glb`)
+}
+
+/**
+ * Whether a GLB's JSON chunk requires Draco.
+ *
+ * @param glbPath The GLB.
+ * @return {boolean} True when KHR_draco_mesh_compression is required.
+ */
+function isDracoGlb(glbPath: string): boolean {
+  const bytes = fs.readFileSync(glbPath)
+  // eslint-disable-next-line no-magic-numbers -- GLB header 12 bytes, then the JSON chunk's length and type.
+  const jsonLength = bytes.readUInt32LE(12)
+  // eslint-disable-next-line no-magic-numbers
+  const json = JSON.parse(bytes.subarray(20, 20 + jsonLength).toString('utf8'))
+
+  return (json.extensionsRequired ?? []).includes('KHR_draco_mesh_compression')
 }
 
 /**
@@ -112,6 +128,57 @@ describe('exporter CLIs report failure in their exit status', () => {
 
         expect(exitCodeOf(entry, ['-g', copy], scratch)).toBe(0)
         expect(fs.statSync(firstGlbFor(copy)).isFile()).toBe(true)
+
+        // One output, Draco-compressed by default: nothing but the copy and
+        // its GLB in the directory.
+        expect(fs.readdirSync(scratch).sort())
+            .toEqual([path.basename(copy), path.basename(firstGlbFor(copy))].sort())
+        expect(isDracoGlb(firstGlbFor(copy))).toBe(true)
+      } finally {
+        fs.rmSync(scratch, { recursive: true, force: true })
+      }
+    }, SUBPROCESS_TIMEOUT_MS)
+
+    test(`${name}: --no-draco writes the same name uncompressed, --gltf adds glTF`, () => {
+      const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'conway-exit-status-'))
+
+      try {
+        const copy = path.join(scratch, path.basename(fixture))
+        const stem = path.basename(fixture, path.extname(fixture))
+
+        fs.copyFileSync(fixture, copy)
+
+        expect(exitCodeOf(entry, ['-g', '--no-draco', '--gltf', copy], scratch)).toBe(0)
+        expect(fs.readdirSync(scratch).sort()).toEqual(
+            [path.basename(copy), `${stem}.bin`, `${stem}.glb`, `${stem}.gltf`].sort())
+        expect(isDracoGlb(firstGlbFor(copy))).toBe(false)
+      } finally {
+        fs.rmSync(scratch, { recursive: true, force: true })
+      }
+    }, SUBPROCESS_TIMEOUT_MS)
+
+    test(`${name}: a removed flag (--glb-draco) exits non-zero and writes nothing`, () => {
+      const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'conway-exit-status-'))
+
+      try {
+        const copy = path.join(scratch, path.basename(fixture))
+        fs.copyFileSync(fixture, copy)
+
+        // Flag before the path: undeclared, yargs would take the path as
+        // the flag's value and fail on the missing positional instead.
+        let stderr = ''
+
+        try {
+          execFileSync('node',
+              ['--experimental-specifier-resolution=node', entry, '-g', '--glb-draco', copy],
+              { cwd: scratch, timeout: SUBPROCESS_TIMEOUT_MS, stdio: 'pipe' })
+        } catch (err) {
+          expect((err as { status?: number }).status).toBe(1)
+          stderr = `${(err as { stderr?: Buffer }).stderr ?? ''}${(err as { stdout?: Buffer }).stdout ?? ''}`
+        }
+
+        expect(stderr).toMatch(/--glb-draco was removed/)
+        expect(fs.readdirSync(scratch)).toEqual([path.basename(copy)])
       } finally {
         fs.rmSync(scratch, { recursive: true, force: true })
       }

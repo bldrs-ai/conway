@@ -9,6 +9,51 @@ import { NativeVectorGeometryCollection, NativeVectorMaterial } from './native_t
 
 
 /**
+ * Names one chunk's output: the base uri the writer is handed for chunk
+ * `chunkIndex` of `chunkCount`. The writer appends the extension (`.glb`, or
+ * `.gltf` and `.bin`).
+ */
+export type ChunkUriScheme =
+  ( fileUri: string, chunkIndex: number, chunkCount: number ) => string
+
+/**
+ * The original scheme: every chunk, the first included, gets its index,
+ * zero-padded to the width of the chunk count (`model0`, or `model00` ...
+ * `model11` for twelve chunks). Kept as toGltfOutputs's default so a caller
+ * that names nothing writes the names it always has.
+ *
+ * @param fileUri The base uri.
+ * @param chunkIndex The chunk's index.
+ * @param chunkCount How many chunks there are.
+ * @return The chunk's base uri.
+ */
+export function indexedChunkUri(
+    fileUri: string, chunkIndex: number, chunkCount: number ): string {
+
+  return `${fileUri}${chunkIndex.toString().padStart( chunkCount.toString().length, '0' )}`
+}
+
+/**
+ * The CLIs' scheme (one file per model): the first chunk takes the model's
+ * own name, and each further chunk adds `_<index>`, unpadded — `model`,
+ * `model_1`, `model_2`, ... A single-chunk export, the usual case, is just
+ * `model.glb`.
+ *
+ * Unpadded so a name does not change when the chunk count crosses a power of
+ * ten; a consumer that needs chunk order reads the suffix as a number. The
+ * scheme cannot tell `foo_1.ifc`'s only chunk from `foo.ifc`'s second, which
+ * matters only if both models are exported into one directory.
+ *
+ * @param fileUri The base uri.
+ * @param chunkIndex The chunk's index.
+ * @return The chunk's base uri.
+ */
+export function modelChunkUri( fileUri: string, chunkIndex: number ): string {
+
+  return chunkIndex === 0 ? fileUri : `${fileUri}_${chunkIndex}`
+}
+
+/**
  * Converts geometry using the native wasm module.
  */
 export default class GeometryConvertor {
@@ -96,37 +141,35 @@ export default class GeometryConvertor {
    * @param geometry - The aggregated, chunked geometry.
    * @param isGlb - Write a single GLB per chunk rather than a .gltf + .bin.
    * @param outputDraco - Draco-compress the meshes.
-   * @param fileUri - Base file name; each chunk's index is appended.
+   * @param fileUri - Base file name; chunkUri derives each chunk's from it.
+   * @param chunkUri - Names each chunk; defaults to toGltfs's rule
+   * ({@link indexedChunkUri}). For a GLB the name only reaches the returned
+   * uri, never the bytes; a .gltf's JSON names its .bin by it.
    * @yields {GltfOutput} One owned native output per chunk.
    */
   public* toGltfOutputs(
       geometry: AggregatedNativeGeometry,
       isGlb: boolean,
       outputDraco: boolean,
-      fileUri: string ): IterableIterator< GltfOutput > {
+      fileUri: string,
+      chunkUri: ChunkUriScheme = indexedChunkUri ): IterableIterator< GltfOutput > {
 
     if ( this.wasmModule === void 0 ) {
       return
     }
 
-    const chunkDigits = geometry.chunks.length.toString().length
+    const chunkCount = geometry.chunks.length
 
     let currentChunkIndex = 0
 
     for ( const chunk of geometry.chunks ) {
-
-      // Same uri rule as toGltfs, so the written file names don't change.
-      const chunkUri =
-        geometry.chunks.length > 0 ?
-        `${fileUri}${currentChunkIndex.toString().padStart( chunkDigits, '0' )}` :
-        fileUri
 
       yield this.wasmModule.toGltfOutput(
           geometry.geometry,
           geometry.materials,
           isGlb,
           outputDraco,
-          chunkUri,
+          chunkUri( fileUri, currentChunkIndex, chunkCount ),
           chunk.offset,
           chunk.count )
 
