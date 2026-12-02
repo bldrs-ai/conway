@@ -57,6 +57,16 @@ describe( 'compiled/Dist freshness', () => {
     expect( verdict.remedy ).toContain( 'yarn bundle-examples' )
   } )
 
+  test( 'a partial copy (interrupted cp) is stale: an empty Dist, and half a pair', () => {
+    fs.writeFileSync( path.join( examples, 'cli-bundled.cjs' ), '' )
+    expect( inspectBundleDist( { sourceDir: source, bundleDir: bundle, examplesDir: examples } ) )
+        .toMatchObject( { status: 'stale', fatal: true,
+          files: [ 'ConwayGeomWasmNodeMT.js', 'ConwayGeomWasmNodeMT.wasm' ] } )
+    fs.writeFileSync( path.join( bundle, 'ConwayGeomWasmNodeMT.js' ), 'new' )
+    expect( inspectBundleDist( { sourceDir: source, bundleDir: bundle, examplesDir: examples } ) )
+        .toMatchObject( { status: 'stale', fatal: true, files: [ 'ConwayGeomWasmNodeMT.wasm' ] } )
+  } )
+
   test( 'an identical copy is ok', () => {
     fs.cpSync( source, bundle, { recursive: true } )
     expect( inspectBundleDist( { sourceDir: source, bundleDir: bundle, examplesDir: examples } ) )

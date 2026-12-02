@@ -653,7 +653,9 @@ function loadedArtifacts(exists, scope = LOADED_TARGETS) {
  * and `inspect` has already judged that directory against the submodule SHA.
  * A copy made before the marker existed, or by hand, is judged the same way.
  * Files only the source has (a variant built after the bundling) are not
- * stale: the bundle never loaded them.
+ * stale: the bundle never loaded them. The exceptions are the NodeMT pair the
+ * bundled CLI tools load and the missing half of a copied `.js`/`.wasm` pair:
+ * those mark a partial copy.
  *
  * @param {string} sourceDir
  * @param {string} bundleDir
@@ -678,6 +680,25 @@ function staleBundleFiles(sourceDir, bundleDir) {
     if (!fs.existsSync(source) ||
         fs.statSync(source).size !== fs.statSync(bundled).size ||
         !fs.readFileSync(source).equals(fs.readFileSync(bundled))) {
+      stale.push(name)
+    }
+  }
+
+  // A partial copy (`bundle-examples` interrupted inside its `cp -r`) has
+  // nothing to compare, so the loop above sees no mismatch. Require the NodeMT
+  // pair the bundled CLI tools load, and the other half of any `.js`/`.wasm`
+  // pair that was copied, whenever the source has it.
+  const required = new Set([`${GATED_TARGET}.js`, `${GATED_TARGET}.wasm`])
+  for (const name of fs.readdirSync(bundleDir)) {
+    const pair = name.match(/^(.*)\.(js|wasm)$/)
+    if (pair) {
+      required.add(`${pair[1]}.js`)
+      required.add(`${pair[1]}.wasm`)
+    }
+  }
+  for (const name of [...required].sort()) {
+    if (fs.existsSync(path.join(sourceDir, name)) &&
+        !fs.existsSync(path.join(bundleDir, name)) && !stale.includes(name)) {
       stale.push(name)
     }
   }
