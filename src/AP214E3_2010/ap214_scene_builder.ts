@@ -3,6 +3,7 @@ import { ConwayGeometry, GeometryObject, NativeTransform4x4, ParamsLocalPlacemen
 import { CanonicalMaterial } from '../core/canonical_material'
 import { CanonicalMesh, CanonicalMeshType } from '../core/canonical_mesh'
 import { Model } from '../core/model'
+import { NativeTransformScratch } from '../core/native_transform_scratch'
 import { PackedMesh } from '../core/packed_mesh'
 import { WalkableScene, SceneListener, SceneListenerOptions } from '../core/scene'
 import {
@@ -344,91 +345,99 @@ export class AP214SceneBuilder implements WalkableScene< StepEntityBase< EntityT
     const triangleMaps: TriangleElementMap[] = []
     const elementMap = new Map<number, number[]>()
      
-    for (const [_, nativeTransform, geometry, material, entity] of this.walk()) {
-      if (geometry.type === CanonicalMeshType.BUFFER_GEOMETRY) {
+    // applyTransform reads the matrix and keeps nothing, so one native
+    // serves every mesh (walks yield values, conway#817).
+    const scratch = new NativeTransformScratch( this.conwayGeometry )
 
-        const clonedGeometry = geometry.geometry.clone()
+    try {
+      for (const [absoluteTransform, geometry, material, entity] of this.walk()) {
+        if (geometry.type === CanonicalMeshType.BUFFER_GEOMETRY) {
 
-        if ( nativeTransform !== void 0 ) {
-          clonedGeometry.applyTransform(nativeTransform)
-        }
+          const clonedGeometry = geometry.geometry.clone()
 
-        const primitiveIndex = materialMap.get(material)
+          if ( absoluteTransform !== void 0 ) {
+            clonedGeometry.applyTransform(scratch.set(absoluteTransform))
+          }
 
-        if (primitiveIndex === void 0) {
+          const primitiveIndex = materialMap.get(material)
 
-          const triangleMap = new TriangleElementMap()
+          if (primitiveIndex === void 0) {
 
-          let materialIndex: number | undefined
+            const triangleMap = new TriangleElementMap()
 
-          if (material !== void 0) {
-            materialIndex = materials.length
-            materials.push(material)
+            let materialIndex: number | undefined
+
+            if (material !== void 0) {
+              materialIndex = materials.length
+              materials.push(material)
+            } else {
+              materialIndex = void 0
+            }
+
+            const entityLocalId = entity?.localID
+
+            triangleMap.addMappingRange(
+                0,
+               
+                Math.trunc(clonedGeometry.GetIndexDataSize() / 3),
+                entityLocalId ?? TriangleElementMap.NO_ELEMENT)
+
+            const newPrimitiveIndex = primitives.length
+
+            if (entityLocalId !== void 0) {
+
+              let currentPrimitives = elementMap.get(entityLocalId)
+
+              if (currentPrimitives === void 0) {
+
+                currentPrimitives = []
+                elementMap.set(entityLocalId, currentPrimitives)
+              }
+
+              if (!currentPrimitives.includes(newPrimitiveIndex)) {
+                currentPrimitives.push(newPrimitiveIndex)
+              }
+            }
+
+            materialMap.set(material, newPrimitiveIndex)
+
+            primitives.push([clonedGeometry, materialIndex])
+            triangleMaps.push(triangleMap)
+
           } else {
-            materialIndex = void 0
-          }
 
-          const entityLocalId = entity?.localID
+            const fullGeometry = primitives[primitiveIndex][0]
+            const triangleMap = triangleMaps[primitiveIndex]
 
-          triangleMap.addMappingRange(
-              0,
+            const entityLocalId = entity?.localID
+
+            triangleMap.addMappingRange(
+                triangleMap.size,
                
-              Math.trunc(clonedGeometry.GetIndexDataSize() / 3),
-              entityLocalId ?? TriangleElementMap.NO_ELEMENT)
+                triangleMap.size + Math.trunc(clonedGeometry.GetIndexDataSize() / 3),
+                entityLocalId ?? TriangleElementMap.NO_ELEMENT)
 
-          const newPrimitiveIndex = primitives.length
+            if (entityLocalId !== void 0) {
 
-          if (entityLocalId !== void 0) {
+              let currentPrimitives = elementMap.get(entityLocalId)
 
-            let currentPrimitives = elementMap.get(entityLocalId)
+              if (currentPrimitives === void 0) {
 
-            if (currentPrimitives === void 0) {
+                currentPrimitives = []
+                elementMap.set(entityLocalId, currentPrimitives)
+              }
 
-              currentPrimitives = []
-              elementMap.set(entityLocalId, currentPrimitives)
+              if (!currentPrimitives.includes(primitiveIndex)) {
+                currentPrimitives.push(primitiveIndex)
+              }
             }
 
-            if (!currentPrimitives.includes(newPrimitiveIndex)) {
-              currentPrimitives.push(newPrimitiveIndex)
-            }
+            fullGeometry.appendGeometry(clonedGeometry)
           }
-
-          materialMap.set(material, newPrimitiveIndex)
-
-          primitives.push([clonedGeometry, materialIndex])
-          triangleMaps.push(triangleMap)
-
-        } else {
-
-          const fullGeometry = primitives[primitiveIndex][0]
-          const triangleMap = triangleMaps[primitiveIndex]
-
-          const entityLocalId = entity?.localID
-
-          triangleMap.addMappingRange(
-              triangleMap.size,
-               
-              triangleMap.size + Math.trunc(clonedGeometry.GetIndexDataSize() / 3),
-              entityLocalId ?? TriangleElementMap.NO_ELEMENT)
-
-          if (entityLocalId !== void 0) {
-
-            let currentPrimitives = elementMap.get(entityLocalId)
-
-            if (currentPrimitives === void 0) {
-
-              currentPrimitives = []
-              elementMap.set(entityLocalId, currentPrimitives)
-            }
-
-            if (!currentPrimitives.includes(primitiveIndex)) {
-              currentPrimitives.push(primitiveIndex)
-            }
-          }
-
-          fullGeometry.appendGeometry(clonedGeometry)
         }
       }
+    } finally {
+      scratch.delete()
     }
 
     return new PackedMesh<AP214StepModel>(
@@ -452,13 +461,13 @@ export class AP214SceneBuilder implements WalkableScene< StepEntityBase< EntityT
   /**
    * Walk the current scene.
    *
-   * @yields Raw absolute matrix transform, the native absolute transform, the canonical mesh,
+   * @yields Raw absolute matrix transform (values, not a native: conway#817),
+   * the canonical mesh, the canonical material and the associated step
+   * element as it walks the hierarchy.
    * @param includeSpaces
-   * the canonical material and the associated step element as it walks the hierarchy.
    */
   public* walk(includeSpaces: boolean = false):
     IterableIterator<[readonly number[] | undefined,
-      NativeTransform4x4 | undefined,
       CanonicalMesh,
       CanonicalMaterial | undefined,
       StepEntityBase<EntityTypesAP214> | undefined]> {
@@ -486,7 +495,6 @@ export class AP214SceneBuilder implements WalkableScene< StepEntityBase< EntityT
 
         yield [
           parentNode?.absoluteTransform,
-          parentNode?.absoluteNativeTransform,
           geometry,
           material !== void 0 ? material[0] : void 0,
           node.relatedElementLocalId !== void 0 ?
@@ -498,7 +506,7 @@ export class AP214SceneBuilder implements WalkableScene< StepEntityBase< EntityT
 
   /**
    * Same as {@link walk}, but also yields each geometry instance's occurrence
-   * path (NAUO express ids) as a 6th element. Kept separate from `walk` (which
+   * path (NAUO express ids) as a 5th element. Kept separate from `walk` (which
    * satisfies the shared `WalkableScene` contract) so the AP214 shim can attach
    * per-instance occurrence identity to each emitted PlacedGeometry without
    * changing the interface every scene builder implements.
@@ -508,7 +516,6 @@ export class AP214SceneBuilder implements WalkableScene< StepEntityBase< EntityT
    */
   public* walkWithOccurrence(includeSpaces: boolean = false):
     IterableIterator<[readonly number[] | undefined,
-      NativeTransform4x4 | undefined,
       CanonicalMesh,
       CanonicalMaterial | undefined,
       StepEntityBase<EntityTypesAP214> | undefined,
@@ -531,7 +538,6 @@ export class AP214SceneBuilder implements WalkableScene< StepEntityBase< EntityT
 
         yield [
           parentNode?.absoluteTransform,
-          parentNode?.absoluteNativeTransform,
           geometry,
           material !== void 0 ? material[0] : void 0,
           node.relatedElementLocalId !== void 0 ?

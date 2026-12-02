@@ -238,7 +238,7 @@ built `compiled/` and a fresh `Dist/` for the variant it runs (checked through
   **coincident placements**: one item placed twice under the same transform.
   They stay in the totals, because the totals are what conway produced, and their
   area is given so a reader can subtract it. The owner element (walk entry
-  [4]) and occurrence path (entry [5], from `walkWithOccurrence()`) split them:
+  [3]) and occurrence path (entry [4], from `walkWithOccurrence()`) split them:
   - `coincident_occurrences` (+ `_area_mm2`): same owner, different occurrence
     path. Two assembly occurrences of one part at one place. **Model content**:
     OCCT and SMLib count it too. Do not subtract it.

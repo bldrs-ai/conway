@@ -402,7 +402,7 @@ describe( 'an eligible IFC4X3 file renders through ConwayModelLoader', () => {
 
     const products = new Set< number >()
 
-    for ( const [ , , , , entity ] of ( scene as WalkableScene< StepEntityBase< number > > ).walk() ) {
+    for ( const [ , , , entity ] of ( scene as WalkableScene< StepEntityBase< number > > ).walk() ) {
       products.add( entity!.expressID! )
     }
 

@@ -254,7 +254,7 @@ export interface PreviewPrefixGeneration {
 
   /** Scene the capture walks (canonical placed-instance tuples — the
    * exact tuple shape is schema-specific; the capture narrows it). A
-   * schema with occurrence identity yields the occurrence path as a 6th
+   * schema with occurrence identity yields the occurrence path as a 5th
    * tuple element (AP214SceneBuilder.walkWithOccurrence); the capture
    * copies it onto the payload when present. */
   scene: { walk(): IterableIterator<unknown> }
@@ -2073,9 +2073,9 @@ export class StreamedPreviewChannel<TSource = Uint8Array> {
 
     let emitted = 0
 
+    // The placement comes as values, not a native (conway#817).
     type WalkTuple = [
-      unknown,
-      { getValues(): number[] | Float32Array | Float64Array } | undefined,
+      ArrayLike< number > | undefined,
       {
         type: number,
         temporary?: boolean,
@@ -2094,13 +2094,13 @@ export class StreamedPreviewChannel<TSource = Uint8Array> {
       CanonicalMaterial | undefined,
       { localID?: number, expressID?: number } | undefined,
       // Present only from a scene that walks with occurrence identity
-      // (AP214's walkWithOccurrence); IFC's 5-tuple leaves it undefined.
+      // (AP214's walkWithOccurrence); IFC's 4-tuple leaves it undefined.
       ( readonly number[] | undefined )?,
     ]
 
     for (const walked of scene.walk()) {
 
-      const [, nativeTransform, geometry, material, entity, occurrencePath] =
+      const [absoluteTransform, geometry, material, entity, occurrencePath] =
         walked as WalkTuple
 
       if (entity?.localID === void 0 || entity.expressID === void 0) {
@@ -2150,7 +2150,7 @@ export class StreamedPreviewChannel<TSource = Uint8Array> {
       // Full-precision float64 placement straight from the wasm boundary
       // (glm::dmat4) — never truncated through a gl-matrix Float32Array;
       // the recentre math runs in double precision (see coordination_f64).
-      const geometryTransform = nativeTransform?.getValues()
+      const geometryTransform = absoluteTransform
 
       if (this.coordinationMatrix === void 0 && this.coordinateToOrigin) {
         this.coordinationMatrix = deriveCoordinationF64(

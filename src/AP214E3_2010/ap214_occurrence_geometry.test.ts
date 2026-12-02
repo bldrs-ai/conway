@@ -142,7 +142,7 @@ describe( 'AP214 as1-oc-214 occurrence geometry', () => {
 
     let rodGeometry: any
 
-    for ( const [ , , mesh, , , occ ] of scene.walkWithOccurrence() ) {
+    for ( const [ , mesh, , , occ ] of scene.walkWithOccurrence() ) {
       if ( occ.length === 2 && occ[ 0 ] === rodAssemblyNauo && occ[ 1 ] === rodNauo ) {
         rodGeometry = ( mesh as any ).geometry
         break

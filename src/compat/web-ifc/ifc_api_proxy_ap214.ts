@@ -2169,7 +2169,7 @@ export class IfcApiProxyAP214 implements IfcApiModelPassthrough {
    * Walk the scene and emit every not-yet-captured placed instance as
    * per-entity DELTA FlatMeshes — the incremental core of
    * streamAllMeshes with identical placed-geometry math (bare
-   * coordination x nativeTransform composition, occurrence paths),
+   * coordination x absoluteTransform composition, occurrence paths),
    * processed in walk order exactly once per instance. The shared
    * meshMap accumulates each entity's FULL vector so getFlatMesh stays
    * whole-model correct — unless `retain` is off, which is the
@@ -2204,8 +2204,7 @@ export class IfcApiProxyAP214 implements IfcApiModelPassthrough {
     const deltas = new Map<number, PlacedGeometry[]>()
     const deltaExpressIDs = new Map<number, number>()
 
-    // eslint-disable-next-line no-unused-vars
-    for (const [_, nativeTransform, geometry, material, entity, occurrencePath]
+    for (const [absoluteTransform, geometry, material, entity, occurrencePath]
       of scene.walkWithOccurrence()) {
 
       if (entity?.localID === void 0 || entity.expressID === void 0) {
@@ -2249,7 +2248,7 @@ export class IfcApiProxyAP214 implements IfcApiModelPassthrough {
       // Full-precision float64 placement straight from the wasm boundary
       // (glm::dmat4) — never truncated through a gl-matrix Float32Array;
       // the recentre math runs in double precision (see coordination_f64).
-      const geometryTransform = nativeTransform?.getValues()
+      const geometryTransform = absoluteTransform
 
       if (!this._isCoordinated && this.settings?.COORDINATE_TO_ORIGIN) {
 
@@ -2589,8 +2588,7 @@ export class IfcApiProxyAP214 implements IfcApiModelPassthrough {
 
     let coordinationMatrix: ArrayLike<number> = this.classicCoordinationSeed_()
 
-    // eslint-disable-next-line no-unused-vars
-    for (const [_, nativeTransform, geometry, material, entity, occurrencePath]
+    for (const [absoluteTransform, geometry, material, entity, occurrencePath]
       of scene.walkWithOccurrence()) {
 
       if (geometry.type === CanonicalMeshType.BUFFER_GEOMETRY && !geometry.temporary) {
@@ -2620,7 +2618,7 @@ export class IfcApiProxyAP214 implements IfcApiModelPassthrough {
         // Full-precision float64 placement straight from the wasm boundary
         // (glm::dmat4) — never truncated through a gl-matrix Float32Array;
         // the recentre math runs in double precision (see coordination_f64).
-        const geometryTransform = nativeTransform?.getValues()
+        const geometryTransform = absoluteTransform
 
         if (!this._isCoordinated && this.settings?.COORDINATE_TO_ORIGIN) {
           coordinationMatrix = deriveCoordinationF64(
@@ -2635,8 +2633,8 @@ export class IfcApiProxyAP214 implements IfcApiModelPassthrough {
         }
 
         // Compose the world transform from the engine's scene transform
-        // (nativeTransform). Geometry vertices stay in their source-unit local
-        // space; nativeTransform maps them to metre world space — the same
+        // (absoluteTransform). Geometry vertices stay in their source-unit local
+        // space; absoluteTransform maps them to metre world space — the same
         // bare composition the native consumer geometry_aggregator uses. The
         // per-leaf geometry.normalize() recenter was removed: AP214
         // instances/mapped-items share one geometry buffer, so normalize()
@@ -2773,8 +2771,7 @@ export class IfcApiProxyAP214 implements IfcApiModelPassthrough {
 
     let coordinationMatrix: ArrayLike<number> = this.classicCoordinationSeed_()
 
-    // eslint-disable-next-line no-unused-vars
-    for (const [_, nativeTransform, geometry, material, entity, occurrencePath]
+    for (const [absoluteTransform, geometry, material, entity, occurrencePath]
       of scene.walkWithOccurrence()) {
 
       if (geometry.type === CanonicalMeshType.BUFFER_GEOMETRY && !geometry.temporary) {
@@ -2804,7 +2801,7 @@ export class IfcApiProxyAP214 implements IfcApiModelPassthrough {
         // Full-precision float64 placement straight from the wasm boundary
         // (glm::dmat4) — never truncated through a gl-matrix Float32Array;
         // the recentre math runs in double precision (see coordination_f64).
-        const geometryTransform = nativeTransform?.getValues()
+        const geometryTransform = absoluteTransform
 
         if (!this._isCoordinated && this.settings?.COORDINATE_TO_ORIGIN) {
           Logger.info('Setting up coordinationMatrix')
@@ -2817,8 +2814,8 @@ export class IfcApiProxyAP214 implements IfcApiModelPassthrough {
         }
 
         // Compose the world transform from the engine's scene transform
-        // (nativeTransform). Geometry vertices stay in their source-unit local
-        // space; nativeTransform maps them to metre world space — the same
+        // (absoluteTransform). Geometry vertices stay in their source-unit local
+        // space; absoluteTransform maps them to metre world space — the same
         // bare composition the native consumer geometry_aggregator uses. The
         // per-leaf geometry.normalize() recenter was removed: AP214
         // instances/mapped-items share one geometry buffer, so normalize()

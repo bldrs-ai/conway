@@ -1,6 +1,4 @@
-import { NativeTransform4x4 } from '../../dependencies/conway-geom'
 import { Model } from './model'
-import { ReadonlyUint32Array } from './readonly_typed_array'
 
 
  
@@ -40,7 +38,20 @@ export interface SceneNodeModelBase {
 }
 
 
-/** A transform scene node */
+/**
+ * A placement's absolute transform as handed out by a scene: 16 doubles,
+ * column-major (OpenGL convention). An IFC scene hands out a view into its
+ * transform column (conway#817), so copy it to keep it.
+ */
+export type SceneAbsoluteTransform = Float64Array | ReadonlyArray< number >
+
+/**
+ * A transform scene node.
+ *
+ * Carries no native matrix (conway#817): scenes no longer keep one per
+ * node. A caller that needs a native loads `absoluteTransform` into one,
+ * e.g. a NativeTransformScratch.
+ */
 export interface SceneNodeTransform extends SceneNodeModelBase {
 
   /**
@@ -56,7 +67,7 @@ export interface SceneNodeTransform extends SceneNodeModelBase {
   /**
    * The absolute (non-relative) transform of this as a 4x4 matrix in OpenGL convention
    */
-  readonly absoluteTransform: Float64Array | Float32Array | ReadonlyArray<number>
+  readonly absoluteTransform: SceneAbsoluteTransform
 
   /**
    * The local id of the matching entity in the model of this.
@@ -69,34 +80,10 @@ export interface SceneNodeTransform extends SceneNodeModelBase {
   readonly index: number
 
   /**
-   * Native transform relative to the parent transform,
-   * or whole model transform if this has no parent.
-   */
-  readonly nativeTransform: NativeTransform4x4
-
-  /**
-   * Transform object on the natative heap absolute to the model (i.e.
-   * concatenating all the parents
-   */
-  readonly absoluteNativeTransform: NativeTransform4x4
-
-  /**
    * The index of the parent scene node of this, will always be a
    * transform node or undefined.
    */
   readonly parentIndex?: number
-
-  /**
-   * 4x4 transform matrix, stored in OpenGL Convention.
-   *
-   * If none is found, the identity transform is assumed
-   */
-  readonly transform: Float64Array | Float32Array | ReadonlyArray< number >
-
-  /**
-   * The current children of this node.
-   */
-  readonly children: ReadonlyUint32Array | ReadonlyArray< number >
 }
 
 export interface SceneNodeGeometry extends SceneNodeModelBase {

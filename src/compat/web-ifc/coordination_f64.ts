@@ -14,7 +14,8 @@
  * The native placement crosses the wasm boundary as `glm::dmat4` and the
  * reference point as `glm::dvec3` — both full float64 (see
  * conway-api.cpp `getMatrixValues4x4` / the `glmdVec3` value object), so
- * `nativeTransform.getValues()` and `geometry.getPoint()` deliver doubles.
+ * a scene walk's transform (those doubles, kept in a `Float64Array` column,
+ * conway#817) and `geometry.getPoint()` deliver doubles.
  * Feeding those doubles straight through a double-precision composition
  * (rather than gl-matrix's float32 path, and without the intermediate
  * `mat4.fromValues` truncation to `Float32Array`) fully recovers the
