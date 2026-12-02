@@ -28,6 +28,23 @@ builds. To explicitly refresh, run `yarn wasm-prebuilt --force`, then
 the same freshness check. A pin does not override compatibility with the
 checked-out conway-geom revision.
 
+### Conway's own tools
+
+After a pull, `yarn setup` leaves them ready; use them in sessions rather than
+ad-hoc scripts (they are the paths the regression suite exercises).
+
+```
+yarn cli  [-g] [--maxchunk <MiB>] model.ifc    # IFC CLI  (ifc_command_line_main)
+yarn step [-g] [--maxchunk <MiB>] model.step   # STEP CLI (ap214_command_line_main)
+node scripts/debug/model_report.mjs model.step # see scripts/debug/README.md
+```
+
+`yarn cli` / `yarn step` run the unbundled `compiled/` mains. The esbuild
+bundles (`yarn browser`, `yarn validator`, the published `bin`) come only from
+`yarn bundle-examples`, which also copies the wasm to `compiled/Dist`;
+`yarn check-wasm-fresh` errors when that copy differs and a bundle exists
+(conway#836), so re-run `yarn bundle-examples` before using a bundled tool.
+
 To build, run `yarn build-codex-node`. To test, run `yarn test`. If only
 making changes to the TypeScript code in conway, you can run `yarn
 build-incremental`. If making changes to conway-geom, you need to run a

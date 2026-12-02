@@ -57,8 +57,7 @@ showed one product and its meshes looked fine
 (test-models-private#98 / conway#628).
 
 To see it, export a GLB and rasterize it. The CLI mains take the model
-directly; `yarn cli` / `yarn step` are the same entry points bundled, and
-need `yarn bundle-examples` first.
+directly; `yarn cli` / `yarn step` run those same mains (no bundle step).
 
 ```
 STEP=compiled/src/AP214E3_2010/ap214_command_line_main.js   # IFC: compiled/src/ifc/ifc_command_line_main.js

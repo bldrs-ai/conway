@@ -99,6 +99,47 @@ const DIST_TARGETS = [
   path.join(REPO_ROOT, 'dependencies', 'conway-geom', 'Dist'),
 ]
 
+/**
+ * The copy `yarn bundle-examples` makes (`shx cp -r dependencies/conway-geom/Dist
+ * compiled/`). The esbuild bundles (`compiled/examples/*-bundled.cjs`, the
+ * published `bin` entries, `yarn browser`, `yarn validator`) load their wasm
+ * from here, NOT from the two `DIST_TARGETS`, and nothing but `bundle-examples`
+ * writes it. It is absent on a checkout that never bundled; `yarn cli` and
+ * `yarn step` no longer use it (conway#836). Kept out of `DIST_TARGETS` on
+ * purpose: those are judged by marker and mirrored by `fetch-prebuilt-wasm`
+ * unconditionally, this one only when it already exists and by content.
+ */
+const BUNDLE_DIST = path.join(REPO_ROOT, 'compiled', 'Dist')
+
+/**
+ * The three paths `inspectBundleDist` reads, under `root`. `CONWAY_BUNDLE_ROOT`
+ * moves them all to a temp layout so a test can stage a stale `compiled/Dist`
+ * without touching the real one (which `ifc_direct_parse_schema_gates.test.ts`
+ * rewrites on every `yarn test`, in a parallel Jest worker).
+ *
+ * @param {string} [root]
+ * @return {{sourceDir: string, bundleDir: string, examplesDir: string}}
+ */
+function bundlePaths(root = process.env.CONWAY_BUNDLE_ROOT || REPO_ROOT) {
+  return {
+    sourceDir: path.join(root, 'dependencies', 'conway-geom', 'Dist'),
+    bundleDir: path.join(root, 'compiled', 'Dist'),
+    examplesDir: path.join(root, 'compiled', 'examples'),
+  }
+}
+
+/**
+ * @param {string} examplesDir
+ * @return {boolean} whether any esbuild bundle (`*-bundled.cjs`) exists to run
+ */
+function bundlesPresent(examplesDir) {
+  try {
+    return fs.readdirSync(examplesDir).some((name) => name.endsWith('-bundled.cjs'))
+  } catch {
+    return false
+  }
+}
+
 const MARKER_NAME = '.wasm-provenance.json'
 
 const GATED_TARGET = 'ConwayGeomWasmNodeMT'
@@ -605,6 +646,125 @@ function loadedArtifacts(exists, scope = LOADED_TARGETS) {
 
 
 /**
+ * Files of `bundleDir` that differ from, or are missing in, `sourceDir`.
+ *
+ * Content, not a marker: `bundle-examples` is a plain `cp -r`, so the copy is
+ * correct exactly when it is byte-identical to `dependencies/conway-geom/Dist`,
+ * and `inspect` has already judged that directory against the submodule SHA.
+ * A copy made before the marker existed, or by hand, is judged the same way.
+ * Files only the source has (a variant built after the bundling) are not
+ * stale: the bundle never loaded them. The exceptions are the NodeMT pair the
+ * bundled CLI tools load and the missing half of a copied `.js`/`.wasm` pair:
+ * those mark a partial copy.
+ *
+ * @param {string} sourceDir
+ * @param {string} bundleDir
+ * @return {string[]} names of the stale files; empty when the copy is current
+ */
+function staleBundleFiles(sourceDir, bundleDir) {
+  const stale = []
+
+  for (const name of fs.readdirSync(bundleDir)) {
+    if (name === MARKER_NAME) {
+      continue
+    }
+
+    const source = path.join(sourceDir, name)
+    const bundled = path.join(bundleDir, name)
+
+    if (!fs.statSync(bundled).isFile()) {
+      continue
+    }
+
+    // Size first: it settles the common mismatch without reading either file.
+    if (!fs.existsSync(source) ||
+        fs.statSync(source).size !== fs.statSync(bundled).size ||
+        !fs.readFileSync(source).equals(fs.readFileSync(bundled))) {
+      stale.push(name)
+    }
+  }
+
+  // A partial copy (`bundle-examples` interrupted inside its `cp -r`) has
+  // nothing to compare, so the loop above sees no mismatch. Require the NodeMT
+  // pair the bundled CLI tools load, and the other half of any `.js`/`.wasm`
+  // pair that was copied, whenever the source has it.
+  const required = new Set([`${GATED_TARGET}.js`, `${GATED_TARGET}.wasm`])
+  for (const name of fs.readdirSync(bundleDir)) {
+    const pair = name.match(/^(.*)\.(js|wasm)$/)
+    if (pair) {
+      required.add(`${pair[1]}.js`)
+      required.add(`${pair[1]}.wasm`)
+    }
+  }
+  // The NodeMT pair is required even when the source lacks it too (a broken
+  // source build copied as-is): the bundles cannot initialize without it.
+  const nodeMt = new Set([`${GATED_TARGET}.js`, `${GATED_TARGET}.wasm`])
+  for (const name of [...required].sort()) {
+    if ((nodeMt.has(name) || fs.existsSync(path.join(sourceDir, name))) &&
+        !fs.existsSync(path.join(bundleDir, name)) && !stale.includes(name)) {
+      stale.push(name)
+    }
+  }
+
+  return stale
+}
+
+
+/**
+ * Whether `compiled/Dist` (see `BUNDLE_DIST`) is a current copy of the source
+ * Dist. Silent when it does not exist and no bundle does either; a bundle
+ * without it is fatal.
+ *
+ * Stale is fatal only when a bundle exists in `compiled/examples` to run from
+ * it. `yarn test` recreates `compiled/Dist` (and the bundles) as a side effect,
+ * so the directory alone proves nothing, and a partial local wasm rebuild must
+ * not fail `yarn setup` over files only bundled tools use; without a bundle it
+ * is a warning.
+ *
+ * @param {{sourceDir?: string, bundleDir?: string, examplesDir?: string}} [options]
+ *   overridable for tests; the defaults follow `CONWAY_BUNDLE_ROOT`
+ * @return {{status: 'absent'|'ok'|'stale', fatal: boolean, message: string,
+ *   remedy: string|null, files: string[]}}
+ */
+function inspectBundleDist(options = {}) {
+  const defaults = bundlePaths()
+  const {sourceDir = defaults.sourceDir, bundleDir = defaults.bundleDir,
+    examplesDir = defaults.examplesDir} = options
+
+  if (!fs.existsSync(bundleDir)) {
+    // A bundle without its Dist (e.g. `bundle-examples` interrupted between
+    // its `rm` and `cp`) is still a runnable entry point that fails at wasm
+    // init, so that case is as fatal as a stale copy.
+    if (bundlesPresent(examplesDir)) {
+      return {status: 'stale', fatal: true,
+        message: 'compiled/Dist does not exist but compiled/examples has bundled tools that load wasm from it',
+        remedy: 'yarn bundle-examples (rebundles and recopies Dist); `yarn cli` and `yarn step` do not use it',
+        files: []}
+    }
+    return {status: 'absent', fatal: false, message: 'compiled/Dist does not exist',
+      remedy: null, files: []}
+  }
+
+  const files = staleBundleFiles(sourceDir, bundleDir)
+  const rel = 'compiled/Dist'
+
+  if (files.length === 0) {
+    return {status: 'ok', fatal: false, message: `${rel} matches ${'dependencies/conway-geom/Dist'}`,
+      remedy: null, files}
+  }
+
+  return {
+    status: 'stale',
+    fatal: bundlesPresent(examplesDir),
+    message: `${rel} differs from ${'dependencies/conway-geom/Dist'} (${files.join(', ')}); the ` +
+      'bundled tools (yarn browser, yarn validator, the published bin entries) load wasm from it',
+    remedy: 'yarn bundle-examples (rebundles and recopies Dist); `yarn cli` and `yarn step` do not use it',
+    files,
+  }
+}
+
+
+/**
  * Gather the facts from disk and git, then `classifyAll` them.
  *
  * Unscoped by default (Jest, `check-wasm-fresh`, `precommit`: both loaded
@@ -643,6 +803,11 @@ module.exports = {
   MARKER_NAME,
   SENTINEL,
   inspect,
+  inspectBundleDist,
+  bundlePaths,
+  bundlesPresent,
+  staleBundleFiles,
+  BUNDLE_DIST,
   loadedArtifacts,
   readMarker,
   shaForPackageVersion,
