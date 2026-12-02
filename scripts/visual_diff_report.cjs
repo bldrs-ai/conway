@@ -45,6 +45,8 @@ const { execFile, execFileSync } = require('child_process')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+// The renderer the report shells out to; required only for its chunk order.
+const { sortChunkPaths } = require('./render_glb.cjs')
 
 function parseArgs() {
   const args = process.argv.slice(2)
@@ -170,10 +172,12 @@ function exportGlb(packageRoot, modelPath, scratchDir, timeoutMs) {
                   (diagnostic ? `; ${diagnostic}` : '')
             }
           }
-          const glbs = fs.readdirSync(scratchDir)
+          // Natural order, not lexical: `model_10.glb` after `model_2.glb`.
+          // render_glb re-sorts the same way, so this is for the report's
+          // own consistency; see compareChunkPaths.
+          const glbs = sortChunkPaths(fs.readdirSync(scratchDir)
               .filter((f) => f.endsWith('.glb') && !f.includes('draco'))
-              .map((f) => path.join(scratchDir, f))
-              .sort()
+              .map((f) => path.join(scratchDir, f)))
           resolve({ glbs, diagnostic, seconds: (Date.now() - started) / 1000 })
         },
     )
