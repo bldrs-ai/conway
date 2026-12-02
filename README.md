@@ -115,42 +115,29 @@ conway -g [ifc file path]
 
 ### CLI Geometry Output Options
 
-You can now output various geometry formats using the CLI:
+`-g` (`--geometry`) writes one file next to the model: `<model>.glb`,
+Draco-compressed, which is what Share serves. The IFC CLI (`conway`) and
+the STEP CLI take the same flags:
 
 ```bash
-conway [ifc file path] [options]
+conway index.ifc -g                       # index.glb, Draco
+conway index.ifc -g --no-draco            # index.glb, uncompressed
+conway index.ifc -g --gltf                # index.glb + index.gltf/index.bin, all Draco
+conway index.ifc -g --gltf --no-glb       # glTF only
+conway index.ifc -g --nooutput            # geometry processing, no files
 ```
 
-**Examples:**
-- Output all geometry (default GLTF + GLB):
-  ```bash
-  conway index.ifc --geometry
-  ```
-- Output only GLTF:
-  ```bash
-  conway index.ifc --geometry --gltf
-  ```
-- Output only GLB:
-  ```bash
-  conway index.ifc --geometry --glb
-  ```
-- Output GLTF with Draco compression:
-  ```bash
-  conway index.ifc --geometry --gltf-draco
-  ```
-- Output GLB with Draco compression:
-  ```bash
-  conway index.ifc --geometry --glb-draco
-  ```
-- Run geometry processing without saving output files:
-  ```bash
-  conway index.ifc --geometry --nooutput
-  ```
+A model larger than `--maxchunk` (megabytes of geometry allocation; IFC
+default 1024, STEP 128) is written as several chunks: `<model>.glb`,
+`<model>_1.glb`, `<model>_2.glb`, ... (unpadded). Together they are the
+whole model, so render or load all of them.
 
-You can also combine flags as needed. For example:
-```bash
-conway index.ifc --geometry --gltf-draco --glb-draco
-```
+Before this naming, `-g` wrote four outputs, `<model>_test0.glb`,
+`<model>_test_draco0.glb`, `<model>0.gltf` and `<model>_draco0.gltf`. Those
+names are gone, but `--no-draco` writes the same bytes as `_test0.glb` and
+the default writes the same bytes as `_test_draco0.glb`. The old
+`--glb-draco` and `--gltf-draco` flags are gone: use `--draco`, which is
+the default. `--glb` is now on by default.
 
 Run `conway --help` for the full list of available flags and options.
 

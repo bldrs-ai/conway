@@ -17,7 +17,7 @@
  * where <in> / <before> / <after> is one of:
  *
  *   a path                  "model.glb", or "Wiesenplatz 7, 4057 Basel.glb"
- *   a comma-joined list     "model_test0.glb,model_test1.glb"
+ *   a comma-joined list     "model.glb,model_1.glb"
  *   a JSON array           '["a b, c.glb","d.glb"]'
  *
  * Chunk lists exist because conway's CLI splits large models across files

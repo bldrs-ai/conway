@@ -7,7 +7,7 @@ import IfcStepParser from '../ifc/ifc_step_parser'
 import ParsingBuffer from '../parsing/parsing_buffer'
 import { ParseResult } from '../step/parsing/step_parser'
 import GeometryAggregator from './geometry_aggregator'
-import GeometryConvertor, { writeGltfOutputs } from './geometry_convertor'
+import GeometryConvertor, { modelChunkUri, writeGltfOutputs } from './geometry_convertor'
 import {
   GLTF_EXPORT_FORMATS,
   GltfExportFormat,
@@ -278,6 +278,35 @@ describe( 'exportGltf on a scene with no geometry', () => {
     // Complete, not the indeterminate `[...]` of a stage with no total.
     expect( log.currentLine() ).toMatch( /^Aggregate \[0%\.+100%\]/ )
     expect( log.closeCurrentStage() ).toMatch( /^Aggregate: / )
+  } )
+} )
+
+describe( 'exportGltf chunk naming', () => {
+
+  test( 'modelChunkUri renames the chunks and leaves every GLB byte alone', () => {
+
+    const hashes = ( chunkUri?: typeof modelChunkUri ) => {
+      const files: [string, string][] = []
+
+      const result = exportGltf( conwayGeometry, extraction!.scene, {
+        maxGeometrySize: ONE_BYTE,
+        targets: [ { format: 'glbDraco', fileUri: 'm', label: 'GLB Draco', chunkUri } ],
+        write: ( uri, bytes ) =>
+          files.push( [ uri, createHash( 'sha256' ).update( bytes ).digest( 'hex' ) ] ),
+        logError: () => void 0,
+      } )
+
+      expect( result.chunkCount ).toBeGreaterThan( 1 )
+
+      return files
+    }
+
+    const indexed = hashes()
+    const named = hashes( modelChunkUri )
+
+    expect( named.map( ( [uri] ) => uri ) )
+        .toEqual( named.map( ( _file, index ) => `${modelChunkUri( 'm', index )}.glb` ) )
+    expect( named.map( ( [, hash] ) => hash ) ).toEqual( indexed.map( ( [, hash] ) => hash ) )
   } )
 } )
 

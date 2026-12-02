@@ -63,12 +63,14 @@ need `yarn bundle-examples` first.
 ```
 STEP=compiled/src/AP214E3_2010/ap214_command_line_main.js   # IFC: compiled/src/ifc/ifc_command_line_main.js
 
-node $STEP Right_Hand.step -g          # writes Right_Hand_test0.glb (+ gltf, draco) to cwd
-node scripts/render_glb.cjs Right_Hand_test0.glb hand.png
+node $STEP Right_Hand.step -g --no-draco   # writes Right_Hand.glb next to the model
+node scripts/render_glb.cjs Right_Hand.glb hand.png
 ```
 
-Large models split across several chunk files (`..._test0.glb`,
-`..._test1.glb`, ...); pass them comma-separated, because rendering only
+`--no-draco` because `-g` alone writes a Draco-compressed GLB, and Draco is
+lossy: render the uncompressed one when you are judging geometry. Large
+models split across several chunk files (`Right_Hand.glb`,
+`Right_Hand_1.glb`, ...); pass them comma-separated, because rendering only
 the first chunk silently drops the rest of the model.
 
 `render_glb.cjs` also takes `--pair before.glb after.glb outPrefix`, which
