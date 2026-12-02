@@ -286,6 +286,50 @@ describe( 'writeGltfOutputs', () => {
   } )
 } )
 
+describe( 'writeGltfOutputs onChunkDone (export progress)', () => {
+
+  test( 'reports each chunk once it is written and deleted, a failed one too', () => {
+
+    const log: string[] = []
+
+    const failures = writeGltfOutputs(
+        [
+          fakeOutput( 'a', log, [ [ 1 ] ] ),
+          fakeOutput( 'bad', log ),
+          fakeOutput( 'c', log, [ [ 2 ], [ 3 ] ] ),
+        ],
+        'GLB',
+        ( uri ) => log.push( `write ${uri}` ),
+        () => void 0,
+        ( chunkIndex ) => log.push( `done ${chunkIndex}` ) )
+
+    expect( failures ).toBe( 1 )
+    expect( log ).toEqual( [
+      'write a.0', 'delete a', 'done 0',
+      'delete bad', 'done 1',
+      'write c.0', 'write c.1', 'delete c', 'done 2',
+    ] )
+  } )
+
+  test( 'does not report a chunk whose handling threw out of the loop', () => {
+
+    const log: string[] = []
+
+    expect( () => writeGltfOutputs(
+        [ fakeOutput( 'a', log, [ [ 1 ] ] ) ],
+        'GLB',
+        () => {
+          throw new Error( 'EACCES' )
+        },
+        () => {
+          throw new Error( 'logger down' )
+        },
+        ( chunkIndex ) => log.push( `done ${chunkIndex}` ) ) ).toThrow( 'logger down' )
+
+    expect( log ).toEqual( [ 'delete a' ] )
+  } )
+} )
+
 describe( 'writeGltfOutputs lifetime contract (conway-geom#227 review)', () => {
 
   test( 'deletes the output when an error escapes the loop', () => {

@@ -16,6 +16,7 @@ export { CanonicalMeshType } from './core/canonical_mesh'
 export { CanonicalMaterial } from './core/canonical_material'
 export { ExtractResult } from './core/shared_constants'
 export {
+  ExportProgressPhase,
   ProgressEvent,
   ProgressCallback,
   ProgressPhase,
@@ -25,6 +26,14 @@ export {
   yieldToEventLoop,
 } from './core/progress'
 export { ModelLoadOptions } from './loaders/conway_model_loader'
+export {
+  GLTF_EXPORT_FORMATS,
+  GltfExportFormat,
+  GltfExportOptions,
+  GltfExportResult,
+  GltfExportTarget,
+  exportGltf,
+} from './core/gltf_export'
 export {
   DemandPrepYieldLike,
   LoadLogAccumulator,

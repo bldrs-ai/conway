@@ -12,7 +12,23 @@ import Memory from '../memory/memory'
  * per-product TS loop, so a hang localizes to one product.
  */
 export type ProgressPhase =
-  'headerParse' | 'dataParse' | 'geometry' | 'sceneBuild' | 'serialize'
+  'headerParse' | 'dataParse' | 'geometry' | 'sceneBuild' | 'serialize' |
+  ExportProgressPhase
+
+/**
+ * The phases of a glTF / GLB export (core/gltf_export.ts), after a load.
+ *
+ * Aggregation first, then one phase per output format rather than one
+ * 'serialize' phase over all of them: the formats cost very different
+ * amounts (on D3D224 each Draco format took ~11x as long as the plain GLB),
+ * so a single bar would crawl through the Draco formats and jump through the
+ * rest, and a per-format line is what says where an export's time went.
+ *
+ * 'serialize' itself stays in the union for consumers that still name it
+ * (Share's load-log taxonomy lists it), but the CLIs no longer emit it.
+ */
+export type ExportProgressPhase =
+  'exportAggregate' | 'exportGlb' | 'exportGlbDraco' | 'exportGltf' | 'exportGltfDraco'
 
 export type ProgressUnit = 'bytes' | 'elements' | 'products' | 'meshes' | 'chunks'
 

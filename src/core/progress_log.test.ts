@@ -73,6 +73,24 @@ describe( 'stageLabel', () => {
 
 describe( 'LoadLogAccumulator', () => {
 
+  test( 'a known total of zero is complete, an absent total indeterminate', () => {
+
+    const log = new LoadLogAccumulator()
+
+    log.onProgress( { phase: 'exportAggregate', completed: 0, elapsedMs: 0 } )
+    expect( log.currentLine() ).toMatch( /^Aggregate \[\.\.\.\]/ )
+
+    log.onProgress( { phase: 'exportAggregate', completed: 0, total: 0, elapsedMs: 1 } )
+    expect( log.currentLine() ).toMatch( /^Aggregate \[0%\.+100%\]/ )
+  } )
+
+  test( 'labels the export phases', () => {
+
+    expect( [ 'exportAggregate', 'exportGlb', 'exportGlbDraco', 'exportGltf', 'exportGltfDraco' ]
+        .map( stageLabel ) ).toEqual(
+        [ 'Aggregate', 'Export GLB', 'Export GLB Draco', 'Export glTF', 'Export glTF Draco' ] )
+  } )
+
   test( 'a completed stage drops its bar and owns the gap until the next begins', () => {
 
     const log = new LoadLogAccumulator()

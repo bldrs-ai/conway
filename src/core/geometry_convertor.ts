@@ -194,21 +194,30 @@ export default class GeometryConvertor {
  * @param write Writes one buffer synchronously; the view is only valid
  * during the call.
  * @param logError Receives each failure message.
+ * @param onChunkDone Called with each output's index once it has been
+ * written (or has failed) and deleted, so a progress report counts a chunk
+ * only when its bytes are on their way out. Not called for an output whose
+ * handling threw out of the loop.
  * @return The number of failures (unsuccessful chunks plus failed writes).
  */
 export function writeGltfOutputs(
     outputs: Iterable< GltfOutput >,
     label: string,
     write: ( uri: string, bytes: Uint8Array ) => void,
-    logError: ( message: string ) => void ): number {
+    logError: ( message: string ) => void,
+    onChunkDone?: ( chunkIndex: number ) => void ): number {
 
   let failures = 0
+  let chunkIndex = 0
 
   for ( const output of outputs ) {
+    let handled = false
+
     try {
       if ( !output.success() ) {
         logError( `${label} generation unsuccessful` )
         ++failures
+        handled = true
         continue
       }
 
@@ -233,8 +242,19 @@ export function writeGltfOutputs(
           ++failures
         }
       }
+
+      handled = true
     } finally {
       output.delete()
+
+      // In the finally so the `continue` above still reports, but only when
+      // the body finished: a progress tick must not run, or throw, while an
+      // error is propagating.
+      if ( handled ) {
+        onChunkDone?.( chunkIndex )
+      }
+
+      ++chunkIndex
     }
   }
 

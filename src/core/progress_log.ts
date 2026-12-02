@@ -55,6 +55,13 @@ const STAGE_LABELS: Record<string, string> = {
   sceneBuild: 'Scene',
   serialize: 'Writing',
   convert: 'Convert',
+  // Export phases (core/progress.ts ExportProgressPhase). Spelled out, not
+  // title-cased from the id, so the format names read as formats.
+  exportAggregate: 'Aggregate',
+  exportGlb: 'Export GLB',
+  exportGlbDraco: 'Export GLB Draco',
+  exportGltf: 'Export glTF',
+  exportGltfDraco: 'Export glTF Draco',
 }
 
 const BAR_FULL_DOTS = 16
@@ -476,6 +483,12 @@ export class LoadLogAccumulator {
 
     if ( event.total !== void 0 && event.total > 0 ) {
       current.percent = ( event.completed / event.total ) * PERCENT
+    } else if ( event.total === 0 ) {
+      // A known total of zero is a phase with nothing to do, so it is done,
+      // not indeterminate: an export of a scene with no geometry closes its
+      // Aggregate stage at 0 of 0 (codex on conway#839). Only an absent
+      // total means "not known yet".
+      current.percent = PERCENT
     }
 
     return closedLine
