@@ -7,7 +7,7 @@ import yargs from 'yargs/yargs'
 import fs from 'fs'
 import StepEntityBase from '../step/step_entity_base'
 import IfcStepModel from './ifc_step_model'
-import { IfcGeometryExtraction } from './ifc_geometry_extraction'
+import { IfcGeometryExtraction, RELEASED_TOPOLOGY_EXIT_CODE } from './ifc_geometry_extraction'
 import { IfcPropertyExtraction } from './ifc_property_extraction'
 import { ConwayGeometry }
   from '../../dependencies/conway-geom'
@@ -398,6 +398,11 @@ function doWork() {
                 tracker?.endPhase()
               }
             }
+
+            // Again after serialization: a reader there would be missed by
+            // the check right after the walk, and a serialization failure
+            // may have set exitCode 1 over the 3.
+            failOnReleasedTopologyReads()
           } else {
 
             console.log('\n')
@@ -669,6 +674,32 @@ function propertyExtraction(model: IfcStepModel) {
   IfcPropertyExtraction.extractIFCProperties(model, true)
 }
 
+/** The extraction whose released-topology count the run checks. */
+let releaseGate: IfcGeometryExtraction | undefined
+
+/**
+ * Set the run's exit code to RELEASED_TOPOLOGY_EXIT_CODE if anything read a
+ * geometry's canonical topology after the walk released it (conway#818).
+ * Called after the walk and again at the end of the run, after
+ * serialization, where it also restores the code if a later failure set
+ * `process.exitCode = 1` over it: both are failures, and this one is the
+ * more specific.
+ */
+function failOnReleasedTopologyReads(): void {
+
+  const violations = releaseGate?.releasedTopologyViolations ?? 0
+
+  if ( violations === 0 ) {
+    return
+  }
+
+  if ( process.exitCode !== RELEASED_TOPOLOGY_EXIT_CODE ) {
+    Logger.error( `Released canonical topology was read ${violations} time(s) (conway#818)` )
+  }
+
+  process.exitCode = RELEASED_TOPOLOGY_EXIT_CODE
+}
+
 /**
  * Function to extract Geometry from an IfcStepModel
  *
@@ -692,12 +723,26 @@ function geometryExtraction(
       limitCSGDepth,
       maxCSGDepth)
 
+  // What this CLI does after the walk — the native GLB writer, statistics —
+  // reads only the reified stream, so the canonical copy of each geometry
+  // can go as its product finishes (conway#818).
+  conwayModel.releaseCanonicalTopology = true
+
   // parse + extract data model + geometry data
   const startTime = Date.now()
   const [extractionResult, scene] =
     conwayModel.extractIFCGeometryData(onProgress)
   const endTime = Date.now()
   const executionTimeInMs = endTime - startTime
+
+  // A wrong release threw inside the walk and was logged as an ordinary
+  // extraction error; the counter is where it shows. Checked here and again
+  // when the run ends (failOnReleasedTopologyReads), so the exit code says
+  // so. The CLI's exit code is a signal, not a gate: visual-diff's export
+  // records a non-zero exit and renders whatever GLBs were written. The
+  // regression main's failed.csv row is the gate (conway#818).
+  releaseGate = conwayModel
+  failOnReleasedTopologyReads()
 
   const statistics = Logger.getStatistics(modelID)
   statistics?.setGeometryTime(executionTimeInMs)

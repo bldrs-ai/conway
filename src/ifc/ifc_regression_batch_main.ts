@@ -7,6 +7,10 @@ import path from 'path'
 import crypto from 'crypto'
 import os from 'os'
 import pLimit from 'p-limit'
+import {
+  RELEASED_TOPOLOGY_EXIT_CODE,
+  RELEASED_TOPOLOGY_FAILURE_REASON,
+} from './released_topology_exit'
 
 
 const errorCSVHeader = 'message,count,expressids,file'
@@ -458,6 +462,13 @@ async function runForFile(filePath: string,
     if (process.message && process.message === 'Execution timed out') {
       console.log('Timed out.')
     }
+
+    // The child's own diagnosis, so failed.csv names it rather than leaving
+    // the reason column empty (conway#818).
+    if (process.code === RELEASED_TOPOLOGY_EXIT_CODE) {
+      return { ...process, failureReason: RELEASED_TOPOLOGY_FAILURE_REASON }
+    }
+
     return process
   }
 
