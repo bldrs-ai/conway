@@ -1,12 +1,15 @@
 # web-ifc bake-off
 
 Times conway against [web-ifc](https://github.com/ThatOpen/engine_web-ifc)
-on the same IFC models: parse, geometry, total, and the engine process's
+on the same IFC models: read, parse, geometry, total, and the engine process's
 peak RSS. It answers "where do we stand against web-ifc", on the private
 headline models, after a change that should move speed or memory.
 
 - `webifc_runner.mjs` — the web-ifc side: one model, one process, one JSON
   line of numbers.
+- `conway_runner.mjs` — the conway side, the same shape: the work of the
+  CLI's `-g -n` through the same compiled modules, timed at the same phase
+  boundaries as the web-ifc runner.
 - `bakeoff.py` — the driver: resolves shard codes to models, runs each
   engine in a fresh Node process one at a time, records JSON lines, prints
   a table.
@@ -22,7 +25,7 @@ the root yarn install; Node resolves `web-ifc` from here for the runner only.
 ## Running it
 
 ```sh
-# conway, built (the CLI runs from compiled/):
+# conway, built (conway_runner.mjs loads it from compiled/):
 yarn setup            # or `yarn build` where emsdk is available
 
 # web-ifc, once:
@@ -50,9 +53,9 @@ the file. `--conway-root` points at a different built conway checkout.
 conway is public. The driver takes **shard codes** (`regression/shards/`),
 resolves them through `regression/shard_codes.txt` in the private checkout
 at runtime, and labels every result by code. It never prints or writes a
-model's path. Engine output is parsed for numbers and discarded: conway's
-`Load Status` line carries the project name and header fields, and engine
-errors can carry entity IDs. `results/` is gitignored. When you quote
+model's path. Each runner prints one JSON line of numbers; everything else
+an engine writes is discarded unread, because logs and errors can carry
+header fields, the project name and entity IDs. `results/` is gitignored. When you quote
 results in a PR or issue, quote codes and numbers only.
 
 ## What is measured
@@ -60,24 +63,43 @@ results in a PR or issue, quote codes and numbers only.
 Each engine run is a fresh `node --max-old-space-size=16000` process
 (`--node-flag` to change), so no JIT, heap or wasm state carries over.
 
+Both runners time the same three phases, back to back, in-process, and
+nothing else. Wasm initialisation and Node start-up are outside them
+(`wallS` has those).
+
 | Field | web-ifc | conway |
 |---|---|---|
-| `parseMs` | `OpenModel` on a buffer already read into memory | CLI `Parse Time` |
-| `geometryMs` | `StreamAllMeshes`, pulling every placed geometry's vertex and index buffer out of the wasm heap (`GetVertexArray`/`GetIndexArray` copy, as a viewer's upload does), then `delete()` | CLI `Geometry Time` |
-| `totalMs` | parse + geometry | CLI `Total Time` |
+| `readMs` | `fs.readFileSync` of the model | same |
+| `parseMs` | `OpenModel` on that Buffer, passed as is (header + data) | `parseHeader` + `parseDataToModelForHeader` |
+| `geometryMs` | `StreamAllMeshes`, pulling every placed geometry's vertex and index buffer out of the wasm heap (`GetVertexArray`/`GetIndexArray` copy, as a viewer's upload does), then `delete()` | `extractIFCGeometryData` over every product, as the CLI's `-g -n` does (CSG depth 20, canonical topology released per product) |
+| `totalMs` | read + parse + geometry | same |
 | `peakRssMB` | kernel max RSS of the process (`wait4`) | same |
 | `wallS` | process wall clock, Node and wasm start-up included | same |
 
-conway runs as `ifc_command_line_main.js -g -n <model>`: open plus full
-geometry, no GLB export. It uses the multi-threaded Node build (`NodeMT`);
+Why not the CLI's own timers: its `Parse Time` covers the data parse only
+(not the header), and its `Total Time` starts before argument parsing and
+the file read and ends after statistics bookkeeping, so neither lines up
+with web-ifc's. The runner mirrors the CLI's `geometryExtraction()` instead
+of changing what the CLI reports.
+
+The model is read once into a Buffer and handed to each engine without
+another copy. Wrapping it in `new Uint8Array(...)` first would add a
+model-sized allocation to one side's peak RSS that the other side doesn't
+make.
+
+conway uses the multi-threaded Node build (`NodeMT`);
 web-ifc 0.0.81 under Node always loads its single-threaded build, because it
 picks the threaded one only when `self.crossOriginIsolated` (a browser), so
 the runner's `mt` mode is recorded but runs the same code. `cpuS` (user +
 system) shows how much of conway's time is on other threads.
 
+conway also records `wasmHeapHighWaterMB`, `geometryMB` (vertex + index
+payload kept), and `jsHeapUsedMB` / `externalMB` at the end of geometry, which
+split a peak RSS into wasm, JS heap and the rest.
+
 web-ifc records `triangles`, `vertices` and `placedGeometries` (counted per
-placement, so an instanced geometry counts once per instance). The conway CLI
-does not report a triangle count, so there is no cross-engine triangle check.
+placement, so an instanced geometry counts once per instance). The conway
+runner does not count triangles, so there is no cross-engine triangle check.
 
 ## Run policy and contention
 
@@ -103,10 +125,9 @@ well above 1. Re-run contended numbers before quoting them.
 `results/<timestamp>.jsonl` holds one record per engine run. The table at
 the end gives, per shard and engine, the **median of each field over the
 successful runs** (`ok/total` runs). A failed run (non-zero exit, timeout,
-conway `Load Status` other than OK, or no result line) is kept with
+incomplete conway geometry extraction, or no result line) is kept with
 `ok: false` and left out of the medians.
 
 Peak RSS is the whole process: Node, V8 heap, wasm memory and the model's
-bytes. conway also records `wasmHeapHighWaterMB` and `selfPeakRssMB` (its
-own report of the same kernel number) to tell wasm growth from JS-side
-memory; web-ifc records `wasmHeapMB` at the end of geometry.
+bytes. web-ifc records `wasmHeapMB` at the end of geometry; conway's
+breakdown fields are described above.

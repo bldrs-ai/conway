@@ -2,15 +2,16 @@
 """Conway vs web-ifc bake-off driver. See README.md in this directory.
 
 Runs each model in web-ifc and then conway, one engine process at a time,
-each in a fresh Node process, and records parse, geometry, total time and
-the process's peak RSS as JSON lines.
+each in a fresh Node process, and records read, parse, geometry, total time
+(the same boundaries for both runners) and the process's peak RSS as JSON
+lines.
 
 PRIVACY: conway is a public repo. Models are named by shard code only
 (regression/shards/). The code -> path mapping is read at runtime from the
-private corpus checkout and a path is never printed or written. Engine
-stdout/stderr is parsed for numbers and then discarded, because conway's
-summary line carries the model's project name and header fields, and
-engine errors can carry entity IDs.
+private corpus checkout and a path is never printed or written. Each
+runner prints one JSON line of numbers; the rest of its output is
+discarded unread, because engine logs and errors can carry header fields
+and entity IDs.
 """
 
 import argparse
@@ -18,7 +19,6 @@ import datetime
 import fcntl
 import json
 import os
-import re
 import statistics
 import subprocess
 import sys
@@ -112,8 +112,8 @@ def popen_wait4(cmd, cwd, timeout_s):
     busy0 = cpu_busy_jiffies()
     t0 = time.monotonic()
     # An unnamed temp file rather than a pipe: nothing has to drain it while
-    # the driver polls wait4, and it vanishes on close. stderr is merged in
-    # because the conway CLI writes its Load Status line there.
+    # the driver polls wait4, and it vanishes on close. stderr is merged so
+    # an engine that logs a lot can never block on a full pipe.
     with tempfile.TemporaryFile('w+') as out_f:
         proc = subprocess.Popen(cmd, cwd=cwd, stdout=out_f, stderr=subprocess.STDOUT)
         timed_out = False
@@ -143,40 +143,7 @@ def popen_wait4(cmd, cwd, timeout_s):
     }, out
 
 
-NUM = r'([0-9]+(?:\.[0-9]+)?)'
-
-
-def parse_conway(out):
-    """Pull numbers only out of the CLI's `Load Status` line. Never keep the
-    line itself: it names the project and the header's originating system."""
-    line = None
-    for candidate in out.splitlines():
-        if 'Load Status:' in candidate:
-            line = candidate
-    if line is None:
-        return {'ok': False, 'error': 'no Load Status line'}
-
-    def grab(label):
-        m = re.search(re.escape(label) + r':\s*' + NUM, line)
-        return float(m.group(1)) if m else None
-
-    status = re.search(r'Load Status:\s*([A-Za-z_]+)', line)
-    version = re.search(r'Conway Version:\s*([0-9][0-9.]*)-([A-Za-z0-9_]+)', line)
-    return {
-        'ok': bool(status) and status.group(1).upper() == 'OK',
-        'loadStatus': status.group(1) if status else None,
-        'version': version.group(1) if version else None,
-        'wasmBuild': version.group(2) if version else None,
-        'parseMs': grab('Parse Time'),
-        'geometryMs': grab('Geometry Time'),
-        'totalMs': grab('Total Time'),
-        'wasmHeapHighWaterMB': grab('WASM Heap High-Water'),
-        'geometryMemoryMB': grab('Geometry Memory'),
-        'selfPeakRssMB': grab('Peak RSS'),
-    }
-
-
-def parse_webifc(out):
+def parse_result(out):
     for candidate in reversed(out.splitlines()):
         candidate = candidate.strip()
         if candidate.startswith('{'):
@@ -191,9 +158,10 @@ def engine_cmd(engine, args, model_path):
     node = [args.node] + args.node_flag
     if engine == 'web-ifc':
         return node + [str(HERE / 'webifc_runner.mjs'), str(model_path), args.webifc_mode], HERE
-    cli = Path(args.conway_root) / 'compiled' / 'src' / 'ifc' / 'ifc_command_line_main.js'
-    # -g: geometry; -n: but write no output file (no GLB export).
-    return node + [str(cli), '-g', '-n', str(model_path)], Path(args.conway_root)
+    # The work of the CLI's `-g -n` (open + full geometry, no export), timed
+    # at the same phase boundaries as the web-ifc runner; see its header.
+    return node + [str(HERE / 'conway_runner.mjs'), str(args.conway_root),
+                   str(model_path)], HERE
 
 
 def run_one(engine, code, run, model_path, args):
@@ -201,7 +169,7 @@ def run_one(engine, code, run, model_path, args):
     with bench_lock(args.lock) as waited:
         before = {'loadavg': loadavg(), 'memAvailableMB': mem_available_mb()}
         meas, out = popen_wait4(cmd, cwd, args.timeout)
-    parsed = parse_conway(out) if engine == 'conway' else parse_webifc(out)
+    parsed = parse_result(out)
     del out  # never persisted (see module docstring)
     rec = {
         'ts': datetime.datetime.now().isoformat(timespec='seconds'),
@@ -211,8 +179,7 @@ def run_one(engine, code, run, model_path, args):
         'lockWaitS': round(waited, 1),
         **before,
         **meas,
-        **{k: v for k, v in parsed.items() if k not in ('selfPeakRssMB',)},
-        'selfPeakRssMB': parsed.get('selfPeakRssMB'),
+        **parsed,
     }
     if meas['exit'] != 0 or meas['timedOut']:
         rec['ok'] = False
@@ -253,6 +220,7 @@ def summarize(records, args):
         rows[key] = {
             'runs': len(rs),
             'okRuns': len(ok),
+            'readMs': median_or_none([r.get('readMs') for r in ok]),
             'parseMs': median_or_none([r.get('parseMs') for r in ok]),
             'geometryMs': median_or_none([r.get('geometryMs') for r in ok]),
             'totalMs': median_or_none([r.get('totalMs') for r in ok]),
@@ -269,15 +237,16 @@ def summarize(records, args):
 def print_table(records, args):
     rows = summarize(records, args)
     shards = list(dict.fromkeys(r['shard'] for r in records))
-    print('| Shard | Engine | Runs | Parse s | Geometry s | Total s | Peak RSS GB | Contended runs |')
-    print('|---|---|---|---|---|---|---|---|')
+    print('| Shard | Engine | Runs | Read s | Parse s | Geometry s | Total s | Peak RSS GiB | Contended runs |')
+    print('|---|---|---|---|---|---|---|---|---|')
     for s in shards:
         for e in ('web-ifc', 'conway'):
             r = rows.get((s, e))
             if not r:
                 continue
             runs = f"{r['okRuns']}/{r['runs']}"
-            print(f"| {s} | {e} {r['version'] or ''} | {runs} | {fmt_s(r['parseMs'])} | "
+            print(f"| {s} | {e} {r['version'] or ''} | {runs} | {fmt_s(r['readMs'])} | "
+                  f"{fmt_s(r['parseMs'])} | "
                   f"{fmt_s(r['geometryMs'])} | {fmt_s(r['totalMs'])} | "
                   f"{fmt_gb(r['peakRssMB'])} | {r['contendedRuns']} |")
 

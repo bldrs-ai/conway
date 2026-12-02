@@ -7,7 +7,9 @@
 // does: for each placed geometry, GetGeometry, then copy its vertex and
 // index buffers out of the wasm heap (GetVertexArray / GetIndexArray both
 // slice, i.e. copy, as a viewer's BufferGeometry upload would) and free the
-// geometry. Parse and geometry are timed in-process.
+// geometry. Read, parse (OpenModel: header and data) and geometry are timed
+// in-process, at the same boundaries as conway_runner.mjs; wasm Init is
+// outside all three.
 //
 // Prints exactly one JSON line on stdout, last, with numbers only. It never
 // prints the model's path, header or any entity ID: the driver runs private
@@ -36,8 +38,11 @@ await api.Init(undefined, mode === 'st')
 // See the threading note above: this is the only build Node can load here.
 const wasmBuild = typeof self !== 'undefined' && self.crossOriginIsolated ? 'mt' : 'node-st'
 
+// A Buffer IS a Uint8Array: pass it straight to OpenModel. Wrapping it in
+// `new Uint8Array(buffer)` copies the whole file, an allocation conway does
+// not make, and it lands in peak RSS (codex review of conway#841, P1).
 const readStart = performance.now()
-const data = new Uint8Array(fs.readFileSync(modelPath))
+const data = fs.readFileSync(modelPath)
 const readMs = performance.now() - readStart
 
 const parseStart = performance.now()
@@ -89,7 +94,8 @@ console.log(JSON.stringify({
   readMs: round(readMs),
   parseMs: round(parseMs),
   geometryMs: round(geometryMs),
-  totalMs: round(parseMs + geometryMs),
+  // Same boundaries as conway_runner.mjs: read + parse + geometry.
+  totalMs: round(readMs + parseMs + geometryMs),
   meshes,
   placedGeometries: placed,
   vertices,
