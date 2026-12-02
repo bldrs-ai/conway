@@ -1,0 +1,4 @@
+node_modules/
+# Bake-off results: per-run JSON lines, labelled by shard code only, but
+# machine-specific and never part of the repo.
+results/

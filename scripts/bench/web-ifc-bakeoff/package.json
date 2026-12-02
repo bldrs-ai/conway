@@ -1,0 +1,9 @@
+{
+  "name": "conway-web-ifc-bakeoff",
+  "private": true,
+  "description": "web-ifc side of the conway vs web-ifc bake-off. Installed here, outside conway's root yarn install, so a real web-ifc never shadows conway's compat/web-ifc shim.",
+  "type": "module",
+  "dependencies": {
+    "web-ifc": "0.0.81"
+  }
+}
