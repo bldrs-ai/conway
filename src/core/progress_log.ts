@@ -483,6 +483,12 @@ export class LoadLogAccumulator {
 
     if ( event.total !== void 0 && event.total > 0 ) {
       current.percent = ( event.completed / event.total ) * PERCENT
+    } else if ( event.total === 0 ) {
+      // A known total of zero is a phase with nothing to do, so it is done,
+      // not indeterminate: an export of a scene with no geometry closes its
+      // Aggregate stage at 0 of 0 (codex on conway#839). Only an absent
+      // total means "not known yet".
+      current.percent = PERCENT
     }
 
     return closedLine

@@ -246,6 +246,41 @@ describe( 'exportGltf progress', () => {
   } )
 } )
 
+describe( 'exportGltf on a scene with no geometry', () => {
+
+  test( 'closes Aggregate as a complete stage and writes nothing', () => {
+
+    // Only walk() and isAllSpaces() are read by the aggregator.
+    const empty = {
+      isAllSpaces: () => false,
+      walk: () => [][ Symbol.iterator ](),
+    } as unknown as IfcGeometryExtraction[ 'scene' ]
+
+    const events: ProgressEvent[] = []
+    const log = new LoadLogAccumulator()
+    const written: string[] = []
+
+    const result = exportGltf( conwayGeometry, empty, {
+      targets: TARGETS,
+      write: ( uri ) => written.push( uri ),
+      logError: () => void 0,
+      progress: new ProgressTracker( ( event ) => {
+        events.push( event )
+        log.onProgress( event )
+      }, 0 ),
+    } )
+
+    expect( result.geometryCount ).toBe( 0 )
+    expect( written ).toEqual( [] )
+    expect( events.map( ( event ) => event.phase ) )
+        .toEqual( [ 'exportAggregate', 'exportAggregate' ] )
+    expect( events[ 1 ] ).toMatchObject( { completed: 0, total: 0 } )
+    // Complete, not the indeterminate `[...]` of a stage with no total.
+    expect( log.currentLine() ).toMatch( /^Aggregate \[0%\.+100%\]/ )
+    expect( log.closeCurrentStage() ).toMatch( /^Aggregate: / )
+  } )
+} )
+
 describe( 'GeometryAggregator.append onAppended', () => {
 
   test( 'ticks once per geometry, counting up from 1', () => {
