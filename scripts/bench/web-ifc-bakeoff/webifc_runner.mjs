@@ -59,6 +59,14 @@ let vertices = 0
 let triangles = 0
 let vertexBytes = 0
 let indexBytes = 0
+// The copied arrays stay reachable until the RSS read at the end, as a
+// viewer's BufferGeometry would keep them; conway's runner likewise keeps its
+// whole scene until then. One copy per geometryExpressID, since conway also
+// holds each geometry once however many times it is placed (and a viewer
+// would share it the same way); the other placements are still copied, and
+// timed, then dropped.
+const retained = new Map()
+let retainedBytes = 0
 
 const geomStart = performance.now()
 api.StreamAllMeshes(modelID, (mesh) => {
@@ -76,6 +84,10 @@ api.StreamAllMeshes(modelID, (mesh) => {
     triangles += idx.length / 3
     vertexBytes += verts.byteLength
     indexBytes += idx.byteLength
+    if (!retained.has(pg.geometryExpressID)) {
+      retained.set(pg.geometryExpressID, [verts, idx])
+      retainedBytes += verts.byteLength + idx.byteLength
+    }
     geom.delete()
   }
 })
@@ -101,6 +113,8 @@ console.log(JSON.stringify({
   vertices,
   triangles,
   copiedMB: +((vertexBytes + indexBytes) / MB).toFixed(1),
+  retainedMB: +(retainedBytes / MB).toFixed(1),
+  retainedGeometries: retained.size,
   wasmHeapMB: heapMB === null ? null : +heapMB.toFixed(1),
   selfPeakRssMB: +(process.resourceUsage().maxRSS / 1024).toFixed(1),
 }))
