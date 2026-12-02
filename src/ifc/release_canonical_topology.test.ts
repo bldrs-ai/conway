@@ -447,6 +447,43 @@ describe( 'releaseCanonicalTopology', () => {
     expect( releasedGlb.equals( keptGlb ) ).toBe( true )
   })
 
+  test( 'GLB chunk boundaries do not move when geometry is released', () => {
+
+    // Export chunks on getAllocationSize (GeometryAggregator here, and
+    // GeometryCollection's currentSize in the native writer). When it
+    // shrank on release, D3D224 went from two GLB chunks to one ~1.34 GB
+    // GLB whose buffer copy failed in the wasm heap. So it must report the
+    // same figure released or not, mesh by mesh...
+    const sizes = ( from: Walked ) =>
+      [ ...from.model.geometry ]
+          .sort( ( a, b ) => a.localID - b.localID )
+          .map( ( mesh ) => mesh.geometry.getAllocationSize() )
+
+    expect( sizes( released ) ).toEqual( sizes( kept ) )
+
+    // ...and so the chunks come out the same, under a ceiling that forces
+    // several of them.
+    const chunks = ( from: Walked, ceiling: number ) => {
+
+      const aggregator = new GeometryAggregator( conwayGeometry, { maxGeometrySize: ceiling } )
+
+      aggregator.append( from.extraction.scene )
+
+      const aggregated = aggregator.aggregateNative()
+      const layout = aggregated.chunks.map( ( chunk ) => [ chunk.offset, chunk.count ] )
+
+      aggregated.geometry.delete()
+      aggregated.materials.delete()
+
+      return layout
+    }
+
+    const ceiling = Math.ceil( sizes( kept ).reduce( ( a, b ) => a + b, 0 ) / 2 )
+
+    expect( chunks( kept, ceiling ).length ).toBeGreaterThan( 1 )
+    expect( chunks( released, ceiling ) ).toEqual( chunks( kept, ceiling ) )
+  })
+
   test( 'the whole-model GLB is byte-identical', () => {
 
     const all = ( from: Walked ) => [ ...from.model.geometry ].sort( ( a, b ) => a.localID - b.localID )

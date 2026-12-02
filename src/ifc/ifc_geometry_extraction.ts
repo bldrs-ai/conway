@@ -578,10 +578,14 @@ export class IfcGeometryExtraction {
    * Released early, a product's canonical bytes go back to the allocator in
    * time for the next products' geometry to reuse them.
    *
-   * **Not combined with a residency budget.** `GeometryResidency.noteAdded`
-   * charges a geometry its `getAllocationSize()` at `add()`, before the
-   * release, and is not told about it, so with both on the budget would
-   * over-count and evict early. Neither main that sets this sets a budget.
+   * **Not combined with a residency budget.** `getAllocationSize()`
+   * deliberately keeps reporting a released geometry's pre-release
+   * footprint (conway-geom#226), because GLB export chunks on it and chunk
+   * boundaries must not move with the release. So it OVERSTATES a released
+   * geometry's resident bytes, by its canonical half. A residency budget
+   * charges by that figure (`GeometryResidency.noteAdded`, at `add()`) and
+   * would keep counting bytes that are gone, evicting early. Neither main
+   * that sets this sets a budget.
    *
    * **A consumer that sets this must also check
    * {@link releasedTopologyViolations} after the walk** and fail on a
