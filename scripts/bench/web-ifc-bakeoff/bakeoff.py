@@ -343,6 +343,10 @@ def main():
 
     if args.node_flag is None:
         args.node_flag = ['--max-old-space-size=16000']
+    # Absolute once, here: it is both a subprocess cwd (the build checks) and
+    # an argument to conway_runner.mjs, which runs with cwd=HERE, so a
+    # relative path would mean two different directories.
+    args.conway_root = str(Path(args.conway_root).resolve())
     if not args.models_dir:
         sys.exit('error: pass --models-dir or set TEST_MODELS_PRIVATE')
     engines = [e.strip() for e in args.engines.split(',') if e.strip()]
@@ -363,9 +367,10 @@ def main():
                 capture_output=True, text=True, check=True).stdout.strip()
             # A dirty tree is measured too (that is how a change gets measured
             # before it is committed), but the record must not claim HEAD.
+            # Untracked files count: build-incremental compiles a new source.
             dirty = subprocess.run(
                 ['git', '-C', args.conway_root, 'status', '--porcelain',
-                 '--untracked-files=no', '--', 'src', 'dependencies'],
+                 '--untracked-files=all', '--', 'src', 'dependencies'],
                 capture_output=True, text=True, check=True).stdout.strip()
             if dirty:
                 conway_rev += '+dirty'
