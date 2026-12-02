@@ -92,6 +92,8 @@ extraction.releaseCanonicalTopology = true
 const geomStart = performance.now()
 const [extractResult] = extraction.extractIFCGeometryData()
 const geometryMs = performance.now() - geomStart
+// Read before model.invalidate() below, which tears down what it counts.
+const releasedTopologyViolations = extraction.releasedTopologyViolations
 
 const geometryMB = model.geometry.calculateGeometrySize() / MB
 const wasmHeapMB = conwaywasm.wasmModule ? wasmHeapByteLength(conwaywasm.wasmModule) / MB : null
@@ -100,6 +102,15 @@ model.invalidate(true)
 
 if (extractResult !== ExtractResult.COMPLETE) {
   fail('geometry extraction incomplete', { readMs, parseMs, geometryMs })
+}
+// releaseCanonicalTopology's contract (ifc_geometry_extraction.ts): the walk
+// catches per item, so a read of released topology can still end COMPLETE
+// with geometry missing. The CLI fails such a run (exit code
+// RELEASED_TOPOLOGY_EXIT_CODE); so does this, or the scene it times is
+// incomplete and its time and memory are understated.
+if (releasedTopologyViolations !== 0) {
+  fail('released canonical topology was read (conway#818)',
+    { releasedTopologyViolations, readMs, parseMs, geometryMs })
 }
 
 const round = (x) => Math.round(x)

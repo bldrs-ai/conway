@@ -251,6 +251,55 @@ def print_table(records, args):
                   f"{fmt_gb(r['peakRssMB'])} | {r['contendedRuns']} |")
 
 
+def check_conway_build(root, build=True):
+    """Refuse to measure a conway build that isn't the checkout's code.
+
+    The results are stamped with the checkout's HEAD, so a `compiled/` or a
+    NodeMT wasm left over from an earlier build would put this commit's name
+    on another commit's numbers. Two checks, both fatal:
+    - `scripts/check-compiled-fresh.cjs`: every source tsc compiles has an
+      output (it does not compare content);
+    - `scripts/wasmProvenance.cjs#inspect`, the check behind
+      `yarn check-wasm-fresh`: the wasm the runner loads was built from this
+      checkout's conway-geom submodule;
+    and, before both, `yarn build-incremental` unless --no-build: output
+    CONTENT is current only by tsc's say (its buildinfo hashes source text,
+    so an mtime comparison flags a touched-but-unchanged file that tsc will
+    never re-emit). Up to date, it costs ~10 s.
+    """
+    if not (root / 'compiled').is_dir():
+        sys.exit('error: conway is not built; run `yarn build` (or yarn setup) first')
+    if build:
+        r = subprocess.run(['yarn', '-s', 'build-incremental'], cwd=root,
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.stderr.write(r.stdout + r.stderr)
+            sys.exit(f'error: yarn build-incremental failed in {root}')
+    r = subprocess.run(['node', str(root / 'scripts' / 'check-compiled-fresh.cjs')],
+                       cwd=root, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.stderr.write(r.stdout + r.stderr)
+        sys.exit(f'error: check-compiled-fresh failed in {root}; '
+                 'run `yarn build-incremental` before measuring')
+    # wasmProvenance's inspect() rather than check-wasm-fresh.cjs: the script
+    # also fails on a stale compiled/Dist, the copy the esbuild bundles load,
+    # which conway_runner.mjs never touches (it imports
+    # compiled/dependencies/conway-geom).
+    r = subprocess.run(
+        ['node', '-e',
+         'const r = require("./scripts/wasmProvenance.cjs").inspect();'
+         'console.log(JSON.stringify({status: r.status, fatal: r.fatal,'
+         ' message: r.message, remedy: r.remedy}))'],
+        cwd=root, capture_output=True, text=True)
+    try:
+        wasm = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        sys.stderr.write(r.stdout + r.stderr)
+        sys.exit(f'error: could not check the wasm build in {root}')
+    if wasm['fatal']:
+        sys.exit(f"error: {wasm['message']}; fix: {wasm['remedy']}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('codes', nargs='*', default=DEFAULT_CODES,
@@ -277,6 +326,9 @@ def main():
     p.add_argument('--contended-cores', type=float, default=0.5,
                    help='other processes\' average busy cores during a run above '
                         'which it is flagged')
+    p.add_argument('--no-build', action='store_true',
+                   help="don't run `yarn build-incremental` in --conway-root first "
+                        '(the freshness checks still run)')
     p.add_argument('--out', help='JSON lines file (default: results/<timestamp>.jsonl)')
     p.add_argument('--summarize', metavar='JSONL',
                    help='print the table for an existing results file and exit')
@@ -297,8 +349,8 @@ def main():
             sys.exit(f'error: unknown engine {e}')
     if 'web-ifc' in engines and not (HERE / 'node_modules' / 'web-ifc').is_dir():
         sys.exit(f'error: web-ifc is not installed; run `npm ci` in {HERE}')
-    if 'conway' in engines and not (Path(args.conway_root) / 'compiled').is_dir():
-        sys.exit('error: conway is not built; run `yarn build` (or yarn setup) first')
+    if 'conway' in engines:
+        check_conway_build(Path(args.conway_root), build=not args.no_build)
 
     paths = resolve_codes(args.models_dir, args.codes)
     conway_rev = None
@@ -307,6 +359,14 @@ def main():
             conway_rev = subprocess.run(
                 ['git', '-C', args.conway_root, 'rev-parse', '--short=8', 'HEAD'],
                 capture_output=True, text=True, check=True).stdout.strip()
+            # A dirty tree is measured too (that is how a change gets measured
+            # before it is committed), but the record must not claim HEAD.
+            dirty = subprocess.run(
+                ['git', '-C', args.conway_root, 'status', '--porcelain',
+                 '--untracked-files=no', '--', 'src', 'dependencies'],
+                capture_output=True, text=True, check=True).stdout.strip()
+            if dirty:
+                conway_rev += '+dirty'
         except (OSError, subprocess.CalledProcessError):
             pass
     out_path = Path(args.out) if args.out else (

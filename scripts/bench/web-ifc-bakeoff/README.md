@@ -42,6 +42,13 @@ python3 bakeoff.py DOWA418 --engines conway --runs 5 --models-dir ...
 python3 bakeoff.py --summarize results/<timestamp>.jsonl
 ```
 
+Before it measures conway, the driver runs `yarn build-incremental` in
+`--conway-root` (skip with `--no-build`), then refuses a build that isn't the
+checkout's: `check-compiled-fresh`, and the wasm-provenance check behind
+`yarn check-wasm-fresh` for the wasm the runner loads. Records carry
+`conwayRev`, the checkout's HEAD, with `+dirty` when `src/` or
+`dependencies/` has uncommitted changes.
+
 `--models-dir` (or `$TEST_MODELS_PRIVATE`) is a checkout of
 `bldrs-ai/test-models-private` with LFS pulled. `--lock` (or
 `$BAKEOFF_LOCK`) is a file the driver `flock`s around every engine run, the
@@ -125,7 +132,9 @@ well above 1. Re-run contended numbers before quoting them.
 `results/<timestamp>.jsonl` holds one record per engine run. The table at
 the end gives, per shard and engine, the **median of each field over the
 successful runs** (`ok/total` runs). A failed run (non-zero exit, timeout,
-incomplete conway geometry extraction, or no result line) is kept with
+incomplete conway geometry extraction, a read of released canonical topology
+(`releasedTopologyViolations`, the same failure the CLI exits on), or no
+result line) is kept with
 `ok: false` and left out of the medians.
 
 Peak RSS is the whole process: Node, V8 heap, wasm memory and the model's
