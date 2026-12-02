@@ -105,6 +105,10 @@ export default class GeometryConvertor {
       outputDraco: boolean,
       fileUri: string ): IterableIterator< GltfOutput > {
 
+    if ( this.wasmModule === void 0 ) {
+      return
+    }
+
     const chunkDigits = geometry.chunks.length.toString().length
 
     let currentChunkIndex = 0

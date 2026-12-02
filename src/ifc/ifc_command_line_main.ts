@@ -190,14 +190,13 @@ function doWork() {
           const noOutput = (argv['nooutput'] as boolean | undefined)
           const limitCSG = !(argv['limitcsg'] as boolean | undefined)
           const maxCSGDepth = (argv['csgdepth'] as number | undefined)
-          const DEFAULT_CHUNK = 128
           let maxGeometrySize: number
 
           // Checked before the parse, so a bad --maxchunk fails at once rather
           // than after the whole geometry pass.
           try {
             maxGeometrySize =
-              maxChunkBytes((argv['maxchunk'] as number | undefined) ?? DEFAULT_CHUNK)
+              maxChunkBytes(argv['maxchunk'] as number)
           } catch (error) {
             Logger.error(`${(error as Error).message}`)
             process.exitCode = 1
@@ -527,7 +526,14 @@ function doWork() {
  * @param bytes The buffer's bytes.
  */
 function writeOutputFile(uri: string, bytes: Uint8Array): void {
-  fs.writeFileSync(uri, bytes)
+  try {
+    fs.writeFileSync(uri, bytes)
+  } catch (error) {
+    // A write that fails partway (ENOSPC) leaves a truncated file a later
+    // reader globbing for outputs would take for a real one.
+    fs.rmSync(uri, { force: true })
+    throw error
+  }
 }
 
 /**

@@ -42,11 +42,6 @@ export interface AggregatedNativeGeometry {
 }
 
 /**
- * Aggregates scene geometry and then allows incremental batches
- * of geometry output to be fed to a convertor.
- */
-
-/**
  * Convert the CLIs' `--maxchunk` (megabytes of geometry allocation per chunk)
  * to the byte ceiling GeometryAggregator takes as `maxGeometrySize`.
  *
@@ -69,6 +64,10 @@ export function maxChunkBytes( megabytes: number ): number {
   return megabytes * ( 1024 * 1024 )
 }
 
+/**
+ * Aggregates scene geometry and then allows incremental batches
+ * of geometry output to be fed to a convertor.
+ */
 export default class GeometryAggregator {
 
   private readonly materialGeometry = new Map<CanonicalMaterial | undefined, GeometryCollection[]>()

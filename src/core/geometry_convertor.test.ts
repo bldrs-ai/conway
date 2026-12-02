@@ -378,7 +378,7 @@ describe( 'maxChunkBytes (conway#833)', () => {
     }
   } )
 
-  test( '2048 MB keeps index.ifc in one chunk, where the old shift split every geometry', () => {
+  test( '2048 and 4096 MB keep index.ifc in one chunk, where the old shift split every geometry', () => {
 
     const chunkCount = ( maxGeometrySize: number ) => {
       const aggregator = new GeometryAggregator( conwayGeometry, { maxGeometrySize } )
@@ -399,6 +399,9 @@ describe( 'maxChunkBytes (conway#833)', () => {
     const shifted = chunkCount( 2048 << 20 )
 
     expect( fixed.count ).toBe( 1 )
+    // 2^32, which the old shift made 0: one chunk, so nothing on the path
+    // coerces the ceiling to uint32.
+    expect( chunkCount( maxChunkBytes( 4096 ) ).count ).toBe( 1 )
     expect( shifted.geometries ).toBeGreaterThan( 1 )
     expect( shifted.count ).toBe( shifted.geometries )
   } )
