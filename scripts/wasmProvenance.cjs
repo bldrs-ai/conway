@@ -696,8 +696,11 @@ function staleBundleFiles(sourceDir, bundleDir) {
       required.add(`${pair[1]}.wasm`)
     }
   }
+  // The NodeMT pair is required even when the source lacks it too (a broken
+  // source build copied as-is): the bundles cannot initialize without it.
+  const nodeMt = new Set([`${GATED_TARGET}.js`, `${GATED_TARGET}.wasm`])
   for (const name of [...required].sort()) {
-    if (fs.existsSync(path.join(sourceDir, name)) &&
+    if ((nodeMt.has(name) || fs.existsSync(path.join(sourceDir, name))) &&
         !fs.existsSync(path.join(bundleDir, name)) && !stale.includes(name)) {
       stale.push(name)
     }

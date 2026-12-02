@@ -67,6 +67,14 @@ describe( 'compiled/Dist freshness', () => {
         .toMatchObject( { status: 'stale', fatal: true, files: [ 'ConwayGeomWasmNodeMT.wasm' ] } )
   } )
 
+  test( 'a NodeMT half missing from both source and copy is still stale', () => {
+    fs.rmSync( path.join( source, 'ConwayGeomWasmNodeMT.wasm' ) )
+    fs.writeFileSync( path.join( bundle, 'ConwayGeomWasmNodeMT.js' ), 'new' )
+    fs.writeFileSync( path.join( examples, 'cli-bundled.cjs' ), '' )
+    expect( inspectBundleDist( { sourceDir: source, bundleDir: bundle, examplesDir: examples } ) )
+        .toMatchObject( { status: 'stale', fatal: true, files: [ 'ConwayGeomWasmNodeMT.wasm' ] } )
+  } )
+
   test( 'an identical copy is ok', () => {
     fs.cpSync( source, bundle, { recursive: true } )
     expect( inspectBundleDist( { sourceDir: source, bundleDir: bundle, examplesDir: examples } ) )
@@ -116,6 +124,7 @@ describe( 'check-wasm-fresh script', () => {
     fs.mkdirSync( src, { recursive: true } )
     fs.mkdirSync( exDir, { recursive: true } )
     fs.writeFileSync( path.join( src, 'ConwayGeomWasmNodeMT.js' ), 'new' )
+    fs.writeFileSync( path.join( src, 'ConwayGeomWasmNodeMT.wasm' ), 'new wasm' )
     fs.cpSync( src, dist, { recursive: true } )
     fs.writeFileSync( path.join( exDir, 'cli-bundled.cjs' ), '' )
 
