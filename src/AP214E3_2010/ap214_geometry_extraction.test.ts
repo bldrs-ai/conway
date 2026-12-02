@@ -91,7 +91,7 @@ function getMeshSize( model: AP214GeometryExtraction ): number {
   return Array.from( model.scene.walk() ).reduce<number>(
       ( ( previous, current ) => (
          
-        current[2].geometry as GeometryObject ).GetIndexDataSize() + previous ),
+        current[1].geometry as GeometryObject ).GetIndexDataSize() + previous ),
       0 )
 }
 

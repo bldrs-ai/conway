@@ -566,9 +566,9 @@ describe( 'AP214 over 4 KiB windows with a 2-window cap (conway#757)', () => {
 
     const placements: string[] = []
 
-    for ( const [ , transform, geometry, , entity, path ] of extraction.scene.walkWithOccurrence() ) {
+    for ( const [ transform, geometry, , entity, path ] of extraction.scene.walkWithOccurrence() ) {
       placements.push( `${entity?.expressID}|${geometry.localID}|${path.join( '.' )}|` +
-        `${transform !== void 0 ? Array.from( transform.getValues() ).join( ',' ) : ''}|` +
+        `${transform !== void 0 ? Array.from( transform ).join( ',' ) : ''}|` +
         `${geometry.geometry.GetVertexDataSize()}|${geometry.geometry.GetIndexDataSize()}` )
     }
 

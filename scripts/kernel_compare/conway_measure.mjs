@@ -508,7 +508,7 @@ function classifyItem(element, ap214TypeName) {
  * product that happens to place the same item at the same transform.
  *
  * What the walk reports as a placement's owner (`walkWithOccurrence()` entry
- * [4]), established on the NIST files by the probe described in
+ * [3]), established on the NIST files by the probe described in
  * design/new/kernel-compare-smlib.md:
  *
  *  - the normal route: the part's PRODUCT_DEFINITION_SHAPE;
@@ -706,7 +706,7 @@ function measureScene(scene, model, wasmModule, wasmHeapView, ap214TypeName, gen
 
   for (const entry of scene.walkWithOccurrence()) {
     const transform = entry[0]
-    const mesh = entry[2]
+    const mesh = entry[1]
 
     if (transform !== undefined &&
         (typeof transform.length !== 'number' || transform.length < MATRIX_ELEMENTS)) {
@@ -729,14 +729,14 @@ function measureScene(scene, model, wasmModule, wasmHeapView, ap214TypeName, gen
       itemClass.set(mesh.localID, classifyItem(model.getElementByLocalID(mesh.localID), ap214TypeName))
     }
 
-    // Owner = the element the walk attributes this placement to (entry[4]);
-    // path = the occurrence path (NAUO express ids, entry[5]). Two placements
+    // Owner = the element the walk attributes this placement to (entry[3]);
+    // path = the occurrence path (NAUO express ids, entry[4]). Two placements
     // of one item at one place are told apart by these two (see below).
     group.placements.push({
       transform,
-      ownerElement: entry[4],
-      owner: entry[4]?.expressID ?? 'none',
-      path: Array.prototype.join.call(entry[5] ?? [], '>'),
+      ownerElement: entry[3],
+      owner: entry[3]?.expressID ?? 'none',
+      path: Array.prototype.join.call(entry[4] ?? [], '>'),
     })
 
     // bodies: solid/shell items per placement, whether or not they produced

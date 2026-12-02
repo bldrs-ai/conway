@@ -4,6 +4,7 @@ import { CanonicalMaterial } from '../core/canonical_material'
 import { CanonicalMesh, CanonicalMeshType } from '../core/canonical_mesh'
 import { Model } from '../core/model'
 import { NativeTransform4x4 } from '../../dependencies/conway-geom'
+import { NativeTransformScratch } from '../core/native_transform_scratch'
 import { PackedMesh } from '../core/packed_mesh'
 import { SceneListener, SceneListenerOptions, WalkableScene } from '../core/scene'
 import {
@@ -20,46 +21,41 @@ import IfcStepModel from './ifc_step_model'
 
 
 /**
+ * A transform node of an {@link IfcSceneBuilder}, as handed out by
+ * `getByNodeIndex`, `getTransform`, `currentTransform` and listener events.
  *
+ * A view, made when asked for: the scene stores its nodes in columns
+ * (conway#817), not as one object per node, so two calls for the same node
+ * return equal but distinct objects. `absoluteTransform` is a view into the
+ * scene's transform column: read it, or copy it to keep it past the scene.
  */
 export class IfcSceneTransform implements SceneNodeTransform {
 
   readonly type = SceneNodeModelType.TRANSFORM
 
-
-   
   /**
-   *
    * @param model
-   * @param transform
-   * @param absoluteTransform
    * @param localID
    * @param index
-   * @param nativeTransform
-   * @param absoluteNativeTransform
+   * @param absoluteTransform 16 doubles, column-major (OpenGL convention).
    * @param parentIndex
    */
   constructor(
     public readonly model: Model,
-    public readonly transform: ReadonlyArray<number>,
-    public readonly absoluteTransform: ReadonlyArray<number>,
     public readonly localID: number,
     public readonly index: number,
-    public readonly nativeTransform: NativeTransform4x4,
-    public readonly absoluteNativeTransform: NativeTransform4x4,
+    public readonly absoluteTransform: Float64Array,
     public readonly parentIndex?: number) { }
-   
-  public children: number[] = []
 }
 
 /**
- *
+ * A geometry node of an {@link IfcSceneBuilder}; a view, like
+ * {@link IfcSceneTransform}.
  */
 export class IfcSceneGeometry implements SceneNodeGeometry {
 
   readonly type = SceneNodeModelType.GEOMETRY
 
-   
   /**
    * Construct a scene geometry node
    *
@@ -79,19 +75,121 @@ export class IfcSceneGeometry implements SceneNodeGeometry {
     public readonly parentIndex?: number,
     public readonly isSpace: boolean = false,
     public readonly materialOverideLocalID?: number ) { }
-   
 }
 
 export type IfcSceneNode = IfcSceneTransform | IfcSceneGeometry
 
+/** What {@link IfcSceneBuilder.walk} yields per geometry node. */
+export type IfcSceneWalkTuple = [
+  Float64Array | undefined,
+  CanonicalMesh,
+  CanonicalMaterial | undefined,
+  StepEntityBase<EntityTypesIfc> | undefined,
+]
+
 /**
+ * What {@link IfcSceneBuilder.walkFrom} / {@link IfcSceneBuilder.walkNode}
+ * yield: the walk tuple, with the mesh slot undefined for a node whose
+ * geometry does not resolve, plus the node's index.
+ */
+export type IfcSceneWalkFromTuple = [
+  Float64Array | undefined,
+  CanonicalMesh | undefined,
+  CanonicalMaterial | undefined,
+  StepEntityBase<EntityTypesIfc> | undefined,
+  number,
+]
+
+/** Elements in one stored matrix. */
+const MATRIX_ELEMENTS = 16
+
+/** Column value for "none" (no parent, no owner, no material override). */
+const NONE = -1
+
+/** Node kind column values; SPACE_FLAG is or-ed onto a geometry node. */
+const KIND_GEOMETRY = 0
+const KIND_TRANSFORM = 1
+const SPACE_FLAG = 2
+
+const INITIAL_NODE_CAPACITY = 1024
+const INITIAL_TRANSFORM_CAPACITY = 256
+
+/**
+ * How many absolute transforms the scene keeps as natives at once (see
+ * {@link IfcSceneBuilder.absoluteNativeTransform}). Composing a child onto
+ * its parent needs the parent as a native, and placements nest a few levels
+ * deep under a parent that is usually the one just added, so a handful
+ * covers nearly every composition; a miss costs one `setValues`.
+ */
+const NATIVE_CACHE_CAPACITY = 16
+
+/**
+ * Grow a typed array to at least `minimum` elements, keeping its contents.
  *
+ * @param array The column.
+ * @param minimum Elements required.
+ * @return {T} The column, or a larger copy.
+ */
+function grow< T extends Int32Array | Uint32Array | Uint8Array | Float64Array >(
+    array: T, minimum: number ): T {
+
+  if ( array.length >= minimum ) {
+    return array
+  }
+
+  // 1.5x rather than 2x: on a scene of ~850k nodes the slack is the
+  // difference between ~5 MB and ~15 MB of unused column (conway#817).
+  // eslint-disable-next-line no-magic-numbers
+  const capacity = Math.max( minimum, Math.ceil( array.length * 1.5 ) )
+  const grown = new ( array.constructor as new ( length: number ) => T )( capacity )
+
+  grown.set( array )
+
+  return grown
+}
+
+/**
+ * The placement graph of an IFC extraction.
+ *
+ * Stored in columns (conway#817). Each node is a row across a few typed
+ * arrays — kind, local ID, parent, and either the owning element (geometry)
+ * or the row of its absolute transform (transform) — and each transform's
+ * absolute matrix is 16 doubles in one `Float64Array`. On D3D224 (854,589
+ * nodes) the object-per-node form held 377 MB of JS heap and 67 MB of wasm:
+ * two 16-number arrays and two retained native `dmat4`s per transform, plus
+ * an object and a children array per node.
+ *
+ * No native matrix is kept per node. A placement's local native, handed to
+ * {@link addTransform}, is composed onto its parent and freed; the absolute
+ * result is read into the column. Natives are made again on demand by
+ * {@link absoluteNativeTransform}, which keeps a few in a bounded cache.
+ *
+ * Stored values are exactly the doubles the natives held, so walks, the GLB
+ * writer and the web-ifc proxy see the same placements as before.
  */
 export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTypesIfc > > {
 
   public roots: number[] = []
 
-  private scene_: IfcSceneNode[] = []
+  private nodeCount_ = 0
+  private kind_ = new Uint8Array( INITIAL_NODE_CAPACITY )
+  private localID_ = new Uint32Array( INITIAL_NODE_CAPACITY )
+  private parent_ = new Int32Array( INITIAL_NODE_CAPACITY )
+  /** Geometry: owning element's local ID. Transform: its transform row. */
+  private aux_ = new Int32Array( INITIAL_NODE_CAPACITY )
+  /** Geometry only: material override local ID. */
+  private materialOverride_ = new Int32Array( INITIAL_NODE_CAPACITY )
+
+  private transformCount_ = 0
+  private absolute_ = new Float64Array( INITIAL_TRANSFORM_CAPACITY * MATRIX_ELEMENTS )
+
+  /**
+   * Natives for recently used transform nodes, by node index, oldest first
+   * (Map iteration order). Bounded by NATIVE_CACHE_CAPACITY; an evicted
+   * native is reused for the next miss rather than freed.
+   */
+  private nativeCache_ = new Map< number, NativeTransform4x4 >()
+
   private sceneLocalIdMap_ = new Map<number, number>()
   private geometrySet_ = new Set< number >()
   /**
@@ -102,8 +200,9 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
    */
   private geometryOwners_ = new Set< number >()
 
-  private sceneStack_: IfcSceneTransform[] = []
-  private currentParent_?: IfcSceneTransform
+  /** Node indices of the transform stack below the current parent. */
+  private sceneStack_: number[] = []
+  private currentParent_: number = NONE
 
   private transformListeners_?: SceneListener[]
   private geometryListeners_?: SceneListener[]
@@ -111,13 +210,20 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
   /**
    * Get the current transform for this.
    *
-   * @return {IfcSceneTransform|undefined}
+   * @return {IfcSceneTransform|undefined} A view of the current parent.
    */
   public get currentTransform(): IfcSceneTransform | undefined {
-    return this.currentParent_
+    return this.currentParent_ !== NONE ? this.transformView_( this.currentParent_ ) : void 0
   }
 
-   
+  /**
+   * @return {number|undefined} The current parent's node index.
+   */
+  public get currentTransformIndex(): number | undefined {
+    return this.currentParent_ !== NONE ? this.currentParent_ : void 0
+  }
+
+
   /**
    *
    * @param model
@@ -152,6 +258,8 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
    * listener that did cache a view, like SceneObject.getMeshItem, does not
    * read freed memory.
    *
+   * Nodes handed to a listener are views (see {@link IfcSceneTransform}).
+   *
    * @param listener
    * @param options
    */
@@ -175,44 +283,65 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
 
     if ( options.replayCurrentScene ) {
 
-      const sceneStack = [...this.roots]
+      // Children in insertion order, which is node order: the order the
+      // per-node children arrays held before conway#817, so the replay
+      // visits nodes in the same order as it did then.
+      const nodeCount = this.nodeCount_
+      const parents = this.parent_
+      const childStart = new Uint32Array( nodeCount + 1 )
 
-      const nodes = this.scene_
+      for ( let index = 0; index < nodeCount; ++index ) {
+        const parent = parents[ index ]
+        if ( parent !== NONE ) {
+          ++childStart[ parent + 1 ]
+        }
+      }
+
+      for ( let index = 0; index < nodeCount; ++index ) {
+        childStart[ index + 1 ] += childStart[ index ]
+      }
+
+      const children = new Uint32Array( childStart[ nodeCount ] )
+      const fill = childStart.slice( 0, nodeCount )
+
+      for ( let index = 0; index < nodeCount; ++index ) {
+        const parent = parents[ index ]
+        if ( parent !== NONE ) {
+          children[ fill[ parent ]++ ] = index
+        }
+      }
+
+      const sceneStack = [...this.roots]
       const model = this.model
 
       while ( sceneStack.length > 0 ) {
 
         const nodeIndex = sceneStack.pop()!
 
-        const node = nodes[ nodeIndex ]
-
-        if ( node instanceof IfcSceneTransform ) {
+        if ( this.isTransform_( nodeIndex ) ) {
 
           if ( !options.disableTransformEvents ) {
 
-            listener.onTransformAdded( node )
+            listener.onTransformAdded( this.transformView_( nodeIndex ) )
           }
 
-          sceneStack.push( ...node.children )
-
-        } else if ( node instanceof IfcSceneGeometry ) {
-
-          if ( !options.disableGeometryEvents ) {
-
-            const transform =
-              ( node.parentIndex !== void 0 ?
-                nodes[ node.parentIndex ] : void 0 ) as ( IfcSceneTransform | undefined )
-
-            const geometry = model.geometry?.getByLocalID( node.localID )
-
-            if ( geometry === void 0 ) {
-              continue
-            }
-
-            listener.onGeometryAdded(
-                node,
-                transform )
+          for ( let child = childStart[ nodeIndex ]; child < childStart[ nodeIndex + 1 ]; ++child ) {
+            sceneStack.push( children[ child ] )
           }
+
+        } else if ( !options.disableGeometryEvents ) {
+
+          const geometry = model.geometry?.getByLocalID( this.localID_[ nodeIndex ] )
+
+          if ( geometry === void 0 ) {
+            continue
+          }
+
+          const parentIndex = parents[ nodeIndex ]
+
+          listener.onGeometryAdded(
+              this.geometryView_( nodeIndex ),
+              parentIndex !== NONE ? this.transformView_( parentIndex ) : void 0 )
         }
       }
     }
@@ -259,27 +388,168 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
       }
     }
   }
-   
+
+  /**
+   * @param nodeIndex
+   * @return {boolean} Whether the node is a transform node.
+   */
+  private isTransform_( nodeIndex: number ): boolean {
+    return this.kind_[ nodeIndex ] === KIND_TRANSFORM
+  }
+
+  /**
+   * @param nodeIndex A transform node's index.
+   * @return {Float64Array} A view of its absolute matrix in the column.
+   */
+  private absoluteView_( nodeIndex: number ): Float64Array {
+
+    const offset = this.aux_[ nodeIndex ] * MATRIX_ELEMENTS
+
+    return this.absolute_.subarray( offset, offset + MATRIX_ELEMENTS )
+  }
+
+  /**
+   * @param nodeIndex A transform node's index.
+   * @return {IfcSceneTransform} A view of the node.
+   */
+  private transformView_( nodeIndex: number ): IfcSceneTransform {
+
+    const parent = this.parent_[ nodeIndex ]
+
+    return new IfcSceneTransform(
+        this.model,
+        this.localID_[ nodeIndex ],
+        nodeIndex,
+        this.absoluteView_( nodeIndex ),
+        parent !== NONE ? parent : void 0 )
+  }
+
+  /**
+   * @param nodeIndex A geometry node's index.
+   * @return {IfcSceneGeometry} A view of the node.
+   */
+  private geometryView_( nodeIndex: number ): IfcSceneGeometry {
+
+    const parent = this.parent_[ nodeIndex ]
+    const owner = this.aux_[ nodeIndex ]
+    const materialOverride = this.materialOverride_[ nodeIndex ]
+
+    return new IfcSceneGeometry(
+        this.model,
+        this.localID_[ nodeIndex ],
+        nodeIndex,
+        owner !== NONE ? owner : void 0,
+        parent !== NONE ? parent : void 0,
+        ( this.kind_[ nodeIndex ] & SPACE_FLAG ) !== 0,
+        materialOverride !== NONE ? materialOverride : void 0 )
+  }
 
   /**
    *
    * @param nodeIndex
-   * @return {IfcSceneNode | undefined}
+   * @return {IfcSceneNode | undefined} A view of the node.
    */
   public getByNodeIndex(nodeIndex: number): IfcSceneNode | undefined {
-    return this.scene_[nodeIndex]
+
+    if ( !( nodeIndex >= 0 && nodeIndex < this.nodeCount_ ) ) {
+      return void 0
+    }
+
+    return this.isTransform_( nodeIndex ) ?
+      this.transformView_( nodeIndex ) : this.geometryView_( nodeIndex )
+  }
+
+  /**
+   * The absolute transform of a transform node as a native matrix, for a
+   * binding that takes one (conway#817).
+   *
+   * The native is owned by the scene, and kept in a small cache: it stays
+   * valid until the next {@link addTransform} or the next call to this on
+   * the same scene. Use it straight away, and ask again rather than hold
+   * it across extraction work that may add a placement.
+   *
+   * Only for a transform node: a geometry node has no matrix row, and its
+   * index would read another node's.
+   *
+   * @param nodeIndex A transform node's index.
+   * @return {NativeTransform4x4} The native.
+   */
+  public absoluteNativeTransform( nodeIndex: number ): NativeTransform4x4 {
+
+    const cache = this.nativeCache_
+    const cached = cache.get( nodeIndex )
+
+    if ( cached !== void 0 ) {
+
+      // Most recently used last.
+      cache.delete( nodeIndex )
+      cache.set( nodeIndex, cached )
+
+      return cached
+    }
+
+    const native = this.recycleNative_() ?? this.conwayGeometry.getIdentityTransform()
+
+    native.setValues( this.absoluteView_( nodeIndex ) )
+    cache.set( nodeIndex, native )
+
+    return native
+  }
+
+  /**
+   * @return {NativeTransform4x4|undefined} The current parent's absolute
+   * transform as a native — see {@link absoluteNativeTransform} for how
+   * long it stays valid.
+   */
+  public currentAbsoluteNativeTransform(): NativeTransform4x4 | undefined {
+
+    return this.currentParent_ !== NONE ?
+      this.absoluteNativeTransform( this.currentParent_ ) : void 0
+  }
+
+  /**
+   * Take the least recently used native out of a full cache, to be loaded
+   * with other values.
+   *
+   * @return {NativeTransform4x4|undefined} A native, or undefined while the
+   * cache has room.
+   */
+  private recycleNative_(): NativeTransform4x4 | undefined {
+
+    const cache = this.nativeCache_
+
+    if ( cache.size < NATIVE_CACHE_CAPACITY ) {
+      return void 0
+    }
+
+    const [ oldestIndex, oldest ] = cache.entries().next().value!
+
+    cache.delete( oldestIndex )
+
+    return oldest
+  }
+
+  /**
+   * Free the natives {@link absoluteNativeTransform} cached. The scene keeps
+   * working; natives are made again when next asked for.
+   */
+  public releaseNatives(): void {
+
+    for ( const native of this.nativeCache_.values() ) {
+      native.delete()
+    }
+
+    this.nativeCache_.clear()
   }
 
   /**
    *
    * @param localID
-   * @return {IfcSceneNode | undefined}
+   * @return {number | undefined} The node index of the local ID's node.
    */
-  private get(localID: number): IfcSceneNode | undefined {
+  private get(localID: number): number | undefined {
 
-    const sceneID = this.sceneLocalIdMap_.get(localID)
-
-    return sceneID !== void 0 ? this.scene_[sceneID] : void 0
+    return this.sceneLocalIdMap_.get(localID)
   }
 
   /**
@@ -289,21 +559,21 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
 
     this.sceneStack_.length = 0
 
-    delete this.currentParent_
+    this.currentParent_ = NONE
   }
 
   /**
    *
    * @param localID
-   * @return {IfcSceneTransform | undefined}
+   * @return {IfcSceneTransform | undefined} A view of the transform node.
    */
   public getTransform(localID: number): IfcSceneTransform | undefined {
 
-    const result = this.get(localID)
+    const nodeIndex = this.get(localID)
 
-    if (result instanceof IfcSceneTransform) {
+    if ( nodeIndex !== void 0 && this.isTransform_( nodeIndex ) ) {
 
-      return result
+      return this.transformView_( nodeIndex )
     }
 
     return void 0
@@ -312,15 +582,15 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
   /**
    *
    * @param localID
-   * @return {IfcSceneGeometry | undefined}
+   * @return {IfcSceneGeometry | undefined} A view of the geometry node.
    */
   public getGeometry(localID: number): IfcSceneGeometry | undefined {
 
-    const result = this.get(localID)
+    const nodeIndex = this.get(localID)
 
-    if (result instanceof IfcSceneGeometry) {
+    if ( nodeIndex !== void 0 && !this.isTransform_( nodeIndex ) ) {
 
-      return result
+      return this.geometryView_( nodeIndex )
     }
 
     return void 0
@@ -340,92 +610,100 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
     const triangleMaps: TriangleElementMap[] = []
     const elementMap = new Map<number, number[]>()
 
-     
-    for (const [_, nativeTransform, geometry, material, entity] of this.walk()) {
-      if (geometry.type === CanonicalMeshType.BUFFER_GEOMETRY) {
+    // applyTransform reads the matrix and keeps nothing, so one native
+    // serves every mesh.
+    const scratch = new NativeTransformScratch( this.conwayGeometry )
 
-        const clonedGeometry = geometry.geometry.clone()
+    try {
 
-        if ( nativeTransform !== void 0 ) {
-          clonedGeometry.applyTransform(nativeTransform)
-        }
+      for (const [absoluteTransform, geometry, material, entity] of this.walk()) {
+        if (geometry.type === CanonicalMeshType.BUFFER_GEOMETRY) {
 
-        const primitiveIndex = materialMap.get(material)
+          const clonedGeometry = geometry.geometry.clone()
 
-        if (primitiveIndex === void 0) {
+          if ( absoluteTransform !== void 0 ) {
+            clonedGeometry.applyTransform(scratch.set(absoluteTransform))
+          }
 
-          const triangleMap = new TriangleElementMap()
+          const primitiveIndex = materialMap.get(material)
 
-          let materialIndex: number | undefined
+          if (primitiveIndex === void 0) {
 
-          if (material !== void 0) {
-            materialIndex = materials.length
-            materials.push(material)
+            const triangleMap = new TriangleElementMap()
+
+            let materialIndex: number | undefined
+
+            if (material !== void 0) {
+              materialIndex = materials.length
+              materials.push(material)
+            } else {
+              materialIndex = void 0
+            }
+
+            const entityLocalId = entity?.localID
+
+            triangleMap.addMappingRange(
+                0,
+
+                Math.trunc(clonedGeometry.GetIndexDataSize() / 3),
+                entityLocalId ?? TriangleElementMap.NO_ELEMENT)
+
+            const newPrimitiveIndex = primitives.length
+
+            if (entityLocalId !== void 0) {
+
+              let currentPrimitives = elementMap.get(entityLocalId)
+
+              if (currentPrimitives === void 0) {
+
+                currentPrimitives = []
+                elementMap.set(entityLocalId, currentPrimitives)
+              }
+
+              if (!currentPrimitives.includes(newPrimitiveIndex)) {
+                currentPrimitives.push(newPrimitiveIndex)
+              }
+            }
+
+            materialMap.set(material, newPrimitiveIndex)
+
+            primitives.push([clonedGeometry, materialIndex])
+            triangleMaps.push(triangleMap)
+
           } else {
-            materialIndex = void 0
+
+            const fullGeometry = primitives[primitiveIndex][0]
+            const triangleMap = triangleMaps[primitiveIndex]
+
+            const entityLocalId = entity?.localID
+
+            triangleMap.addMappingRange(
+                triangleMap.size,
+
+                triangleMap.size + Math.trunc(clonedGeometry.GetIndexDataSize() / 3),
+                entityLocalId ?? TriangleElementMap.NO_ELEMENT)
+
+            if (entityLocalId !== void 0) {
+
+              let currentPrimitives = elementMap.get(entityLocalId)
+
+              if (currentPrimitives === void 0) {
+
+                currentPrimitives = []
+                elementMap.set(entityLocalId, currentPrimitives)
+              }
+
+              if (!currentPrimitives.includes(primitiveIndex)) {
+                currentPrimitives.push(primitiveIndex)
+              }
+            }
+
+            fullGeometry.appendGeometry(clonedGeometry)
           }
-
-          const entityLocalId = entity?.localID
-
-          triangleMap.addMappingRange(
-              0,
-               
-              Math.trunc(clonedGeometry.GetIndexDataSize() / 3),
-              entityLocalId ?? TriangleElementMap.NO_ELEMENT)
-
-          const newPrimitiveIndex = primitives.length
-
-          if (entityLocalId !== void 0) {
-
-            let currentPrimitives = elementMap.get(entityLocalId)
-
-            if (currentPrimitives === void 0) {
-
-              currentPrimitives = []
-              elementMap.set(entityLocalId, currentPrimitives)
-            }
-
-            if (!currentPrimitives.includes(newPrimitiveIndex)) {
-              currentPrimitives.push(newPrimitiveIndex)
-            }
-          }
-
-          materialMap.set(material, newPrimitiveIndex)
-
-          primitives.push([clonedGeometry, materialIndex])
-          triangleMaps.push(triangleMap)
-
-        } else {
-
-          const fullGeometry = primitives[primitiveIndex][0]
-          const triangleMap = triangleMaps[primitiveIndex]
-
-          const entityLocalId = entity?.localID
-
-          triangleMap.addMappingRange(
-              triangleMap.size,
-               
-              triangleMap.size + Math.trunc(clonedGeometry.GetIndexDataSize() / 3),
-              entityLocalId ?? TriangleElementMap.NO_ELEMENT)
-
-          if (entityLocalId !== void 0) {
-
-            let currentPrimitives = elementMap.get(entityLocalId)
-
-            if (currentPrimitives === void 0) {
-
-              currentPrimitives = []
-              elementMap.set(entityLocalId, currentPrimitives)
-            }
-
-            if (!currentPrimitives.includes(primitiveIndex)) {
-              currentPrimitives.push(primitiveIndex)
-            }
-          }
-
-          fullGeometry.appendGeometry(clonedGeometry)
         }
       }
+    } finally {
+      scratch.delete()
     }
 
     return new PackedMesh<IfcStepModel>(
@@ -443,40 +721,41 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
    */
   public isAllSpaces(): boolean {
 
-    return this.scene_.every( ( node ) =>
-      !(node instanceof IfcSceneGeometry) ||
-      node.isSpace )
+    const kinds = this.kind_
+
+    for ( let index = 0; index < this.nodeCount_; ++index ) {
+      if ( kinds[ index ] === KIND_GEOMETRY ) {
+        return false
+      }
+    }
+
+    return true
   }
+
+  private geometryNodeVisits_ = 0
 
   /**
    * Walk the current scene.
    *
-   * @yields Raw absolute matrix transform, the native absolute transform, the canonical mesh,
-   * @param includeSpaces
-   * the canonical material and the associated step element as it walks the hierarchy.
-   * @param walkTemporary Include temporary items.
+   * @param includeSpaces Include space geometry.
+   * @yields The parent's absolute transform (16 doubles, a view into the
+   * scene's column: copy it to keep it), the canonical mesh, the canonical
+   * material and the owning element, per geometry node whose mesh resolves.
    */
-  private geometryNodeVisits_ = 0
+  public* walk(includeSpaces: boolean = false): IterableIterator<IfcSceneWalkTuple> {
 
-  public* walk(includeSpaces: boolean = false):
-      IterableIterator<[readonly number[] | undefined,
-      NativeTransform4x4 | undefined,
-      CanonicalMesh,
-      CanonicalMaterial | undefined,
-      StepEntityBase<EntityTypesIfc> | undefined]> {
-
-    for (let index = 0; index < this.scene_.length; ++index) {
+    for (let index = 0; index < this.nodeCount_; ++index) {
 
       const resolved = this.resolveGeometryNode_(index, includeSpaces)
 
       // A node whose geometry doesn't resolve is skipped here, exactly as
       // before. walkFrom's callers need to know about it (see there); a
       // whole-scene walk simply has no use for it.
-      if (resolved === void 0 || resolved[2] === void 0) {
+      if (resolved === void 0 || resolved[1] === void 0) {
         continue
       }
 
-      yield [resolved[0], resolved[1], resolved[2], resolved[3], resolved[4]]
+      yield [resolved[0], resolved[1], resolved[2], resolved[3]]
     }
   }
 
@@ -488,7 +767,16 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
    * @return {number} The node count.
    */
   public get nodeCount(): number {
-    return this.scene_.length
+    return this.nodeCount_
+  }
+
+  /**
+   * The number of transform nodes, each with one stored absolute matrix.
+   *
+   * @return {number} The transform count.
+   */
+  public get transformCount(): number {
+    return this.transformCount_
   }
 
   /**
@@ -528,14 +816,9 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
    * @yields The walk tuple plus the node's index.
    */
   public* walkFrom(startIndex: number, includeSpaces: boolean = false):
-      IterableIterator<[readonly number[] | undefined,
-      NativeTransform4x4 | undefined,
-      CanonicalMesh | undefined,
-      CanonicalMaterial | undefined,
-      StepEntityBase<EntityTypesIfc> | undefined,
-      number]> {
+      IterableIterator<IfcSceneWalkFromTuple> {
 
-    for (let index = startIndex; index < this.scene_.length; ++index) {
+    for (let index = startIndex; index < this.nodeCount_; ++index) {
 
       const resolved = this.resolveGeometryNode_(index, includeSpaces)
 
@@ -562,16 +845,18 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
   public unresolvedGeometryOwners(): Set< number > {
 
     const owners = new Set< number >()
+    const geometryStore = this.model.geometry
 
-    for ( const node of this.scene_ ) {
+    for ( let index = 0; index < this.nodeCount_; ++index ) {
 
-      if ( !( node instanceof IfcSceneGeometry ) ||
-           node.relatedElementLocalId === void 0 ) {
+      const owner = this.aux_[ index ]
+
+      if ( this.isTransform_( index ) || owner === NONE ) {
         continue
       }
 
-      if ( node.model.geometry?.getByLocalID( node.localID ) === void 0 ) {
-        owners.add( node.relatedElementLocalId )
+      if ( geometryStore?.getByLocalID( this.localID_[ index ] ) === void 0 ) {
+        owners.add( owner )
       }
     }
 
@@ -584,16 +869,11 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
    *
    * @param index The node's index in the scene array.
    * @param includeSpaces Include space geometry.
-   * @return {[...]|undefined} The walk tuple plus the index, or undefined
-   * when the node isn't geometry this walk covers.
+   * @return {IfcSceneWalkFromTuple|undefined} The walk tuple plus the index,
+   * or undefined when the node isn't geometry this walk covers.
    */
   public walkNode(index: number, includeSpaces: boolean = false):
-      [readonly number[] | undefined,
-      NativeTransform4x4 | undefined,
-      CanonicalMesh | undefined,
-      CanonicalMaterial | undefined,
-      StepEntityBase<EntityTypesIfc> | undefined,
-      number] | undefined {
+      IfcSceneWalkFromTuple | undefined {
 
     return this.resolveGeometryNode_(index, includeSpaces)
   }
@@ -606,50 +886,44 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
    *
    * @param index The node's index in the scene array.
    * @param includeSpaces Include space geometry.
-   * @return {[...]|undefined} Undefined when the node isn't a geometry node
-   * this walk covers; otherwise the tuple, whose geometry slot is undefined
-   * if the geometry doesn't currently resolve.
+   * @return {IfcSceneWalkFromTuple|undefined} Undefined when the node isn't a
+   * geometry node this walk covers; otherwise the tuple, whose geometry slot
+   * is undefined if the geometry doesn't currently resolve.
    */
   private resolveGeometryNode_(index: number, includeSpaces: boolean):
-      [readonly number[] | undefined,
-      NativeTransform4x4 | undefined,
-      CanonicalMesh | undefined,
-      CanonicalMaterial | undefined,
-      StepEntityBase<EntityTypesIfc> | undefined,
-      number] | undefined {
+      IfcSceneWalkFromTuple | undefined {
 
     ++this.geometryNodeVisits_
 
-    const node = this.scene_[index]
-
-    if (!(node instanceof IfcSceneGeometry) || (!includeSpaces && node.isSpace)) {
+    if ( !( index >= 0 && index < this.nodeCount_ ) ) {
       return void 0
     }
 
-    const geometry = node.model.geometry?.getByLocalID(node.localID)
+    const kind = this.kind_[ index ]
+
+    if ( kind === KIND_TRANSFORM || ( !includeSpaces && ( kind & SPACE_FLAG ) !== 0 ) ) {
+      return void 0
+    }
+
+    const geometry = this.model.geometry?.getByLocalID( this.localID_[ index ] )
 
     if (geometry === void 0) {
-      return [void 0, void 0, void 0, void 0, void 0, index]
+      return [void 0, void 0, void 0, void 0, index]
     }
 
-    const parentIndex = node.parentIndex
-
-    let parentNode: IfcSceneTransform | undefined
-
-    if (parentIndex !== void 0) {
-      parentNode = this.scene_[parentIndex] as IfcSceneTransform
-    }
+    const parentIndex = this.parent_[ index ]
+    const materialOverride = this.materialOverride_[ index ]
+    const owner = this.aux_[ index ]
 
     const material =
-      this.materials.getMaterialByGeometryID(node.materialOverideLocalID ?? geometry.localID)
+      this.materials.getMaterialByGeometryID(
+          materialOverride !== NONE ? materialOverride : geometry.localID )
 
     return [
-      parentNode?.absoluteTransform,
-      parentNode?.absoluteNativeTransform,
+      parentIndex !== NONE ? this.absoluteView_( parentIndex ) : void 0,
       geometry,
       material !== void 0 ? material[0] : void 0,
-      node.relatedElementLocalId !== void 0 ?
-        this.model.getElementByLocalID(node.relatedElementLocalId) : void 0,
+      owner !== NONE ? this.model.getElementByLocalID( owner ) : void 0,
       index,
     ]
   }
@@ -659,20 +933,21 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
    */
   public popTransform(): void {
 
-    this.currentParent_ = this.sceneStack_.pop()
+    this.currentParent_ = this.sceneStack_.pop() ?? NONE
   }
 
   /**
+   * Make a transform node the current parent, pushing the previous one.
    *
-   * @param transform
+   * @param transform The node, or its index.
    */
-  public pushTransform(transform: IfcSceneTransform) {
+  public pushTransform(transform: IfcSceneTransform | number) {
 
-    if (this.currentParent_ !== void 0) {
+    if (this.currentParent_ !== NONE) {
       this.sceneStack_.push(this.currentParent_)
     }
 
-    this.currentParent_ = transform
+    this.currentParent_ = typeof transform === 'number' ? transform : transform.index
   }
 
   /**
@@ -696,12 +971,55 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
   }
 
   /**
+   * Append a node row and return its index.
+   *
+   * @param kind
+   * @param localID
+   * @param parent
+   * @param aux
+   * @param materialOverride
+   * @return {number} The new node's index.
+   */
+  private appendNode_(
+      kind: number,
+      localID: number,
+      parent: number,
+      aux: number,
+      materialOverride: number ): number {
+
+    const nodeIndex = this.nodeCount_
+    const required = nodeIndex + 1
+
+    if ( required > this.kind_.length ) {
+      this.kind_ = grow( this.kind_, required )
+      this.localID_ = grow( this.localID_, required )
+      this.parent_ = grow( this.parent_, required )
+      this.aux_ = grow( this.aux_, required )
+      this.materialOverride_ = grow( this.materialOverride_, required )
+    }
+
+    this.kind_[ nodeIndex ] = kind
+    this.localID_[ nodeIndex ] = localID
+    this.parent_[ nodeIndex ] = parent
+    this.aux_[ nodeIndex ] = aux
+    this.materialOverride_[ nodeIndex ] = materialOverride
+
+    this.nodeCount_ = required
+
+    if ( parent === NONE ) {
+      this.roots.push( nodeIndex )
+    }
+
+    return nodeIndex
+  }
+
+  /**
    *
    * @param localID
    * @param owningElementLocalID
    * @param isSpace
    * @param materialOverrideLocalID
-   * @return {IfcSceneGeometry}
+   * @return {IfcSceneGeometry} A view of the new node.
    */
   public addGeometry(
       localID: number,
@@ -709,51 +1027,34 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
       isSpace?: boolean,
       materialOverrideLocalID?: number ): IfcSceneGeometry {
 
-    const nodeIndex = this.scene_.length
-
-    let parentIndex: number | undefined
-
     this.geometrySet_.add( localID )
 
     if ( owningElementLocalID !== void 0 && this.model.geometry.hasLocalID( localID ) ) {
       this.geometryOwners_.add( owningElementLocalID )
     }
 
-    if (this.currentParent_ !== void 0) {
+    const parentIndex = this.currentParent_
 
-      parentIndex = this.currentParent_.index
-      this.currentParent_.children.push(nodeIndex)
+    const nodeIndex = this.appendNode_(
+        isSpace === true ? KIND_GEOMETRY | SPACE_FLAG : KIND_GEOMETRY,
+        localID,
+        parentIndex,
+        owningElementLocalID ?? NONE,
+        materialOverrideLocalID ?? NONE )
 
-    } else {
-
-      this.roots.push(nodeIndex)
-    }
-
-    const result =
-      new IfcSceneGeometry(
-          this.model,
-          localID,
-          nodeIndex,
-          owningElementLocalID,
-          parentIndex,
-          isSpace,
-          materialOverrideLocalID )
-
-    this.scene_.push(result)
+    const result = this.geometryView_( nodeIndex )
 
     const geoemtryListeners = this.geometryListeners_
 
     if ( geoemtryListeners !== void 0 ) {
-
-      const transform =
-      ( parentIndex !== void 0 ?
-        this.scene_[ parentIndex ] : void 0 ) as ( IfcSceneTransform | undefined )
 
       const geometry = this.model.geometry?.getByLocalID(localID)
 
       if ( geometry === void 0 ) {
         return result
       }
+
+      const transform = parentIndex !== NONE ? this.transformView_( parentIndex ) : void 0
 
       for ( const listener of geoemtryListeners ) {
 
@@ -771,65 +1072,80 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
    *
    * To prevent a node being used as a parent, pop it subsequently.
    *
+   * Takes ownership of `nativeTransform` (conway#817): the caller must not
+   * use or free it after this returns. Composed onto a parent, it is freed
+   * here; a root's is kept as that node's cached absolute native, and freed
+   * when the cache evicts it or {@link releaseNatives} runs. The values are
+   * kept in the scene's column either way.
+   *
    * @param localID
-   * @param transform
-   * @param nativeTransform
+   * @param nativeTransform The transform relative to the current parent.
    * @param isMappedItem
-   * @return {IfcSceneTransform}
+   * @return {IfcSceneTransform} A view of the node.
    */
   public addTransform(
       localID: number,
-      transform: ReadonlyArray<number>,
       nativeTransform: NativeTransform4x4,
       isMappedItem:boolean = false): IfcSceneTransform {
 
     if (this.sceneLocalIdMap_.has(localID)) {
-      const transform_ = this.getTransform(localID)
 
-      if (transform_ !== void 0) {
-        this.pushTransform(transform_)
+      const existing = this.sceneLocalIdMap_.get(localID)!
 
-        return transform_
+      if ( this.isTransform_( existing ) ) {
+
+        // Before conway#817 the native passed here was dropped without
+        // being freed, one leaked dmat4 per repeat.
+        nativeTransform.delete()
+
+        this.pushTransform(existing)
+
+        return this.transformView_( existing )
       }
     }
 
-    const nodeIndex = this.scene_.length
-    let parentIndex: number | undefined
+    const parentIndex = this.currentParent_
 
     let absoluteNativeTransform: NativeTransform4x4
 
-    if (this.currentParent_ !== void 0) {
+    if (parentIndex !== NONE) {
 
       const localPlacementParameters: ParamsLocalPlacement = {
         useRelPlacement: true,
         axis2Placement: nativeTransform,
-        relPlacement: this.currentParent_.absoluteNativeTransform,
+        relPlacement: this.absoluteNativeTransform( parentIndex ),
       }
 
+      // By value: the binding returns a new native, ours to keep or free.
       absoluteNativeTransform = this.conwayGeometry
           .getLocalPlacement(localPlacementParameters)
 
-      parentIndex = this.currentParent_.index
-      this.currentParent_.children.push(nodeIndex)
+      nativeTransform.delete()
 
     } else {
 
       absoluteNativeTransform = nativeTransform
-      this.roots.push(nodeIndex)
     }
 
-    const result =
-      new IfcSceneTransform(
-          this.model,
-          transform,
-          absoluteNativeTransform.getValues(),
-          localID,
-          nodeIndex,
-          nativeTransform,
-          absoluteNativeTransform,
-          parentIndex)
+    const row = this.transformCount_
+    const required = ( row + 1 ) * MATRIX_ELEMENTS
 
-    this.scene_.push(result)
+    if ( required > this.absolute_.length ) {
+      this.absolute_ = grow( this.absolute_, required )
+    }
+
+    this.absolute_.set( absoluteNativeTransform.getValues(), row * MATRIX_ELEMENTS )
+    this.transformCount_ = row + 1
+
+    const nodeIndex = this.appendNode_( KIND_TRANSFORM, localID, parentIndex, row, NONE )
+
+    // The new node becomes the current parent below, so its children
+    // compose onto this very native: keep it in the cache rather than free
+    // it and remake it from the column on the next call.
+    const evicted = this.recycleNative_()
+
+    evicted?.delete()
+    this.nativeCache_.set( nodeIndex, absoluteNativeTransform )
 
     if (!isMappedItem) {
       this.sceneLocalIdMap_.set(localID, nodeIndex)
@@ -839,14 +1155,16 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
 
     if ( transformListeners !== void 0 ) {
 
+      const result = this.transformView_( nodeIndex )
+
       for ( const listener of transformListeners ) {
 
         listener.onTransformAdded( result )
       }
     }
 
-    this.pushTransform(result)
+    this.pushTransform(nodeIndex)
 
-    return result
+    return this.transformView_( nodeIndex )
   }
 }

@@ -332,7 +332,8 @@ function glbOf( meshes: CanonicalMesh[] ): Buffer {
     isAllSpaces: () => false,
     *walk() {
       for ( const mesh of meshes ) {
-        yield [ void 0, void 0, mesh, void 0, void 0 ]
+        // [absoluteTransform, geometry, material], as walk() yields since #831.
+        yield [ void 0, mesh, void 0 ]
       }
     },
   } as unknown as Parameters< GeometryAggregator[ 'append' ] >[ 0 ] )

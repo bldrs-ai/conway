@@ -4680,7 +4680,6 @@ export class IfcGeometryExtraction {
 
       this.scene.addTransform(
           from.localID,
-          nativeCartesianTransform.getValues(),
           nativeCartesianTransform,
           true)
 
@@ -6021,7 +6020,6 @@ export class IfcGeometryExtraction {
 
     this.scene.addTransform(
         parentLocalId,
-        axis1PlacementTransform.getValues(),
         axis1PlacementTransform)
   }
   /**
@@ -6112,7 +6110,6 @@ export class IfcGeometryExtraction {
 
     this.scene.addTransform(
         parentLocalId,
-        axis2PlacementTransform.getValues(),
         axis2PlacementTransform)
   }
 
@@ -6202,7 +6199,6 @@ export class IfcGeometryExtraction {
 
     this.voidScene.addTransform(
         parentLocalId,
-        axis2PlacementTransform.getValues(),
         axis2PlacementTransform)
   }
 
@@ -6681,7 +6677,6 @@ export class IfcGeometryExtraction {
 
     scene.addTransform(
         from.localID,
-        placementTransform.getValues(),
         placementTransform)
   }
 
@@ -6760,7 +6755,10 @@ export class IfcGeometryExtraction {
 
     const mesh = this.model.voidGeometry.getByLocalID(from.localID)
 
-    const itemTransform = this.scene.currentTransform?.absoluteNativeTransform
+    // Owned by the scene and valid until it next adds a placement or makes
+    // another native (IfcSceneBuilder.absoluteNativeTransform, conway#817);
+    // nothing below does either before its last use.
+    const itemTransform = this.scene.currentAbsoluteNativeTransform()
 
     if (mesh !== undefined && mesh.type === CanonicalMeshType.BUFFER_GEOMETRY) {
 
@@ -6942,7 +6940,12 @@ export class IfcGeometryExtraction {
                     const localGeometry = mesh.geometry.clone()
 
                     if (relVoidPlacementTransform !== void 0) {
-                      localGeometry.applyTransform(relVoidPlacementTransform.absoluteNativeTransform)
+                      // Asked for here, at its use, not once above the
+                      // loop: extracting an item can add placements, and
+                      // the native is valid only until then (conway#817).
+                      localGeometry.applyTransform(
+                          this.voidScene.absoluteNativeTransform(
+                              relVoidPlacementTransform.index))
                     }
 
                     // clone() returns by value and push_back copies again,
@@ -10053,6 +10056,14 @@ export class IfcGeometryExtraction {
 
       // The walk is over (or abandoned), so no product's mesh is in flight.
       this.releaseReplacedGeometry()
+
+      // The few absolute transforms the scenes keep as natives to compose
+      // placements (conway#817). The walk's consumers read the stored values
+      // instead; anything that composes later (a demand call re-extracting
+      // a product) refills the cache from the columns, bounded at 16 per
+      // scene, and ReleaseModelGeometry frees it again.
+      this.scene.releaseNatives()
+      this.voidScene.releaseNatives()
 
       // Stop recording, so a later demand-path extraction on this object
       // neither pays for nor acts on the walk's bookkeeping.

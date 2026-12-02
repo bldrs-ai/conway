@@ -80,7 +80,7 @@ function reifiedVertices(): {position: number[], normal: number[]}[] {
 
   const out: {position: number[], normal: number[]}[] = []
 
-  for (const [, , mesh] of scene.walk()) {
+  for (const [, mesh] of scene.walk()) {
 
     const geometry = (mesh as unknown as {
       geometry: { GetVertexData(): number, GetVertexDataSize(): number }

@@ -86,7 +86,7 @@ function liveMemos( model: any ): number {
 function sceneSignature( scene: any ): string[] {
   const out: string[] = []
 
-  for ( const [ transform, , mesh, material, entity ] of scene.walk( true ) ) {
+  for ( const [ transform, mesh, material, entity ] of scene.walk( true ) ) {
     out.push( JSON.stringify( [
       transform !== void 0 ? Array.from( transform as number[] ) : null,
       entity?.expressID ?? null,

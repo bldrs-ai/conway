@@ -173,6 +173,11 @@ const invertNormalizeMat = normalizeMat.clone().transpose()
 class SceneEventSink implements SceneListener {
 
   private readonly materialMap_ = new Map< CanonicalMaterial | undefined, MaterialMeshBatch >()
+  // Keyed by node object identity. IFC scene nodes are views made per event
+  // (conway#817), so this relies on a scene handing each geometry node to a
+  // listener once — by addGeometry or by replay on attach — and never in
+  // onGeometryUpdated/Removed, which IfcSceneBuilder does not emit. Key by
+  // node.index if that changes.
   private readonly instances_ = new Map< SceneNodeGeometry, GeometryInstance >()
   private readonly meshes_ = new Map< CanonicalMesh, MeshCacheItem >()
 
