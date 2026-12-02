@@ -99,6 +99,18 @@ const DIST_TARGETS = [
   path.join(REPO_ROOT, 'dependencies', 'conway-geom', 'Dist'),
 ]
 
+/**
+ * The copy `yarn bundle-examples` makes (`shx cp -r dependencies/conway-geom/Dist
+ * compiled/`). The esbuild bundles (`compiled/examples/*-bundled.cjs`, the
+ * published `bin` entries, `yarn browser`, `yarn validator`) load their wasm
+ * from here, NOT from the two `DIST_TARGETS`, and nothing but `bundle-examples`
+ * writes it. It is absent on a checkout that never bundled; `yarn cli` and
+ * `yarn step` no longer use it (conway#836). Kept out of `DIST_TARGETS` on
+ * purpose: those are judged by marker and mirrored by `fetch-prebuilt-wasm`
+ * unconditionally, this one only when it already exists and by content.
+ */
+const BUNDLE_DIST = path.join(REPO_ROOT, 'compiled', 'Dist')
+
 const MARKER_NAME = '.wasm-provenance.json'
 
 const GATED_TARGET = 'ConwayGeomWasmNodeMT'
@@ -605,6 +617,77 @@ function loadedArtifacts(exists, scope = LOADED_TARGETS) {
 
 
 /**
+ * Files of `bundleDir` that differ from, or are missing in, `sourceDir`.
+ *
+ * Content, not a marker: `bundle-examples` is a plain `cp -r`, so the copy is
+ * correct exactly when it is byte-identical to `dependencies/conway-geom/Dist`,
+ * and `inspect` has already judged that directory against the submodule SHA.
+ * A copy made before the marker existed, or by hand, is judged the same way.
+ * Files only the source has (a variant built after the bundling) are not
+ * stale: the bundle never loaded them.
+ *
+ * @param {string} sourceDir
+ * @param {string} bundleDir
+ * @return {string[]} names of the stale files; empty when the copy is current
+ */
+function staleBundleFiles(sourceDir, bundleDir) {
+  const stale = []
+
+  for (const name of fs.readdirSync(bundleDir)) {
+    if (name === MARKER_NAME) {
+      continue
+    }
+
+    const source = path.join(sourceDir, name)
+    const bundled = path.join(bundleDir, name)
+
+    if (!fs.statSync(bundled).isFile()) {
+      continue
+    }
+
+    if (!fs.existsSync(source) || !fs.readFileSync(source).equals(fs.readFileSync(bundled))) {
+      stale.push(name)
+    }
+  }
+
+  return stale
+}
+
+
+/**
+ * Whether `compiled/Dist` (see `BUNDLE_DIST`) is a current copy of the source
+ * Dist. Silent when it does not exist: nothing runs from it then.
+ *
+ * @param {{sourceDir?: string, bundleDir?: string}} [options] overridable for tests
+ * @return {{status: 'absent'|'ok'|'stale', fatal: boolean, message: string,
+ *   remedy: string|null, files: string[]}}
+ */
+function inspectBundleDist({sourceDir = DIST_TARGETS[1], bundleDir = BUNDLE_DIST} = {}) {
+  if (!fs.existsSync(bundleDir)) {
+    return {status: 'absent', fatal: false, message: `${path.relative(REPO_ROOT, bundleDir)} does not exist`,
+      remedy: null, files: []}
+  }
+
+  const files = staleBundleFiles(sourceDir, bundleDir)
+  const rel = path.relative(REPO_ROOT, bundleDir)
+
+  if (files.length === 0) {
+    return {status: 'ok', fatal: false, message: `${rel} matches ${path.relative(REPO_ROOT, sourceDir)}`,
+      remedy: null, files}
+  }
+
+  return {
+    status: 'stale',
+    fatal: true,
+    message: `${rel} differs from ${path.relative(REPO_ROOT, sourceDir)} (${files.join(', ')}); the ` +
+      'bundled tools (yarn browser, yarn validator, the published bin entries) load wasm from it',
+    remedy: 'yarn bundle-examples (rebundles and recopies Dist); `yarn cli` and `yarn step` do not use it',
+    files,
+  }
+}
+
+
+/**
  * Gather the facts from disk and git, then `classifyAll` them.
  *
  * Unscoped by default (Jest, `check-wasm-fresh`, `precommit`: both loaded
@@ -643,6 +726,9 @@ module.exports = {
   MARKER_NAME,
   SENTINEL,
   inspect,
+  inspectBundleDist,
+  staleBundleFiles,
+  BUNDLE_DIST,
   loadedArtifacts,
   readMarker,
   shaForPackageVersion,

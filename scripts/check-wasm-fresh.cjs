@@ -11,10 +11,13 @@
  * trees, and a gate that is wrong about correct work is one people route
  * around.
  *
+ * A stale `compiled/Dist` (the copy `yarn bundle-examples` makes, which the
+ * bundled tools load) is also fatal; it is not checked when it does not exist.
+ *
  * `--warn-only` never exits non-zero, for call sites that want the notice
  * without the block. `yarn precommit` uses it.
  */
-const {inspect} = require('./wasmProvenance.cjs')
+const {inspect, inspectBundleDist} = require('./wasmProvenance.cjs')
 
 const WARN_ONLY = process.argv.includes('--warn-only')
 const {status, fatal, message, remedy, warnings} = inspect()
@@ -23,9 +26,21 @@ for (const warning of warnings) {
   console.warn(`[wasm-fresh] note: ${warning}`)
 }
 
+// compiled/Dist, the copy the esbuild bundles load (conway#836). Checked when
+// it exists, and a stale one is as fatal as a stale Dist: the bundled tools run
+// from it. Reported before the main verdict so neither hides the other.
+const bundle = inspectBundleDist()
+let bundleBlocks = false
+
+if (bundle.status === 'stale') {
+  bundleBlocks = bundle.fatal && !WARN_ONLY
+  console.error(`[wasm-fresh] ${bundleBlocks ? 'ERROR' : 'WARNING'}: ${bundle.message}`)
+  console.error(`[wasm-fresh] fix: ${bundle.remedy}`)
+}
+
 if (status === 'ok') {
   console.log(`[wasm-fresh] ${message}`)
-  process.exit(0)
+  process.exit(bundleBlocks ? 1 : 0)
 }
 
 const blocking = fatal && !WARN_ONLY
@@ -36,4 +51,4 @@ if (remedy !== null) {
   console.error(`[wasm-fresh] fix: ${remedy}`)
 }
 
-process.exit(blocking ? 1 : 0)
+process.exit(blocking || bundleBlocks ? 1 : 0)

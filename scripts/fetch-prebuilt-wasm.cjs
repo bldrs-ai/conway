@@ -27,7 +27,7 @@ const { execFileSync } = require('child_process')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
-const {ALL_TARGETS, shaForPackageVersion, writeMarker} = require('./wasmProvenance.cjs')
+const {ALL_TARGETS, BUNDLE_DIST, shaForPackageVersion, writeMarker} = require('./wasmProvenance.cjs')
 
 const PACKAGE = '@bldrs-ai/conway'
 const VERSION = process.env.CONWAY_PREBUILT_WASM_VERSION || 'latest'
@@ -113,6 +113,19 @@ function main() {
       }
     }
 
+    // `compiled/Dist` is the copy `yarn bundle-examples` makes for the esbuild
+    // bundles. Refresh it only if it is already there (a checkout that never
+    // bundled has none, and `yarn cli` / `yarn step` don't use it), so the
+    // bundled tools do not keep running the wasm this fetch just replaced
+    // (conway#836). It is not a marker target: check-wasm-fresh compares it
+    // to the source Dist by content.
+    const refreshed = fs.existsSync(BUNDLE_DIST) ? BUNDLE_DIST : null
+    if (refreshed !== null) {
+      for (const file of files) {
+        fs.copyFileSync(path.join(extractedDist, file), path.join(refreshed, file))
+      }
+    }
+
     // Stamp WHICH conway-geom source these binaries came from. Without this
     // the bundle is indistinguishable from one built here, and the caveat
     // below is only a console line nobody re-reads six commits later.
@@ -134,6 +147,9 @@ function main() {
       `(${files.join(', ')}) into:`)
     for (const target of DIST_TARGETS) {
       console.log(`  - ${path.relative(REPO_ROOT, target)}`)
+    }
+    if (refreshed !== null) {
+      console.log(`  - ${path.relative(REPO_ROOT, refreshed)} (the bundles' copy)`)
     }
     console.log('[prebuilt-wasm] done. NOTE: this is the last-published build; ' +
       'rebuild from source if you changed the conway-geom submodule. ' +
