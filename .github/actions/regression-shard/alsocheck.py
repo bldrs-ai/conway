@@ -651,7 +651,11 @@ def private_render_comment(codes: list[str], png_dir: Path, repo: str,
         return lines
     tree = f'https://github.com/{repo}/tree/{branch}/{dest}'
     blob = f'https://github.com/{repo}/blob/{branch}/{dest}'
-    done, none = rendered_codes(codes, png_dir)
+    _, none = rendered_codes(codes, png_dir)
+    # The header counts a code as rendered only with a candidate image: a
+    # before-only code is the failure candidate_unrendered names below.
+    with_after = [code for code in codes
+                  if (png_dir / f'{code}-after.png').is_file()]
     rows = ['| code | before | after |', '| --- | --- | --- |']
     for code in codes:
         cells = []
@@ -662,11 +666,12 @@ def private_render_comment(codes: list[str], png_dir: Path, repo: str,
                 cells.append('_not rendered_')
         rows.append(f'| `{code}` | {cells[0]} | {cells[1]} |')
     lines += [
-        f'{len(done)} of {len(codes)} private model(s) rendered. Images and '
-        f'the full report are in [`{repo}`]({tree}), and open only for '
-        'people with access to that repo. Nothing here is published to '
-        'this repo. The links work once this run\'s `visual-diff-private` '
-        'job has finished green: its last step is the push.', '']
+        f'{len(with_after)} of {len(codes)} private model(s) rendered by the '
+        f'candidate. Images and the full report are in [`{repo}`]({tree}), '
+        'and open only for people with access to that repo. Nothing here is '
+        'published to this repo. The links work once this run\'s '
+        '`visual-diff-private` job has pushed the renders, which it does '
+        'before failing on any missing one.', '']
     if none:
         lines += ['> [!WARNING]',
                   '> Rendered nothing for: '

@@ -405,16 +405,18 @@ jobs:
               fi
               continue
             fi
-            if [ ! -f "$cand" ] && [ "$rc" -eq 3 ]; then
-              # ifc_regression_main's RELEASED_TOPOLOGY_EXIT_CODE (conway#818):
-              # it writes no digest by design, so "extraction failed" would
-              # name the wrong cause.
-              echo "::error::No digest produced for $f -- the walk read a geometry after releasing its canonical topology (exit 3, conway#818; see the 'Released canonical topology was read' line above)."
-              status=1
-              continue
+            # The run's verdict before the golden diff: no digest, or exit 3
+            # (conway#818's released-topology gate, which can fire after the
+            # digest is written), fails the model. The decision lives in
+            # tier_a_outcome.py so it is tested (test_tier_a_outcome.py).
+            if [ -f "$cand" ]; then has_digest=1; else has_digest=0; fi
+            # A failing script must fail the model, not read as "no verdict".
+            if ! verdict=$(python3 .github/actions/regression-shard/tier_a_outcome.py "$rc" "$has_digest" "$f"); then
+              echo "::error::tier_a_outcome.py failed for $f"
+              status=1; continue
             fi
-            if [ ! -f "$cand" ]; then
-              echo "::error::No digest produced for $f -- parsing or geometry extraction likely failed for this model (see log above)."
+            if [ -n "$verdict" ]; then
+              echo "::error::${verdict}"
               status=1; continue
             fi
             if [ ! -f "$golden" ]; then
