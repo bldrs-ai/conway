@@ -905,6 +905,59 @@ implements Iterable<BaseEntity>, Model {
   }
 
   /**
+   * Run a synchronous read inside a bounded-memoization scope: what it
+   * memoizes is released when the last open scope closes (see
+   * {@link beginBoundedMemoization}), and the scope is closed on every
+   * exit path.
+   *
+   * The one way a pre-pass or an index-time read takes a scope, for IFC
+   * and AP214 alike (conway#824 for IFC; the AP214 counterpart is the
+   * product-structure and property sweeps, which read most of the model
+   * before the demand extraction sets its own budget). An entity memoized
+   * outside any scope is untracked, so it is never released and keeps its
+   * decoded field graph until `invalidate`.
+   *
+   * @param unit The read.
+   * @param budget The budget to run under, GEOMETRY_MEMOIZATION_BUDGET by
+   * default.
+   * @return {T} What `unit` returned.
+   */
+  public withBoundedMemoization< T >(
+      unit: () => T,
+      budget: number = GEOMETRY_MEMOIZATION_BUDGET ): T {
+
+    this.beginBoundedMemoization( budget )
+
+    try {
+      return unit()
+    } finally {
+      this.endBoundedMemoization()
+    }
+  }
+
+  /**
+   * Async twin of {@link withBoundedMemoization}, for a read that awaits.
+   * Scopes are counted, so it may overlap another reader's.
+   *
+   * @param unit The read.
+   * @param budget The budget to run under, GEOMETRY_MEMOIZATION_BUDGET by
+   * default.
+   * @return {Promise<T>} What `unit` resolved to.
+   */
+  public async withBoundedMemoizationAsync< T >(
+      unit: () => Promise< T >,
+      budget: number = GEOMETRY_MEMOIZATION_BUDGET ): Promise< T > {
+
+    this.beginBoundedMemoization( budget )
+
+    try {
+      return await unit()
+    } finally {
+      this.endBoundedMemoization()
+    }
+  }
+
+  /**
    * Drop the entity memo of everything memoized since the last release,
    * if that is more than {@link memoizationBudget} entities. A no-op when
    * no budget is set. Call it only between units of work: an entity a

@@ -23,7 +23,6 @@ import {
   Vector,
 } from './ifc_api'
 import { StepExternalByteStore, WindowedStepBufferProvider } from '../../step/step_buffer_provider'
-import { GEOMETRY_MEMOIZATION_BUDGET } from '../../step/step_model_base'
 import { IfcApiModelPassthrough } from './ifc_api_model_passthrough'
 import { NodeValueHandle } from './properties_passthrough'
 import * as glmatrix from 'gl-matrix'
@@ -2356,15 +2355,7 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
    */
   async withBoundedEntityMemoization< T >( unit: () => Promise< T > ): Promise< T > {
 
-    const model = this.model[0]
-
-    model.beginBoundedMemoization( GEOMETRY_MEMOIZATION_BUDGET )
-
-    try {
-      return await unit()
-    } finally {
-      model.endBoundedMemoization()
-    }
+    return this.model[0].withBoundedMemoizationAsync( unit )
   }
 
   /**
