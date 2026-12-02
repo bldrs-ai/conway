@@ -13,6 +13,12 @@ export class IfcModelGeometry implements ModelGeometry {
 
   private readonly meshes_ = new Map<number, CanonicalMesh>()
 
+  /* Meshes added since the last takeAdditions(), while recording is on —
+   * how the full-model walk finds what a product added, to release its
+   * canonical topology at the next product boundary (conway#818). Undefined,
+   * and add() pays one optional-chain, when nobody is recording. */
+  private additions_?: CanonicalMesh[]
+
   /**
    * Construct this with an IFC step model.
    *
@@ -96,6 +102,50 @@ export class IfcModelGeometry implements ModelGeometry {
 
     this.meshes_.set(mesh.localID, mesh)
     this.model.geometryResidency.noteAdded( this, mesh )
+    this.additions_?.push( mesh )
+  }
+
+  /**
+   * Start or stop recording the meshes {@link add} stores, for
+   * {@link takeAdditions}. Stopping drops anything not yet taken.
+   *
+   * @param on Whether to record.
+   */
+  public recordAdditions( on: boolean ): void {
+    this.additions_ = on ? ( this.additions_ ?? [] ) : void 0
+  }
+
+  /**
+   * The meshes added since the last call (or since recording started), in
+   * the order they were added. Empty when not recording.
+   *
+   * A mesh listed here may since have been replaced or deleted under its
+   * local ID; compare against {@link peekByLocalID} before acting on it.
+   *
+   * @return {CanonicalMesh[]} The recorded meshes, now owned by the caller.
+   */
+  public takeAdditions(): CanonicalMesh[] {
+
+    const additions = this.additions_
+
+    if ( additions === void 0 || additions.length === 0 ) {
+      return []
+    }
+
+    this.additions_ = []
+
+    return additions
+  }
+
+  /**
+   * The mesh held for a local ID WITHOUT touching residency recency, as
+   * {@link hasLocalID} does — for bookkeeping that must not reorder eviction.
+   *
+   * @param localID The geometry's local ID.
+   * @return {CanonicalMesh | undefined} The mesh, if held.
+   */
+  public peekByLocalID( localID: number ): CanonicalMesh | undefined {
+    return this.meshes_.get( localID )
   }
 
   /**
