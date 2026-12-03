@@ -18,6 +18,11 @@ import StepEntityIdentifierParser from './step_entity_identifier_parser'
 import StepEnumParser from './step_enum_parser'
 import StepStringParser from './step_string_parser'
 import StepVtableBuilder, { IndexMark } from './step_vtable_builder'
+import {
+  STEP_RECORD_PLAIN_BYTE,
+  STEP_WHITESPACE,
+  stepSkipString,
+} from './step_field_decoder'
 
 export interface StepIndexEntryBase<TypeIDType> {
 
@@ -396,7 +401,7 @@ export default class StepParser<TypeIDType> extends StepHeaderParser {
 
     while (cursor < endCursor && stackDepth > 0) {
       // skip whitespace.
-      while (cursor < endCursor && WHITESPACE.has(input[cursor])) {
+      while (cursor < endCursor && STEP_WHITESPACE[input[cursor]] === 1) {
         ++cursor
       }
 
@@ -414,12 +419,23 @@ export default class StepParser<TypeIDType> extends StepHeaderParser {
 
       // Eat characters until we get to a comma or close paren.
       while (cursor < endCursor) {
+
+        // Most of a record is bytes none of the cases below acts on, so step
+        // over a run of them first (STEP_RECORD_PLAIN_BYTE).
+        while (cursor < endCursor && STEP_RECORD_PLAIN_BYTE[input[cursor]] === 1) {
+          ++cursor
+        }
+
+        if (cursor === endCursor) {
+          break
+        }
+
         const readChar = input[cursor]
 
         // String is a special case because it might contain control characters,
         // we will run the string parsing DFA to skip over it.
         if (readChar === QUOTE) {
-          const parsedStringOffset = stringParser(input, cursor, endCursor)
+          const parsedStringOffset = stepSkipString(input, cursor, endCursor)
 
           // Couldn't parse a string, something's wrong.
           if (parsedStringOffset === void 0) {

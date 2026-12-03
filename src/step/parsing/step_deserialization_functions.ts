@@ -1,11 +1,16 @@
 import HexParser from '../../parsing/hex_parser'
-import ParsingBuffer from '../../parsing/parsing_buffer'
 import ParsingConstants from '../../parsing/parsing_constants'
 import TokenMatch from '../../parsing/token_parsing'
 import StepCommentParser from './step_comment_parser'
 import StepEntityIdentifierParser from './step_entity_identifier_parser'
 import StepEnumParser from './step_enum_parser'
 import StepStringParser from './step_string_parser'
+import {
+  STEP_VALUE_BYTE,
+  stepReadReal,
+  stepSkipString,
+  stepSkipWhitespaceAndComments,
+} from './step_field_decoder'
 
 
 const trueMatch         = new TokenMatch( '.TRUE.' )
@@ -18,7 +23,6 @@ const DOLLAR           = ParsingConstants.DOLLAR
 const identifierParser = StepEntityIdentifierParser.Instance
 const commentParser    = StepCommentParser.Instance.match
 
-const WHITESPACE   = ParsingConstants.WHITE_SPACE_SET
 const OPEN_PAREN   = ParsingConstants.OPEN_PAREN
 const CLOSE_PAREN  = ParsingConstants.CLOSE_PAREN
 const QUOTE        = ParsingConstants.QUOTE
@@ -28,27 +32,21 @@ const HASH         = ParsingConstants.HASH
 const ZERO         = ParsingConstants.ZERO
 const SLASH        = ParsingConstants.SLASH
 
-const EMPTY_PARSING_BYTES = new Uint8Array( 1 )
-
-const parsingBufferReusable = new ParsingBuffer( EMPTY_PARSING_BYTES, 0, 1 )
-
 /**
- * Drop the module-level scratch parsing buffer's reference to the last
- * buffer it read from.
- *
- * The scratch is `reinit`-pointed at a caller's buffer on every numeric
- * extraction and never cleared, so after a parse it silently pins the
- * ENTIRE source buffer (hundreds of MB on large models) until the next
- * extraction repoints it. That was invisible while the model itself
- * held the source, but once `spillSourceToExternalStore` releases the
- * model's copy this scratch became the last thing keeping it alive
- * (found via heap-snapshot retainer chain:
+ * Formerly: drop the module-level scratch `ParsingBuffer` that numeric
+ * extraction re-pointed at the caller's buffer on every read. Left alone it
+ * pinned the ENTIRE source after a parse, and once
+ * `spillSourceToExternalStore` released the model's copy it was the last
+ * thing keeping the source alive (heap-snapshot retainer chain:
  * `Context[parsingBufferReusable] → ParsingBuffer.buffer → source`).
- * Called from the model's spill and cache-release paths; safe at any
- * time because every use reinits the scratch first.
+ *
+ * {@link stepExtractNumber} now decodes straight from the caller's buffer
+ * (step_field_decoder.ts's `stepReadReal`), so there is no scratch and
+ * nothing to drop. Kept as a no-op so the model's spill and cache-release
+ * paths, which call it, need no change.
  */
 export function releaseScratchParsingBuffer(): void {
-  parsingBufferReusable.reinit( EMPTY_PARSING_BYTES, 0, 1 )
+  // Nothing holds a buffer between extractions any more.
 }
 
 
@@ -120,11 +118,9 @@ export function stepExtractNumber(
     buffer: Uint8Array,
     cursor: number,
     endCursor: number ): number | undefined {
-  // We only use these in parsing here and with JavaScript we don't
-  // need to worry about thread re-entrancy.
-  parsingBufferReusable.reinit( buffer, cursor, endCursor )
-
-  return parsingBufferReusable.readReal()
+  // ParsingBuffer#readReal's exact algorithm, without a ParsingBuffer:
+  // see step_field_decoder.ts.
+  return stepReadReal( buffer, cursor, endCursor )
 }
 
 
@@ -217,19 +213,8 @@ export function skipValue(
   // Eat characters until we get to a comma or close paren.
   while ( cursor < endCursor ) {
 
-    let previousCursor: number
-
     // Skip commment and whitespace.
-    do {
-      previousCursor = cursor
-
-      while ( cursor < endCursor && WHITESPACE.has( buffer[ cursor ]) ) {
-        ++cursor
-      }
-
-      cursor = commentParser( buffer, cursor, endCursor ) ?? cursor
-    }
-    while ( previousCursor !== cursor )
+    cursor = stepSkipWhitespaceAndComments( buffer, cursor, endCursor )
 
     const readChar = buffer[ cursor ]
 
@@ -242,7 +227,7 @@ export function skipValue(
 
       case QUOTE: {
 
-        const parsedStringOffset = stringParser( buffer, cursor, endCursor )
+        const parsedStringOffset = stepSkipString( buffer, cursor, endCursor )
 
         // Couldn't parse a string, something's wrong.
         if ( parsedStringOffset === void 0 ) {
@@ -280,7 +265,14 @@ export function skipValue(
 
       default:
 
+        // A run of bytes none of the cases above handles (a number, an
+        // enum, a reference) would take this branch one byte per trip
+        // round the loop; take the whole run here instead.
         ++cursor
+
+        while ( cursor < endCursor && STEP_VALUE_BYTE[ buffer[ cursor ] ] === 1 ) {
+          ++cursor
+        }
     }
   }
 
@@ -308,18 +300,7 @@ export function stepExtractArrayBegin(
 
   ++cursor
 
-  let previousCursor
-
-  do {
-    previousCursor = cursor
-
-    while ( cursor < endCursor && WHITESPACE.has( buffer[ cursor ]) ) {
-      ++cursor
-    }
-
-    cursor = commentParser( buffer, cursor, endCursor ) ?? cursor
-  }
-  while ( previousCursor !== cursor )
+  cursor = stepSkipWhitespaceAndComments( buffer, cursor, endCursor )
 
   if ( buffer[ cursor ] === CLOSE_PAREN ) {
     return -( cursor + 1 )
@@ -343,18 +324,7 @@ export function stepExtractArrayToken(
     cursor: number,
     endCursor: number ): number {
 
-  let previousCursor: number
-
-  do {
-    previousCursor = cursor
-
-    while ( cursor < endCursor && WHITESPACE.has( buffer[ cursor ]) ) {
-      ++cursor
-    }
-
-    cursor = commentParser( buffer, cursor, endCursor ) ?? cursor
-  }
-  while ( previousCursor !== cursor )
+  cursor = stepSkipWhitespaceAndComments( buffer, cursor, endCursor )
 
   if ( cursor >= endCursor ) {
     throw new Error( 'Unterminated array' )
@@ -371,16 +341,7 @@ export function stepExtractArrayToken(
 
   cursor += 1
 
-  do {
-    previousCursor = cursor
-
-    while ( cursor < endCursor && WHITESPACE.has( buffer[ cursor ]) ) {
-      ++cursor
-    }
-
-    cursor = commentParser( buffer, cursor, endCursor ) ?? cursor
-  }
-  while ( previousCursor !== cursor )
+  cursor = stepSkipWhitespaceAndComments( buffer, cursor, endCursor )
 
   return cursor
 }
@@ -408,18 +369,7 @@ export function* stepExtractArray(
   let stackDepth = 1
 
   while ( cursor < endCursor && stackDepth > 0 ) {
-    let previousCursor: number
-
-    do {
-      previousCursor = cursor
-
-      while ( cursor < endCursor && WHITESPACE.has( buffer[ cursor ]) ) {
-        ++cursor
-      }
-
-      cursor = commentParser( buffer, cursor, endCursor ) ?? cursor
-    }
-    while ( previousCursor !== cursor )
+    cursor = stepSkipWhitespaceAndComments( buffer, cursor, endCursor )
 
     if ( cursor >= endCursor ) {
       throw new Error( 'Unterminated array' )
@@ -435,16 +385,7 @@ export function* stepExtractArray(
 
     while ( cursor < endCursor && stackDepth > 0 && readChar !== COMMA ) {
       // skip whitespace.
-      do {
-        previousCursor = cursor
-
-        while ( cursor < endCursor && WHITESPACE.has( buffer[ cursor ]) ) {
-          ++cursor
-        }
-
-        cursor = commentParser( buffer, cursor, endCursor ) ?? cursor
-      }
-      while ( previousCursor !== cursor )
+      cursor = stepSkipWhitespaceAndComments( buffer, cursor, endCursor )
 
       if ( cursor === endCursor ) {
         break
@@ -576,18 +517,7 @@ export function stepExtractInlineElemement(
 
   cursor = identifier
 
-  let previousCursor: number
-
-  do {
-    previousCursor = cursor
-
-    while ( cursor < endCursor && WHITESPACE.has( buffer[ cursor ]) ) {
-      ++cursor
-    }
-
-    cursor = commentParser( buffer, cursor, endCursor ) ?? cursor
-  }
-  while ( previousCursor !== cursor )
+  cursor = stepSkipWhitespaceAndComments( buffer, cursor, endCursor )
 
   if ( cursor >= endCursor ) {
     return
@@ -599,16 +529,7 @@ export function stepExtractInlineElemement(
 
   ++cursor
 
-  do {
-    previousCursor = cursor
-
-    while ( cursor < endCursor && WHITESPACE.has( buffer[ cursor ]) ) {
-      ++cursor
-    }
-
-    cursor = commentParser( buffer, cursor, endCursor ) ?? cursor
-  }
-  while ( previousCursor !== cursor )
+  cursor = stepSkipWhitespaceAndComments( buffer, cursor, endCursor )
 
   return cursor
 }
