@@ -1,3 +1,7 @@
+/** The 32-bit FNV prime, 2^24 + 2^8 + 0x93. */
+// eslint-disable-next-line no-magic-numbers
+const FNV1A_PRIME = 0x01000193
+
 /**
  * FNV1A hash function, used for minimal perfect hashing algorithm.
  *
@@ -9,13 +13,13 @@
  */
 export function fnv1a( data: Uint8Array, offset: number, end: number, hash: number = 0x811C9DC5 ) {
   for ( ; offset < end; ++offset ) {
-    hash ^= data[ offset ]
-
-    // This is the equivalent to multiplying by the FNV1A polynomial,
-    // but because JavaScript numbers don't handle the multiply without coing to negative
-    // this is what we need to do to get around that.
-    // eslint-disable-next-line no-magic-numbers
-    hash += ( hash << 1 ) + ( hash << 4 ) + ( hash << 7 ) + ( hash << 8 ) + ( hash << 24 )
+    // The FNV-1a prime multiply, modulo 2^32. Math.imul keeps `hash` an
+    // int32; the shift-and-add form this replaces (hash + (hash << 1) +
+    // (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24)) left it a
+    // double between iterations and cost ~3x per key in the parse's
+    // type-keyword lookup. Both are the same value mod 2^32, which is all
+    // the `>>> 0` below keeps (hashing.test.ts checks the two agree).
+    hash = Math.imul( hash ^ data[ offset ], FNV1A_PRIME )
   }
 
   // this is needed to handle the fact that javascript has no proper unsigned concept.
@@ -38,13 +42,13 @@ export function fnv1a24(
     end: number,
     hash: number = 0x811C9DC5 ) {
   for ( ; offset < end; ++offset ) {
-    hash ^= data[ offset ]
-
-    // This is the equivalent to multiplying by the FNV1A polynomial,
-    // but because JavaScript numbers don't handle the multiply without coing to negative
-    // this is what we need to do to get around that.
-    // eslint-disable-next-line no-magic-numbers
-    hash += ( hash << 1 ) + ( hash << 4 ) + ( hash << 7 ) + ( hash << 8 ) + ( hash << 24 )
+    // The FNV-1a prime multiply, modulo 2^32. Math.imul keeps `hash` an
+    // int32; the shift-and-add form this replaces (hash + (hash << 1) +
+    // (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24)) left it a
+    // double between iterations and cost ~3x per key in the parse's
+    // type-keyword lookup. Both are the same value mod 2^32, which is all
+    // the `>>> 0` below keeps (hashing.test.ts checks the two agree).
+    hash = Math.imul( hash ^ data[ offset ], FNV1A_PRIME )
   }
 
   // this is needed to handle the fact that javascript has no proper unsigned concept.
