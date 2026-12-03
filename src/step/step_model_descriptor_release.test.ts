@@ -326,13 +326,13 @@ describe( 'descriptors are released with their memos (conway#842)', () => {
     expect( cached( model, withView.localID ) ).toBeDefined()
     expect( cached( model, viewless.localID ) ).toBeUndefined()
 
-    // Its view dropped by name, the kept descriptor is still in the
-    // captured-view set; the next release takes it out of both.
+    // The view release that drops its view drops the kept descriptor too
+    // (and takes it out of the captured-view set), with no further memo
+    // release: that is the windowed pump, which releases memos inside
+    // readTrackingSourceViews and views on the way out.
     const descriptor = cached( model, withView.localID )
 
     model.releaseSourceViews( [ withView.localID ] )
-    model.getElementByLocalID( withView.localID )
-    model.releaseMemoizedEntitiesOverBudget()
 
     expect( cached( model, withView.localID ) ).toBeUndefined()
     expect( ( model as any ).capturedViews_.has( descriptor ) ).toBe( false )
@@ -341,6 +341,75 @@ describe( 'descriptors are released with their memos (conway#842)', () => {
     // And it reads the same, faulting its window back in.
     expect( dump( model.getElementByLocalID( withView.localID ) as StepEntityBase< any > ) )
         .toBe( before )
+  } )
+
+  test( 'windowed: each view release sweeps kept descriptors, sparing re-memoized ones', () => {
+
+    const bytes = new Uint8Array( fs.readFileSync( 'data/as1-oc-214.stp' ) )
+    const sink = new ColumnarIndexSink< EntityTypesAP214 >()
+    const built = buildIndexStreaming(
+        new BufferByteSource( bytes ), AP214StepParser.Instance, 64 * 1024, void 0, sink )
+
+    expect( built.result ).toBe( ParseResult.COMPLETE )
+
+    const model = new AP214StepModel( void 0, sink.finalize(),
+        new WindowedStepBufferProvider( new InMemoryStepByteStore( bytes, true ), 4096, 2 ) )
+
+    model.trackCapturedSourceViews = true
+    model.memoizationBudget = 0
+    model.memoizationPinAfterReleases = NEVER_PIN
+
+    // readTrackingSourceViews is the pump's shape: memos released inside
+    // the scope, views on the way out. Its branch below drives that itself.
+    const releases: Array< [ string, () => void ] > = [
+      [ 'releaseCapturedSourceViews', () => model.releaseCapturedSourceViews() ],
+      [ 'releaseAllSourceViews', () => model.releaseAllSourceViews() ],
+      [ 'readTrackingSourceViews', () => void 0 ],
+    ]
+
+    let localID = 0
+
+    for ( const [ name, release ] of releases ) {
+
+      // `dropped` keeps its descriptor at the memo release (it holds a view);
+      // `kept` is read again after that, so it is memoized when the view
+      // release comes and must keep its descriptor.
+      const dropped = model.getElementByLocalID( localID++ ) as StepEntityBase< any >
+      const droppedBefore = dump( dropped )
+      const kept = model.getElementByLocalID( localID++ ) as StepEntityBase< any >
+      dump( kept )
+
+      if ( name !== 'readTrackingSourceViews' ) {
+        model.releaseMemoizedEntitiesOverBudget()
+      } else {
+        // Inside the scope the views are tracked, released on the way out.
+        model.releaseAllSourceViews()
+        model.readTrackingSourceViews( () => {
+          dump( model.getElementByLocalID( dropped.localID ) as StepEntityBase< any > )
+          dump( model.getElementByLocalID( kept.localID ) as StepEntityBase< any > )
+          model.releaseMemoizedEntitiesOverBudget()
+          model.getElementByLocalID( kept.localID )
+        } )
+        expect( cached( model, dropped.localID ) ).toBeUndefined()
+        expect( cached( model, kept.localID )?.entity !== void 0 ).toBe( true )
+        expect( dump( model.getElementByLocalID( dropped.localID ) as StepEntityBase< any > ) )
+            .toBe( droppedBefore )
+        continue
+      }
+
+      expect( cached( model, dropped.localID )?.buffer ).toBeDefined()
+      expect( cached( model, kept.localID )?.buffer ).toBeDefined()
+
+      const keptEntity = model.getElementByLocalID( kept.localID )
+
+      release()
+
+      expect( cached( model, dropped.localID ) ).toBeUndefined()
+      // Identity by boolean: a failing toBe would try to print a cyclic entity.
+      expect( cached( model, kept.localID )?.entity === keptEntity ).toBe( true )
+      expect( dump( model.getElementByLocalID( dropped.localID ) as StepEntityBase< any > ) )
+          .toBe( droppedBefore )
+    }
   } )
 
   test( 'compaction bounds the vtable over repeated release and re-read', () => {

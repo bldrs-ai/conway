@@ -333,9 +333,12 @@ implements Iterable<BaseEntity>, Model {
    * entities keep their memo, so their descriptor stays with it. On a
    * windowed source, a descriptor that still holds a window view is kept:
    * that view can be what lets a later read of the record stay
-   * synchronous, so dropping it is left to the view releases
-   * ({@link releaseSourceViews} and its siblings), and the descriptor goes
-   * at a later memo release once its view has been dropped.
+   * synchronous. Such a descriptor is remembered, and the view release
+   * that later drops its view ({@link releaseSourceViews},
+   * {@link releaseAllSourceViews}, {@link releaseCapturedSourceViews})
+   * drops it too, unless the record was memoized again in between. That is
+   * the windowed pump's shape: products release their memos inside
+   * `readTrackingSourceViews`, which drops the views on the way out.
    *
    * An entity still held elsewhere keeps its own descriptor and stays
    * readable, as after `invalidate(true)`.
@@ -348,6 +351,13 @@ implements Iterable<BaseEntity>, Model {
   // second time, so without compactVtable the builder would grow with
   // every release over a long session.
   private vtableDroppedSlots_ = 0
+
+  // Local IDs whose memo was released while their descriptor still held a
+  // window view, so the descriptor was kept (see releaseDescriptorsWithMemos).
+  // A view release drops the view later; the sweep after it
+  // (dropReleasedViewlessDescriptors_) then drops the descriptor, or the
+  // windowed pump would keep every descriptor it read until invalidate.
+  private viewHeldReleased_: number[] = []
 
   /**
    * The builder size below which a release never compacts the vtable (see
@@ -824,6 +834,7 @@ implements Iterable<BaseEntity>, Model {
 
       this.vtableBuilder_.clear( true )
       this.vtableDroppedSlots_ = 0
+      this.viewHeldReleased_ = []
 
       // The module-level scratch parsing buffer stays pointed at the
       // last buffer a numeric extraction read from — after a parse,
@@ -1037,6 +1048,9 @@ implements Iterable<BaseEntity>, Model {
           capturedViews.delete( descriptor )
 
           this.vtableDroppedSlots_ += descriptor.vtableCount ?? 0
+
+        } else if ( releaseDescriptors && descriptorCache[ localID ] === descriptor ) {
+          this.viewHeldReleased_.push( localID )
         }
       }
     }
@@ -1045,6 +1059,48 @@ implements Iterable<BaseEntity>, Model {
 
     if ( used >= this.vtableCompactMinSlots && this.vtableDroppedSlots_ * 2 >= used ) {
       this.compactVtable()
+    }
+  }
+
+  /**
+   * Drop the descriptors {@link releaseMemoizedEntities} kept only because
+   * they held a window view, now that a view release has taken the view,
+   * unless the record was memoized again in between. Runs at the end of
+   * each view release.
+   */
+  private dropReleasedViewlessDescriptors_(): void {
+
+    const localIDs = this.viewHeldReleased_
+
+    if ( localIDs.length === 0 ) {
+      return
+    }
+
+    this.viewHeldReleased_ = []
+
+    const descriptorCache = this.descriptorCache_
+
+    for ( const localID of localIDs ) {
+
+      const descriptor = descriptorCache[ localID ]
+
+      if ( descriptor === void 0 ) {
+        continue
+      }
+
+      if ( descriptor.buffer !== void 0 || descriptor.entity !== void 0 ) {
+        // Still holding a view, or memoized again: keep it for a later
+        // release (a re-memoized one is tracked again by its new memo).
+        if ( descriptor.entity === void 0 ) {
+          this.viewHeldReleased_.push( localID )
+        }
+        continue
+      }
+
+      descriptorCache[ localID ] = void 0
+      // releaseSourceViews clears `buffer` without leaving the set.
+      this.capturedViews_.delete( descriptor )
+      this.vtableDroppedSlots_ += descriptor.vtableCount ?? 0
     }
   }
 
@@ -1720,6 +1776,8 @@ implements Iterable<BaseEntity>, Model {
 
     releaseScratchParsingBuffer()
 
+    this.dropReleasedViewlessDescriptors_()
+
     return released
   }
 
@@ -2243,6 +2301,8 @@ implements Iterable<BaseEntity>, Model {
     }
 
     releaseScratchParsingBuffer()
+
+    this.dropReleasedViewlessDescriptors_()
   }
 
 
@@ -2296,6 +2356,8 @@ implements Iterable<BaseEntity>, Model {
     this.capturedViews_.clear()
 
     releaseScratchParsingBuffer()
+
+    this.dropReleasedViewlessDescriptors_()
   }
 
 
