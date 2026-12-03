@@ -341,7 +341,13 @@ implements Iterable<BaseEntity>, Model {
    * `readTrackingSourceViews`, which drops the views on the way out.
    *
    * An entity still held elsewhere keeps its own descriptor and stays
-   * readable, as after `invalidate(true)`.
+   * readable, as after `invalidate(true)`; a window view it faults into
+   * that descriptor later is remembered so the view releases still reach
+   * it (detachedViews_).
+   *
+   * `false` restores the previous behaviour exactly: no descriptor is
+   * dropped, the vtable is not compacted automatically (an explicit
+   * {@link compactVtable} still works), and no detached view is recorded.
    */
   public releaseDescriptorsWithMemos: boolean = true
 
@@ -357,7 +363,9 @@ implements Iterable<BaseEntity>, Model {
   // A view release drops the view later; the sweep after it
   // (dropReleasedViewlessDescriptors_) then drops the descriptor, or the
   // windowed pump would keep every descriptor it read until invalidate.
-  private viewHeldReleased_: number[] = []
+  // A Set: a record re-memoized and released again while its view is still
+  // held must not be listed twice (pin-exempt types are released every pass).
+  private viewHeldReleased_ = new Set< number >()
 
   // Window views faulted into a descriptor that is no longer the cached one
   // for its local ID: one a caller's entity still reads through after the
@@ -844,7 +852,7 @@ implements Iterable<BaseEntity>, Model {
 
       this.vtableBuilder_.clear( true )
       this.vtableDroppedSlots_ = 0
-      this.viewHeldReleased_ = []
+      this.viewHeldReleased_ = new Set< number >()
 
       // The module-level scratch parsing buffer stays pointed at the
       // last buffer a numeric extraction read from — after a parse,
@@ -1061,14 +1069,15 @@ implements Iterable<BaseEntity>, Model {
           this.vtableDroppedSlots_ += descriptor.vtableCount ?? 0
 
         } else if ( releaseDescriptors && descriptorCache[ localID ] === descriptor ) {
-          this.viewHeldReleased_.push( localID )
+          this.viewHeldReleased_.add( localID )
         }
       }
     }
 
     const used = this.vtableBuilder_.length
 
-    if ( used >= this.vtableCompactMinSlots && this.vtableDroppedSlots_ * 2 >= used ) {
+    if ( releaseDescriptors && used >= this.vtableCompactMinSlots &&
+        this.vtableDroppedSlots_ * 2 >= used ) {
       this.compactVtable()
     }
   }
@@ -1090,7 +1099,7 @@ implements Iterable<BaseEntity>, Model {
   private noteDetachedView_(
       element: StepEntityInternalReference< EntityTypeIDs >, localID?: number ): void {
 
-    if ( localID === void 0 || this.buffer_ !== void 0 ||
+    if ( !this.releaseDescriptorsWithMemos || localID === void 0 || this.buffer_ !== void 0 ||
         this.descriptorCache_[ localID ] === element ||
         this.complexEntries_?.get( localID ) === element ) {
       return
@@ -1143,11 +1152,11 @@ implements Iterable<BaseEntity>, Model {
 
     const localIDs = this.viewHeldReleased_
 
-    if ( localIDs.length === 0 ) {
+    if ( localIDs.size === 0 ) {
       return
     }
 
-    this.viewHeldReleased_ = []
+    this.viewHeldReleased_ = new Set< number >()
 
     const descriptorCache = this.descriptorCache_
 
@@ -1163,7 +1172,7 @@ implements Iterable<BaseEntity>, Model {
         // Still holding a view, or memoized again: keep it for a later
         // release (a re-memoized one is tracked again by its new memo).
         if ( descriptor.entity === void 0 ) {
-          this.viewHeldReleased_.push( localID )
+          this.viewHeldReleased_.add( localID )
         }
         continue
       }
@@ -1694,7 +1703,9 @@ implements Iterable<BaseEntity>, Model {
       // (both stop at vtableCount), so it is dead now. Count it here: the
       // release counts only vtableCount, and a mask under half the row would
       // otherwise never trip the compaction trigger (conway#847 review).
-      this.vtableDroppedSlots_ += extratedEntry[ 1 ] - masked
+      if ( this.releaseDescriptorsWithMemos ) {
+        this.vtableDroppedSlots_ += extratedEntry[ 1 ] - masked
+      }
     }
 
     return true
@@ -1846,7 +1857,13 @@ implements Iterable<BaseEntity>, Model {
 
     const captured = this.capturedViews_
 
+    // Views faulted into detached descriptors and descriptors kept for a
+    // view are not in `captured` (tracking may have been off when they were
+    // taken), so drain them even when it is empty.
+    this.dropDetachedViews_()
+
     if ( captured.size === 0 ) {
+      this.dropReleasedViewlessDescriptors_()
       return 0
     }
 
@@ -1860,7 +1877,6 @@ implements Iterable<BaseEntity>, Model {
 
     releaseScratchParsingBuffer()
 
-    this.dropDetachedViews_()
     this.dropReleasedViewlessDescriptors_()
 
     return released

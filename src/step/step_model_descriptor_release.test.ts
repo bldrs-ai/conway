@@ -86,6 +86,54 @@ function cached( model: StepModelBase< any >, localID: number ): any {
 }
 
 /**
+ * Every field cursor of an entity, read straight off its vtable (the value
+ * getters cache, so they would not show a moved or overwritten vtable).
+ *
+ * @param entity The entity.
+ * @return {string} The cursors and end cursor, comma separated.
+ */
+function rawCursors( entity: StepEntityBase< any > ): string {
+
+  const reference = ( entity as any ).guaranteeVTable()
+  const cursors: number[] = []
+
+  for ( let field = 0; field < reference.vtableCount; ++field ) {
+    cursors.push( ( entity as any ).getOffsetCursor( field, 0, 0 ) )
+  }
+
+  cursors.push( reference.endCursor )
+
+  return cursors.join( ',' )
+}
+
+
+/**
+ * A windowed AP214 model over `data/as1-oc-214.stp`, memoization bounded at
+ * zero and never pinning.
+ *
+ * @param track Captured-view tracking.
+ * @return {AP214StepModel} The model.
+ */
+function openWindowedAs1( track: boolean ): AP214StepModel {
+
+  const bytes = new Uint8Array( fs.readFileSync( 'data/as1-oc-214.stp' ) )
+  const sink = new ColumnarIndexSink< EntityTypesAP214 >()
+
+  buildIndexStreaming(
+      new BufferByteSource( bytes ), AP214StepParser.Instance, 64 * 1024, void 0, sink )
+
+  const model = new AP214StepModel( void 0, sink.finalize(),
+      new WindowedStepBufferProvider( new InMemoryStepByteStore( bytes, true ), 4096, 2 ) )
+
+  model.trackCapturedSourceViews = track
+  model.memoizationBudget = 0
+  model.memoizationPinAfterReleases = NEVER_PIN
+
+  return model
+}
+
+
+/**
  * Every decoded field of an entity, as a string: each attribute in
  * schema order read through its generated getter, references as their
  * express ID (or inline local ID), lists recursively. A getter that throws
@@ -217,11 +265,18 @@ describe( 'descriptors are released with their memos (conway#842)', () => {
     expect( rebuilt ).toBeGreaterThan( 100 )
 
     // A compaction moves the cached descriptors' slices and leaves the held
-    // ones on the old buffers: both keep decoding the same.
+    // ones on the old buffers: both keep decoding the same. The held
+    // entities decoded every field above and cache the values, so check
+    // their cursors raw against a fresh model as well: that is what reads
+    // the vtable a compaction could have moved out from under them.
     model.compactVtable()
+
+    const fresh = openResident( path )
 
     for ( const [ entity, before ] of held ) {
       expect( dump( entity ) ).toBe( before )
+      expect( rawCursors( entity ) )
+          .toBe( rawCursors( fresh.getElementByLocalID( entity.localID ) as StepEntityBase< any > ) )
     }
 
     for ( let localID = 0; localID < model.size; ++localID ) {
@@ -474,6 +529,95 @@ describe( 'descriptors are released with their memos (conway#842)', () => {
 
     // And the held entity still reads, faulting the view back in.
     expect( dump( held ) ).toBe( expected )
+  } )
+
+  test( 'windowed, untracked: an empty tracked scope still drops detached views', () => {
+
+    const model = openWindowedAs1( false )
+    const held = model.getElementByLocalID( 3 ) as StepEntityBase< any >
+    const detached = ( held as any ).internalReference_
+
+    model.releaseMemoizedEntitiesOverBudget()
+    expect( cached( model, 3 ) ).toBeUndefined()
+
+    ;( held as any ).guaranteeVTable()
+    expect( detached.buffer ).toBeDefined()
+
+    // Captures nothing, so the captured set is empty on the way out.
+    model.readTrackingSourceViews( () => 0 )
+
+    expect( detached.buffer ).toBeUndefined()
+    expect( ( model as any ).detachedViews_.size ).toBe( 0 )
+  } )
+
+  test( 'a record released repeatedly while its view is held is listed once', () => {
+
+    const model = openWindowedAs1( false )
+    const entity = model.getElementByLocalID( 0 ) as StepEntityBase< any >
+
+    ;( entity as any ).guaranteeVTable()
+
+    for ( let pass = 0; pass < 20; ++pass ) {
+      model.getElementByLocalID( 0 )
+      model.releaseMemoizedEntitiesOverBudget()
+      // An unrelated view release: the sweep runs and keeps record 0.
+      model.releaseSourceViews( [ 5 ] )
+    }
+
+    expect( cached( model, 0 ) ).toBeDefined()
+    expect( [ ...( model as any ).viewHeldReleased_ ].length ).toBe( 1 )
+  } )
+
+  test( 'releaseDescriptorsWithMemos = false restores the old behaviour exactly', () => {
+
+    // Masked rows (the dropped-slot count), the compaction trigger, and a
+    // late view on a held entity (the detached-view record) all stay off.
+    const probe = openIfc( 'data/index.ifc' )
+    const masks = new Map< number, number >()
+
+    for ( let localID = 0; localID < probe.size; ++localID ) {
+      const entity = probe.getElementByLocalID( localID )
+
+      if ( entity?.expressID !== void 0 ) {
+        masks.set( entity.expressID, 1 )
+      }
+    }
+
+    const model = openIfc( 'data/index.ifc' )
+    model.setFieldMasks( masks )
+    model.releaseDescriptorsWithMemos = false
+    model.memoizationBudget = 0
+    model.memoizationPinAfterReleases = NEVER_PIN
+    model.vtableCompactMinSlots = 64
+
+    let compactions = 0
+    const compact = model.compactVtable.bind( model )
+    model.compactVtable = () => ++compactions && compact()
+
+    for ( let pass = 0; pass < 4; ++pass ) {
+      for ( let localID = 0; localID < model.size; ++localID ) {
+        const entity = model.getElementByLocalID( localID )
+
+        if ( entity !== void 0 ) {
+          rawCursors( entity )
+        }
+      }
+
+      model.releaseMemoizedEntitiesOverBudget()
+    }
+
+    expect( compactions ).toBe( 0 )
+    expect( ( model as any ).vtableDroppedSlots_ ).toBe( 0 )
+
+    const windowed = openWindowedAs1( false )
+    windowed.releaseDescriptorsWithMemos = false
+    const held = windowed.getElementByLocalID( 3 ) as StepEntityBase< any >
+
+    windowed.releaseMemoizedEntitiesOverBudget()
+    expect( cached( windowed, 3 ) === ( held as any ).internalReference_ ).toBe( true )
+    windowed.invalidate( true )
+    ;( held as any ).guaranteeVTable()
+    expect( ( windowed as any ).detachedViews_.size ).toBe( 0 )
   } )
 
   test( 'compaction bounds the vtable over repeated release and re-read', () => {
