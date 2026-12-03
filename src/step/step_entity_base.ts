@@ -1348,7 +1348,8 @@ export default abstract class StepEntityBase<EntityTypeIDs extends number> imple
     // empty one (bldrs-ai/Share#2139). Its reads page through the current
     // provider either way.
     if (internalReference.vtableIndex === void 0) {
-      const populated = this.model.populateVtableEntryRaw(internalReference)
+      // The local ID: see guaranteeBuffer.
+      const populated = this.model.populateVtableEntryRaw(internalReference, this.localID)
 
       if (!populated) {
         throw new Error('Entity does not have matching table entry to read from model')
@@ -1370,7 +1371,9 @@ export default abstract class StepEntityBase<EntityTypeIDs extends number> imple
     // spill, a view released from it (releaseCapturedSourceViews) must be
     // re-acquired into it, not into the model's newer one.
     if (this.internalReference_.buffer === void 0) {
-      this.model.populateBufferEntryRaw(this.internalReference_)
+      // The local ID lets a view faulted into a released (detached)
+      // descriptor still be dropped by the view releases.
+      this.model.populateBufferEntryRaw(this.internalReference_, this.localID)
     }
   }
 }

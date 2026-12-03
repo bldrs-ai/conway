@@ -20,6 +20,40 @@ export default class StepVtableBuilder {
   }
 
   /**
+   * The number of slots pushed into the current buffer, completed rows and
+   * any row in progress.
+   *
+   * @return {number} The slot count.
+   */
+  public get length(): number {
+    return this.bufferMark_
+  }
+
+  /**
+   * Continue in a new buffer whose first `mark` slots are already filled,
+   * for a compaction that has copied the live rows there
+   * (StepModelBase#compactVtable).
+   *
+   * Call it only between rows. Slots of a row that was pushed but never
+   * completed belong to no descriptor (a record whose extraction failed
+   * part-way), so they are dropped with the old buffer rather than carried
+   * into the next row.
+   *
+   * The old buffer is left untouched: every descriptor holds its own
+   * `vtable` reference, so one that still points into it keeps reading
+   * the same slots.
+   *
+   * @param buffer The new buffer.
+   * @param mark How many leading slots of it are in use.
+   */
+  public rebase( buffer: Uint32Array, mark: number ): void {
+
+    this.buffer_     = buffer
+    this.bufferMark_ = mark
+    this.indexMark_  = mark
+  }
+
+  /**
    * Construct this with an initial buffer allocation.
    *
    * @param startingBufferSize The initial size of the buffer to allocate, in 32 bit intervals.
