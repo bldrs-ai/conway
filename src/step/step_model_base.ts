@@ -359,6 +359,16 @@ implements Iterable<BaseEntity>, Model {
   // windowed pump would keep every descriptor it read until invalidate.
   private viewHeldReleased_: number[] = []
 
+  // Window views faulted into a descriptor that is no longer the cached one
+  // for its local ID: one a caller's entity still reads through after the
+  // descriptor was released with its memo (or after invalidate(true)). The
+  // view releases look records up through descriptorCache_ and would never
+  // reach these, so the kept entity would pin its window past the
+  // residency cap (conway#847 review). Keyed by local ID for
+  // releaseSourceViews; every view release drains what it covers.
+  private detachedViews_ =
+    new Map< number, StepEntityInternalReference< EntityTypeIDs >[] >()
+
   /**
    * The builder size below which a release never compacts the vtable (see
    * {@link compactVtable}). A field so tests can reach the compaction on
@@ -851,6 +861,7 @@ implements Iterable<BaseEntity>, Model {
       // rematerialise from the columns on next access.
       this.descriptorCache_ = []
       this.capturedViews_.clear()
+      this.dropDetachedViews_()
 
       // Complex (multiMapping) entries are retained objects; clear their lazy
       // fields in place, matching the previous per-entry reset. The mapped
@@ -1068,6 +1079,66 @@ implements Iterable<BaseEntity>, Model {
    * unless the record was memoized again in between. Runs at the end of
    * each view release.
    */
+  /**
+   * Remember a window view just captured into a descriptor that is not the
+   * model's current one for `localID` (see detachedViews_). Windowed sources
+   * only; a no-op without a local ID.
+   *
+   * @param element The descriptor that captured a view.
+   * @param localID Its record's local ID, if the caller knows it.
+   */
+  private noteDetachedView_(
+      element: StepEntityInternalReference< EntityTypeIDs >, localID?: number ): void {
+
+    if ( localID === void 0 || this.buffer_ !== void 0 ||
+        this.descriptorCache_[ localID ] === element ||
+        this.complexEntries_?.get( localID ) === element ) {
+      return
+    }
+
+    const held = this.detachedViews_.get( localID )
+
+    if ( held === void 0 ) {
+      this.detachedViews_.set( localID, [ element ] )
+    } else if ( !held.includes( element ) ) {
+      held.push( element )
+    }
+  }
+
+
+  private dropDetachedViews_( localID?: number ): void {
+
+    if ( this.detachedViews_.size === 0 ) {
+      return
+    }
+
+    if ( localID !== void 0 ) {
+
+      const held = this.detachedViews_.get( localID )
+
+      if ( held !== void 0 ) {
+
+        for ( const descriptor of held ) {
+          descriptor.buffer = void 0
+        }
+
+        this.detachedViews_.delete( localID )
+      }
+
+      return
+    }
+
+    for ( const held of this.detachedViews_.values() ) {
+
+      for ( const descriptor of held ) {
+        descriptor.buffer = void 0
+      }
+    }
+
+    this.detachedViews_.clear()
+  }
+
+
   private dropReleasedViewlessDescriptors_(): void {
 
     const localIDs = this.viewHeldReleased_
@@ -1578,7 +1649,8 @@ implements Iterable<BaseEntity>, Model {
 
 
   public populateVtableEntryRaw(
-    element: StepEntityInternalReference< EntityTypeIDs > ): boolean {
+    element: StepEntityInternalReference< EntityTypeIDs >,
+    localID?: number ): boolean {
     if (element.vtableIndex !== void 0 || element.typeID === 0 ) {
       return true
     }
@@ -1607,6 +1679,7 @@ implements Iterable<BaseEntity>, Model {
     element.vtable = this.vtableBuilder_.buffer
 
     this.noteCapturedView_( element )
+    this.noteDetachedView_( element, localID )
 
     // setFieldMasks: drop the masked fields' cursors entirely, and end the
     // last kept field exactly where a non-final field ends (the byte before
@@ -1672,14 +1745,19 @@ implements Iterable<BaseEntity>, Model {
    * still empty (bldrs-ai/Share#2139).
    *
    * @param element The descriptor to populate.
+   * @param localID The record's local ID. When given and `element` is not
+   * the model's current descriptor for it, a window view captured here is
+   * remembered so the view releases can still drop it.
    */
   public populateBufferEntryRaw(
-      element: StepEntityInternalReference< EntityTypeIDs > ): void {
+      element: StepEntityInternalReference< EntityTypeIDs >,
+      localID?: number ): void {
 
     element.buffer =
       this.bufferProvider_.acquire( element.address, element.length ).buffer
 
     this.noteCapturedView_( element )
+    this.noteDetachedView_( element, localID )
 
     if ( element.multiMapping !== void 0 ) {
 
@@ -1782,6 +1860,7 @@ implements Iterable<BaseEntity>, Model {
 
     releaseScratchParsingBuffer()
 
+    this.dropDetachedViews_()
     this.dropReleasedViewlessDescriptors_()
 
     return released
@@ -2289,6 +2368,8 @@ implements Iterable<BaseEntity>, Model {
         continue
       }
 
+      this.dropDetachedViews_( localID )
+
       const item =
         this.complexEntries_?.get( localID ) ?? this.descriptorCache_[ localID ]
 
@@ -2360,6 +2441,7 @@ implements Iterable<BaseEntity>, Model {
     }
 
     this.capturedViews_.clear()
+    this.dropDetachedViews_()
 
     releaseScratchParsingBuffer()
 

@@ -412,6 +412,70 @@ describe( 'descriptors are released with their memos (conway#842)', () => {
     }
   } )
 
+  // `unread`: the late read populates the vtable (populateVtableEntryRaw).
+  // `read`: read before, so its descriptor is kept for its view and swept by
+  // the view release; the late read re-acquires the view (guaranteeBuffer).
+  test.each( [
+    [ 'releaseSourceViews', 'unread' ], [ 'releaseAllSourceViews', 'unread' ],
+    [ 'releaseSourceViews', 'read' ], [ 'releaseAllSourceViews', 'read' ],
+  ] )(
+      'windowed, untracked: %s drops a view a held %s entity captured after its descriptor was released', ( how, before ) => {
+
+    const bytes = new Uint8Array( fs.readFileSync( 'data/as1-oc-214.stp' ) )
+    const sink = new ColumnarIndexSink< EntityTypesAP214 >()
+    const built = buildIndexStreaming(
+        new BufferByteSource( bytes ), AP214StepParser.Instance, 64 * 1024, void 0, sink )
+
+    expect( built.result ).toBe( ParseResult.COMPLETE )
+
+    const model = new AP214StepModel( void 0, sink.finalize(),
+        new WindowedStepBufferProvider( new InMemoryStepByteStore( bytes, true ), 4096, 2 ) )
+
+    // The named-release path: no captured-view tracking.
+    model.trackCapturedSourceViews = false
+    model.memoizationBudget = 0
+    model.memoizationPinAfterReleases = NEVER_PIN
+
+    const reference = openResident( 'data/as1-oc-214.stp' )
+    const localID = 3
+    const expected = dump( reference.getElementByLocalID( localID ) as StepEntityBase< any > )
+
+    // Materialised but not read, so its descriptor holds no view and goes
+    // with the memo; the caller keeps the entity.
+    const held = model.getElementByLocalID( localID ) as StepEntityBase< any >
+    const detached = ( held as any ).internalReference_
+
+    if ( before === 'read' ) {
+      // Capture the vtable and a view without decoding a field: fields
+      // decoded now would be cached on the entity and never need the view.
+      ( held as any ).guaranteeVTable()
+      expect( detached.buffer ).toBeDefined()
+      model.releaseMemoizedEntitiesOverBudget()
+      expect( cached( model, localID ) ).toBe( detached )
+      model.releaseSourceViews( [ localID ] )
+      expect( detached.vtableIndex ).toBeDefined()
+    }
+
+    model.releaseMemoizedEntitiesOverBudget()
+
+    expect( cached( model, localID ) ).toBeUndefined()
+
+    // A late read faults a window view into the detached descriptor.
+    expect( dump( held ) ).toBe( expected )
+    expect( detached.buffer ).toBeDefined()
+
+    if ( how === 'releaseSourceViews' ) {
+      model.releaseSourceViews( [ localID ] )
+    } else {
+      model.releaseAllSourceViews()
+    }
+
+    expect( detached.buffer ).toBeUndefined()
+
+    // And the held entity still reads, faulting the view back in.
+    expect( dump( held ) ).toBe( expected )
+  } )
+
   test( 'compaction bounds the vtable over repeated release and re-read', () => {
 
     const passes = 12
