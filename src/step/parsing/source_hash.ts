@@ -23,12 +23,14 @@ const FNV_PRIME = 16777619
  * range-scoped and resumable so chaining it over windows reproduces the
  * whole-buffer digest.
  *
- * Deliberately not `src/indexing/hashing.ts`'s `fnv1a`, which computes the
- * same digest by the shift-and-add expansion of the prime: that form lets
- * the running value grow past 32 bits between iterations, so V8 keeps it as
- * a double, and it measured **~6× slower** than this `Math.imul` loop on a
- * 200 MiB buffer in Node 22 (1.55 s vs 0.27 s) — the difference between a
- * ~1.5 s and a ~7 s hash on a 900 MB model (conway#756).
+ * The same `Math.imul` loop as `src/indexing/hashing.ts`'s `fnv1a`, kept
+ * separate because this one is range-scoped and resumable. Both used to
+ * differ: `fnv1a` computed the digest by the shift-and-add expansion of the
+ * prime, which lets the running value grow past 32 bits between iterations,
+ * so V8 keeps it as a double; that measured **~6× slower** than `Math.imul`
+ * on a 200 MiB buffer in Node 22 (1.55 s vs 0.27 s) — the difference between
+ * a ~1.5 s and a ~7 s hash on a 900 MB model (conway#756). `fnv1a` moved to
+ * `Math.imul` too, for the parse's type-keyword lookup.
  *
  * @param data The bytes.
  * @param start First byte to fold.

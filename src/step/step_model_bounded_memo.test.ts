@@ -82,14 +82,13 @@ describe( 'bounded entity memoization (conway#821)', () => {
     expect( model.memoizedSinceReleaseCount ).toBe( 0 )
 
     // A released entity stays usable for whoever holds it, and the next read
-    // rebuilds an equal one from the still-cached descriptor.
+    // rebuilds an equal one (from a fresh descriptor since conway#842; see
+    // step_model_descriptor_release.test.ts).
     const again = model.getElementByExpressID( first[ 0 ].expressID as number ) as IfcCartesianPoint
 
     expect( again === first[ 0 ] ).toBe( false )
     expect( again.expressID ).toBe( first[ 0 ].expressID )
     expect( Array.from( again.Coordinates ) ).toEqual( Array.from( first[ 0 ].Coordinates ) )
-    expect( ( model as any ).descriptorCache_[ again.localID ] )
-        .toBe( ( model as any ).descriptorCache_[ first[ 0 ].localID ] )
 
     // At or under the budget nothing is released.
     expect( model.memoizedSinceReleaseCount ).toBe( 1 )

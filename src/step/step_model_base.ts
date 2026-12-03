@@ -98,6 +98,18 @@ export const MEMOIZATION_PIN_AFTER_RELEASES = 3
 
 
 /**
+ * {@link StepModelBase.compactVtable} runs on its own only once the shared
+ * vtable builder holds at least this many slots (4 MiB). Below it the slots
+ * dropped descriptors leave behind cost less than the sweep that would
+ * reclaim them.
+ */
+// eslint-disable-next-line no-magic-numbers -- slot-count arithmetic (1 M)
+const VTABLE_COMPACT_MIN_SLOTS = 1 << 20
+
+/** The smallest buffer {@link StepModelBase.compactVtable} allocates. */
+const VTABLE_COMPACT_FLOOR_SLOTS = 16
+
+/**
  * The base for models parsed from STEP.
  */
 /**
@@ -290,9 +302,9 @@ implements Iterable<BaseEntity>, Model {
    * memo from then on, so the shared working set (placements, styles,
    * materials, common directions) is decoded a bounded number of times.
    *
-   * Only the entity memo is bounded. Descriptors and their vtable slices
-   * stay cached, so a released entity rebuilds from its descriptor without
-   * re-reading the record. Releasing is always correct: element identity is
+   * A released plain descriptor goes with the memo (conway#842, see
+   * {@link releaseDescriptorsWithMemos}), so a released entity rebuilds by
+   * re-scanning its record. Releasing is always correct: element identity is
    * not guaranteed across reads (see {@link elementMemoization}), and the
    * extractions key their caches by local ID for that reason.
    */
@@ -304,6 +316,73 @@ implements Iterable<BaseEntity>, Model {
   // (millions on the large models), while this holds at most one budget's
   // worth.
   private memoizedSinceRelease_: number[] = []
+
+  /**
+   * Release a record's descriptor together with its entity memo (conway#842)?
+   *
+   * The memo release (conway#821) used to keep every descriptor it passed,
+   * so a released entity could rebuild without re-reading its record. That
+   * left one ~128 B descriptor object per entity geometry had touched, held
+   * until `invalidate(true)`: 512 MB of ILNA250's 554 MB of JS heap at the
+   * end of geometry, on its peak. Releasing it too means the next read
+   * rematerialises the descriptor from the index columns and re-scans the
+   * record's vtable, which measured as no geometry-time cost (#842).
+   *
+   * Only plain descriptors are released. Complex (multi-mapping) entries
+   * are retained objects that carry the multi-entity graph, and pinned
+   * entities keep their memo, so their descriptor stays with it. On a
+   * windowed source, a descriptor that still holds a window view is kept:
+   * that view can be what lets a later read of the record stay
+   * synchronous. Such a descriptor is remembered, and the view release
+   * that later drops its view ({@link releaseSourceViews},
+   * {@link releaseAllSourceViews}, {@link releaseCapturedSourceViews})
+   * drops it too, unless the record was memoized again in between. That is
+   * the windowed pump's shape: products release their memos inside
+   * `readTrackingSourceViews`, which drops the views on the way out.
+   *
+   * An entity still held elsewhere keeps its own descriptor and stays
+   * readable, as after `invalidate(true)`; a window view it faults into
+   * that descriptor later is remembered so the view releases still reach
+   * it (detachedViews_).
+   *
+   * `false` restores the previous behaviour exactly: no descriptor is
+   * dropped, the vtable is not compacted automatically (an explicit
+   * {@link compactVtable} still works), and no detached view is recorded.
+   */
+  public releaseDescriptorsWithMemos: boolean = true
+
+  // Vtable slots of descriptors released since the last compaction or
+  // `invalidate(true)` — dead slots in vtableBuilder_, which is
+  // append-only. A released record that is read again pushes its slots a
+  // second time, so without compactVtable the builder would grow with
+  // every release over a long session.
+  private vtableDroppedSlots_ = 0
+
+  // Local IDs whose memo was released while their descriptor still held a
+  // window view, so the descriptor was kept (see releaseDescriptorsWithMemos).
+  // A view release drops the view later; the sweep after it
+  // (dropReleasedViewlessDescriptors_) then drops the descriptor, or the
+  // windowed pump would keep every descriptor it read until invalidate.
+  // A Set: a record re-memoized and released again while its view is still
+  // held must not be listed twice (pin-exempt types are released every pass).
+  private viewHeldReleased_ = new Set< number >()
+
+  // Window views faulted into a descriptor that is no longer the cached one
+  // for its local ID: one a caller's entity still reads through after the
+  // descriptor was released with its memo (or after invalidate(true)). The
+  // view releases look records up through descriptorCache_ and would never
+  // reach these, so the kept entity would pin its window past the
+  // residency cap (conway#847 review). Keyed by local ID for
+  // releaseSourceViews; every view release drains what it covers.
+  private detachedViews_ =
+    new Map< number, StepEntityInternalReference< EntityTypeIDs >[] >()
+
+  /**
+   * The builder size below which a release never compacts the vtable (see
+   * {@link compactVtable}). A field so tests can reach the compaction on
+   * small fixtures.
+   */
+  public vtableCompactMinSlots: number = VTABLE_COMPACT_MIN_SLOTS
 
   /**
    * Under a {@link memoizationBudget}, an entity whose memo has been
@@ -772,6 +851,8 @@ implements Iterable<BaseEntity>, Model {
     if ( dropVtable ) {
 
       this.vtableBuilder_.clear( true )
+      this.vtableDroppedSlots_ = 0
+      this.viewHeldReleased_ = new Set< number >()
 
       // The module-level scratch parsing buffer stays pointed at the
       // last buffer a numeric extraction read from — after a parse,
@@ -788,6 +869,7 @@ implements Iterable<BaseEntity>, Model {
       // rematerialise from the columns on next access.
       this.descriptorCache_ = []
       this.capturedViews_.clear()
+      this.dropDetachedViews_()
 
       // Complex (multiMapping) entries are retained objects; clear their lazy
       // fields in place, matching the previous per-entry reset. The mapped
@@ -984,7 +1066,8 @@ implements Iterable<BaseEntity>, Model {
    * Drop the entity memo of everything memoized since the last release
    * (tracked only while {@link memoizationBudget} is set), except for
    * entities already released {@link memoizationPinAfterReleases} times,
-   * which keep theirs. Descriptors, vtables and complex entries'
+   * which keep theirs. A released plain descriptor is dropped with its memo
+   * (see {@link releaseDescriptorsWithMemos}); complex entries and their
    * multi-entities are kept.
    */
   public releaseMemoizedEntities(): void {
@@ -1001,6 +1084,9 @@ implements Iterable<BaseEntity>, Model {
     const descriptorCache = this.descriptorCache_
     const counts = this.memoReleaseCounts_ ??= new Uint8Array( this.count_ )
     const pinAfter = this.memoizationPinAfterReleases
+    const releaseDescriptors = this.releaseDescriptorsWithMemos
+    const resident = this.buffer_ !== void 0
+    const capturedViews = this.capturedViews_
 
     for ( const localID of localIDs ) {
 
@@ -1020,8 +1106,213 @@ implements Iterable<BaseEntity>, Model {
         }
 
         descriptor.entity = void 0
+
+        // The identity test leaves complex entries out: they live in
+        // complexEntries_, never in the descriptor cache.
+        if ( releaseDescriptors &&
+            descriptorCache[ localID ] === descriptor &&
+            ( resident || descriptor.buffer === void 0 ) ) {
+
+          descriptorCache[ localID ] = void 0
+
+          // A view-less descriptor may still be in the captured-view set:
+          // releaseSourceViews clears `buffer` without leaving the set.
+          capturedViews.delete( descriptor )
+
+          this.vtableDroppedSlots_ += descriptor.vtableCount ?? 0
+
+        } else if ( releaseDescriptors && descriptorCache[ localID ] === descriptor ) {
+          this.viewHeldReleased_.add( localID )
+        }
       }
     }
+
+    const used = this.vtableBuilder_.length
+
+    if ( releaseDescriptors && used >= this.vtableCompactMinSlots &&
+        this.vtableDroppedSlots_ * 2 >= used ) {
+      this.compactVtable()
+    }
+  }
+
+  /**
+   * Drop the descriptors {@link releaseMemoizedEntities} kept only because
+   * they held a window view, now that a view release has taken the view,
+   * unless the record was memoized again in between. Runs at the end of
+   * each view release.
+   */
+  /**
+   * Remember a window view just captured into a descriptor that is not the
+   * model's current one for `localID` (see detachedViews_). Windowed sources
+   * only; a no-op without a local ID.
+   *
+   * @param element The descriptor that captured a view.
+   * @param localID Its record's local ID, if the caller knows it.
+   */
+  private noteDetachedView_(
+      element: StepEntityInternalReference< EntityTypeIDs >, localID?: number ): void {
+
+    if ( !this.releaseDescriptorsWithMemos || localID === void 0 || this.buffer_ !== void 0 ||
+        this.descriptorCache_[ localID ] === element ||
+        this.complexEntries_?.get( localID ) === element ) {
+      return
+    }
+
+    const held = this.detachedViews_.get( localID )
+
+    if ( held === void 0 ) {
+      this.detachedViews_.set( localID, [ element ] )
+    } else if ( !held.includes( element ) ) {
+      held.push( element )
+    }
+  }
+
+
+  private dropDetachedViews_( localID?: number ): void {
+
+    if ( this.detachedViews_.size === 0 ) {
+      return
+    }
+
+    if ( localID !== void 0 ) {
+
+      const held = this.detachedViews_.get( localID )
+
+      if ( held !== void 0 ) {
+
+        for ( const descriptor of held ) {
+          descriptor.buffer = void 0
+        }
+
+        this.detachedViews_.delete( localID )
+      }
+
+      return
+    }
+
+    for ( const held of this.detachedViews_.values() ) {
+
+      for ( const descriptor of held ) {
+        descriptor.buffer = void 0
+      }
+    }
+
+    this.detachedViews_.clear()
+  }
+
+
+  private dropReleasedViewlessDescriptors_(): void {
+
+    const localIDs = this.viewHeldReleased_
+
+    if ( localIDs.size === 0 ) {
+      return
+    }
+
+    this.viewHeldReleased_ = new Set< number >()
+
+    const descriptorCache = this.descriptorCache_
+
+    for ( const localID of localIDs ) {
+
+      const descriptor = descriptorCache[ localID ]
+
+      if ( descriptor === void 0 ) {
+        continue
+      }
+
+      if ( descriptor.buffer !== void 0 || descriptor.entity !== void 0 ) {
+        // Still holding a view, or memoized again: keep it for a later
+        // release (a re-memoized one is tracked again by its new memo).
+        if ( descriptor.entity === void 0 ) {
+          this.viewHeldReleased_.add( localID )
+        }
+        continue
+      }
+
+      descriptorCache[ localID ] = void 0
+      // releaseSourceViews clears `buffer` without leaving the set.
+      this.capturedViews_.delete( descriptor )
+      this.vtableDroppedSlots_ += descriptor.vtableCount ?? 0
+    }
+  }
+
+  /**
+   * Copy the vtable slices of every descriptor the model still holds into
+   * a fresh buffer, and continue the shared builder after them, so the
+   * slots of released descriptors (conway#842) are reclaimed.
+   *
+   * {@link releaseMemoizedEntities} calls this once at least half of the
+   * builder's slots belong to descriptors it released. It must run
+   * between records, never while one is being extracted; a release point
+   * is always between units.
+   *
+   * Held entities stay correct whatever this moves. A descriptor's slice
+   * is addressed by its own `vtable` reference plus `vtableIndex`, and each
+   * moved descriptor gets both repointed together. The old buffers are
+   * never written, so a descriptor this does not reach — an entity's own,
+   * released from the cache but still held — reads the same slots from
+   * the buffer it already points into, which stays alive through it.
+   *
+   * @return {number} The number of slots kept.
+   */
+  public compactVtable(): number {
+
+    const holders: StepEntityInternalReference< EntityTypeIDs >[] = []
+    let live = 0
+
+    const collect = ( holder: StepEntityInternalReference< EntityTypeIDs > ) => {
+
+      if ( holder.vtableIndex !== void 0 && holder.vtable !== void 0 ) {
+        holders.push( holder )
+        live += holder.vtableCount ?? 0
+      }
+    }
+
+    for ( const descriptor of this.descriptorCache_ ) {
+
+      if ( descriptor !== void 0 ) {
+        collect( descriptor )
+      }
+    }
+
+    if ( this.complexEntries_ !== void 0 ) {
+
+      for ( const complex of this.complexEntries_.values() ) {
+
+        collect( complex )
+
+        if ( complex.multiMapping !== void 0 ) {
+
+          for ( const mapped of complex.multiMapping ) {
+            collect( mapped )
+          }
+        }
+      }
+    }
+
+    // Twice the live slots, so the rows read after this have room before
+    // the builder doubles again.
+    const next = new Uint32Array( Math.max( live * 2, VTABLE_COMPACT_FLOOR_SLOTS ) )
+    let mark = 0
+
+    for ( const holder of holders ) {
+
+      const from  = holder.vtableIndex as number
+      const count = holder.vtableCount ?? 0
+
+      next.set( ( holder.vtable as Uint32Array ).subarray( from, from + count ), mark )
+
+      holder.vtable      = next
+      holder.vtableIndex = mark
+
+      mark += count
+    }
+
+    this.vtableBuilder_.rebase( next, mark )
+    this.vtableDroppedSlots_ = 0
+
+    return mark
   }
 
   /**
@@ -1420,7 +1711,8 @@ implements Iterable<BaseEntity>, Model {
 
 
   public populateVtableEntryRaw(
-    element: StepEntityInternalReference< EntityTypeIDs > ): boolean {
+    element: StepEntityInternalReference< EntityTypeIDs >,
+    localID?: number ): boolean {
     if (element.vtableIndex !== void 0 || element.typeID === 0 ) {
       return true
     }
@@ -1449,6 +1741,7 @@ implements Iterable<BaseEntity>, Model {
     element.vtable = this.vtableBuilder_.buffer
 
     this.noteCapturedView_( element )
+    this.noteDetachedView_( element, localID )
 
     // setFieldMasks: drop the masked fields' cursors entirely, and end the
     // last kept field exactly where a non-final field ends (the byte before
@@ -1458,6 +1751,14 @@ implements Iterable<BaseEntity>, Model {
     if ( masked !== void 0 && extratedEntry[ 1 ] > masked ) {
       element.endCursor   = element.vtable[ extratedEntry[ 0 ] + masked ] - 1
       element.vtableCount = masked
+
+      // The hidden suffix was pushed but no read and no compaction reaches it
+      // (both stop at vtableCount), so it is dead now. Count it here: the
+      // release counts only vtableCount, and a mask under half the row would
+      // otherwise never trip the compaction trigger (conway#847 review).
+      if ( this.releaseDescriptorsWithMemos ) {
+        this.vtableDroppedSlots_ += extratedEntry[ 1 ] - masked
+      }
     }
 
     return true
@@ -1508,14 +1809,19 @@ implements Iterable<BaseEntity>, Model {
    * still empty (bldrs-ai/Share#2139).
    *
    * @param element The descriptor to populate.
+   * @param localID The record's local ID. When given and `element` is not
+   * the model's current descriptor for it, a window view captured here is
+   * remembered so the view releases can still drop it.
    */
   public populateBufferEntryRaw(
-      element: StepEntityInternalReference< EntityTypeIDs > ): void {
+      element: StepEntityInternalReference< EntityTypeIDs >,
+      localID?: number ): void {
 
     element.buffer =
       this.bufferProvider_.acquire( element.address, element.length ).buffer
 
     this.noteCapturedView_( element )
+    this.noteDetachedView_( element, localID )
 
     if ( element.multiMapping !== void 0 ) {
 
@@ -1604,7 +1910,13 @@ implements Iterable<BaseEntity>, Model {
 
     const captured = this.capturedViews_
 
+    // Views faulted into detached descriptors and descriptors kept for a
+    // view are not in `captured` (tracking may have been off when they were
+    // taken), so drain them even when it is empty.
+    this.dropDetachedViews_()
+
     if ( captured.size === 0 ) {
+      this.dropReleasedViewlessDescriptors_()
       return 0
     }
 
@@ -1617,6 +1929,8 @@ implements Iterable<BaseEntity>, Model {
     captured.clear()
 
     releaseScratchParsingBuffer()
+
+    this.dropReleasedViewlessDescriptors_()
 
     return released
   }
@@ -2123,6 +2437,8 @@ implements Iterable<BaseEntity>, Model {
         continue
       }
 
+      this.dropDetachedViews_( localID )
+
       const item =
         this.complexEntries_?.get( localID ) ?? this.descriptorCache_[ localID ]
 
@@ -2141,6 +2457,8 @@ implements Iterable<BaseEntity>, Model {
     }
 
     releaseScratchParsingBuffer()
+
+    this.dropReleasedViewlessDescriptors_()
   }
 
 
@@ -2192,8 +2510,11 @@ implements Iterable<BaseEntity>, Model {
     }
 
     this.capturedViews_.clear()
+    this.dropDetachedViews_()
 
     releaseScratchParsingBuffer()
+
+    this.dropReleasedViewlessDescriptors_()
   }
 
 
