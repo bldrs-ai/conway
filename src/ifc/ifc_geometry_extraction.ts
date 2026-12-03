@@ -8285,15 +8285,7 @@ export class IfcGeometryExtraction {
    */
   public withBoundedMemoization< T >( unit: () => T ): T {
 
-    const model = this.model
-
-    model.beginBoundedMemoization( GEOMETRY_MEMOIZATION_BUDGET )
-
-    try {
-      return unit()
-    } finally {
-      model.endBoundedMemoization()
-    }
+    return this.model.withBoundedMemoization( unit )
   }
 
   /**
@@ -8307,15 +8299,7 @@ export class IfcGeometryExtraction {
    */
   public async withBoundedMemoizationAsync< T >( unit: () => Promise< T > ): Promise< T > {
 
-    const model = this.model
-
-    model.beginBoundedMemoization( GEOMETRY_MEMOIZATION_BUDGET )
-
-    try {
-      return await unit()
-    } finally {
-      model.endBoundedMemoization()
-    }
+    return this.model.withBoundedMemoizationAsync( unit )
   }
 
   /**

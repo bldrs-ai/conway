@@ -6814,10 +6814,22 @@ export class AP214GeometryExtraction {
     // path" the same thing.
     const solidOccurrenceLocalIDs = new Set<number>()
 
-    for ( const solidExpressID of
-      new AP214ProductStructureExtraction( model ).identityBearingSolidExpressIDs() ) {
+    // Read under a bounded-memoization scope: this runs before the demand
+    // budget is set below, and the pass decodes every solid (28 K
+    // shell_based_surface_models on DSA2, ~140 MB of shell and face graph),
+    // none of which anything reads again. Unscoped, those memos are never
+    // tracked, so never released, and stay until invalidate.
+    const identityBearingSolidExpressIDs = model.withBoundedMemoization(
+        () => new AP214ProductStructureExtraction( model ).identityBearingSolidExpressIDs() )
 
-      const solidLocalID = model.getElementByExpressID( solidExpressID )?.localID
+    // resolveExpressID, not getElementByExpressID(...).localID: the scope
+    // above has closed, so materializing each solid here would re-memoize it
+    // untracked, and geometry extraction would then decode through that
+    // entity, pinning its graph until invalidate (#845 review). Every ID the
+    // pass returns is one it decoded, so the two lookups agree.
+    for ( const solidExpressID of identityBearingSolidExpressIDs ) {
+
+      const solidLocalID = model.resolveExpressID( solidExpressID )
 
       if ( solidLocalID !== void 0 ) {
         solidOccurrenceLocalIDs.add( solidLocalID )

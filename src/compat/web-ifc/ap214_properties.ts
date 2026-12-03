@@ -518,26 +518,35 @@ export class AP214Properties {
 
     const model: AP214StepModel = this.api.StepModel
 
-    this.structureRoots_ =
-      new AP214ProductStructureExtraction( model ).extractProductStructure()
+    // The whole sweep (the product structure, each node's own record read in
+    // indexNodes, and the properties) runs in one bounded-memoization scope
+    // (see StepModelBase.withBoundedMemoization): it reads nearly every
+    // product definition, assembly usage, solid and property once, and the
+    // indexes below hold copies, so what it decodes is released afterwards
+    // instead of staying memoized until invalidate.
+    model.withBoundedMemoization( () => {
 
-    this.ownerByExpressID_ = new Map<number, number>()
-    this.nodeNameByExpressID_ = new Map<number, string>()
-    this.nodeTypeByExpressID_ = new Map<number, string>()
+      this.structureRoots_ =
+        new AP214ProductStructureExtraction( model ).extractProductStructure()
 
-    for ( const root of this.structureRoots_ ) {
-      this.indexNodes( root )
-    }
+      this.ownerByExpressID_ = new Map<number, number>()
+      this.nodeNameByExpressID_ = new Map<number, string>()
+      this.nodeTypeByExpressID_ = new Map<number, string>()
 
-    this.propertyByItemId_ = new Map<number, ExtractedProperty>()
+      for ( const root of this.structureRoots_ ) {
+        this.indexNodes( root )
+      }
 
-    for ( const rows of this.properties().values() ) {
-      for ( const property of rows ) {
-        if ( property.expressID !== void 0 ) {
-          this.propertyByItemId_.set( property.expressID, property )
+      this.propertyByItemId_ = new Map<number, ExtractedProperty>()
+
+      for ( const rows of this.properties().values() ) {
+        for ( const property of rows ) {
+          if ( property.expressID !== void 0 ) {
+            this.propertyByItemId_.set( property.expressID, property )
+          }
         }
       }
-    }
+    } )
 
     // A full-model sweep over a windowed source (conway#757) faulted in
     // every window it read and left a view on each record; the indexes
@@ -591,9 +600,11 @@ export class AP214Properties {
 
     this.buildIndexes()
 
-    this.structureRootsWithoutSolids_ ??=
-      new AP214ProductStructureExtraction( this.api.StepModel )
-          .extractProductStructure( { includeSolids: false } )
+    const model: AP214StepModel = this.api.StepModel
+
+    this.structureRootsWithoutSolids_ ??= model.withBoundedMemoization(
+        () => new AP214ProductStructureExtraction( model )
+            .extractProductStructure( { includeSolids: false } ) )
 
     return this.structureRootsWithoutSolids_
   }
@@ -606,7 +617,10 @@ export class AP214Properties {
   private properties(): ExtractedPropertyMap {
 
     if ( this.propertyMap_ === void 0 ) {
-      this.propertyMap_ = new AP214PropertyExtraction( this.api.StepModel ).extractProperties()
+      const model: AP214StepModel = this.api.StepModel
+
+      this.propertyMap_ = model.withBoundedMemoization(
+          () => new AP214PropertyExtraction( model ).extractProperties() )
     }
 
     return this.propertyMap_
