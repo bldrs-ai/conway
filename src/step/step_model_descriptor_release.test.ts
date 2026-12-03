@@ -466,6 +466,64 @@ describe( 'descriptors are released with their memos (conway#842)', () => {
     expect( compacted.maxLength ).toBeLessThanOrEqual( compacted.firstPass * 3 )
   } )
 
+  test( 'compaction counts the masked suffix a field mask hides', () => {
+
+    // setFieldMasks keeps only a prefix of each row visible (vtableCount),
+    // but extractDataEntry pushed the whole row. If only the visible prefix
+    // were counted as dropped, a mask under half the row would never trip
+    // the compaction trigger and the builder would grow on every pass.
+    const passes = 12
+    const probe = openIfc( 'data/index.ifc' )
+    const masks = new Map< number, number >()
+
+    for ( let localID = 0; localID < probe.size; ++localID ) {
+      const entity = probe.getElementByLocalID( localID )
+
+      if ( entity?.expressID !== void 0 ) {
+        masks.set( entity.expressID, 1 )
+      }
+    }
+
+    const model = openIfc( 'data/index.ifc' )
+    model.setFieldMasks( masks )
+    model.memoizationBudget = 0
+    model.memoizationPinAfterReleases = NEVER_PIN
+    model.vtableCompactMinSlots = 64
+
+    const builder = ( model as any ).vtableBuilder_
+    let firstPass = 0
+    let maxLength = 0
+    let reference: string | undefined
+
+    for ( let pass = 0; pass < passes; ++pass ) {
+
+      const decoded: string[] = []
+
+      for ( let localID = 0; localID < model.size; ++localID ) {
+        const entity = model.getElementByLocalID( localID )
+        decoded.push( entity !== void 0 ? dump( entity ) : 'none' )
+      }
+
+      const all = decoded.join( '\n' )
+
+      reference ??= all
+      expect( all ).toBe( reference )
+
+      if ( pass === 0 ) {
+        firstPass = builder.length
+      }
+
+      maxLength = Math.max( maxLength, builder.length )
+
+      model.releaseMemoizedEntitiesOverBudget()
+    }
+
+    // The mask hides most of each row, so a visible-prefix count is well
+    // under half of what was pushed.
+    expect( firstPass ).toBeGreaterThan( 64 )
+    expect( maxLength ).toBeLessThanOrEqual( firstPass * 3 )
+  } )
+
   test.each( [ 'data/index.ifc', 'data/as1-oc-214.stp' ] )(
       'compaction moves every cached descriptor of %s and they still decode the same', ( path ) => {
 

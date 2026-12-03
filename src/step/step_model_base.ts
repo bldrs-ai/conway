@@ -1616,6 +1616,12 @@ implements Iterable<BaseEntity>, Model {
     if ( masked !== void 0 && extratedEntry[ 1 ] > masked ) {
       element.endCursor   = element.vtable[ extratedEntry[ 0 ] + masked ] - 1
       element.vtableCount = masked
+
+      // The hidden suffix was pushed but no read and no compaction reaches it
+      // (both stop at vtableCount), so it is dead now. Count it here: the
+      // release counts only vtableCount, and a mask under half the row would
+      // otherwise never trip the compaction trigger (conway#847 review).
+      this.vtableDroppedSlots_ += extratedEntry[ 1 ] - masked
     }
 
     return true
