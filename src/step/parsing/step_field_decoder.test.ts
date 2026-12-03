@@ -7,6 +7,7 @@
 import { describe, expect, test } from '@jest/globals'
 
 import ParsingBuffer from '../../parsing/parsing_buffer'
+import ParsingConstants from '../../parsing/parsing_constants'
 import StepCommentParser from './step_comment_parser'
 import {
   STEP_WHITESPACE,
@@ -106,6 +107,10 @@ const REAL_EDGE_CASES = [
   '6.123233995736766E-17', '-1.8369701987210297E-16', '3.14159265358979',
   '1.0000000000000002', '0.30000000000000004', '100000.', '1.0E+00',
   '2.5E-005', '7.', '-7.,', '$', '#12', '\'a\'', '.T.', '  1.5',
+  // The mantissa reaches MAX_SAFE_FACTOR_INT (900719925474099) exactly
+  // with fraction digits left, so the `>=` truncation check decides
+  // whether the next digit is dropped; `>` would append it.
+  '90071992547409.95', '0.9007199254740995E5', '-9007199254740.995E-3',
 ]
 
 describe( 'stepReadReal', () => {
@@ -230,6 +235,14 @@ describe( 'stepSkipString', () => {
 describe( 'stepSkipWhitespaceAndComments', () => {
 
   const commentParser = StepCommentParser.Instance.match
+  const WHITESPACE = ParsingConstants.WHITE_SPACE_SET
+
+  test( 'STEP_WHITESPACE matches ParsingConstants.WHITE_SPACE_SET for every byte', () => {
+    for ( let value = 0; value < 256; ++value ) {
+      expect( [ value, STEP_WHITESPACE[ value ] === 1 ] )
+          .toEqual( [ value, WHITESPACE.has( value ) ] )
+    }
+  } )
 
   /**
    * The loop this replaced, as it was in step_deserialization_functions.
@@ -243,7 +256,7 @@ describe( 'stepSkipWhitespaceAndComments', () => {
     let previousCursor: number
     do {
       previousCursor = cursor
-      while ( cursor < endCursor && STEP_WHITESPACE[ buffer[ cursor ] ] === 1 ) {
+      while ( cursor < endCursor && WHITESPACE.has( buffer[ cursor ] ) ) {
         ++cursor
       }
       cursor = commentParser( buffer, cursor, endCursor ) ?? cursor

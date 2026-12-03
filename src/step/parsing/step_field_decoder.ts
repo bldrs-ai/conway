@@ -150,7 +150,6 @@ export function stepSkipString(
     cursor: number,
     endCursor: number ): number | undefined {
 
-  // eslint-disable-next-line no-magic-numbers -- the parser's minimum length
   if ( ( endCursor - cursor ) < 2 || input[ cursor ] !== QUOTE ) {
     return
   }
@@ -283,7 +282,6 @@ export function stepReadInteger(
     firstChar = input[ cursor ] - ZERO
   }
 
-  // eslint-disable-next-line no-magic-numbers -- decimal digit range
   if ( firstChar < 0 || firstChar > 9 ) {
     return
   }
@@ -296,7 +294,6 @@ export function stepReadInteger(
 
     const currentChar = input[ cursor ] - ZERO
 
-    // eslint-disable-next-line no-magic-numbers -- decimal digit range
     if ( currentChar < 0 || currentChar > 9 ) {
 
       decodedCursor = cursor
@@ -304,7 +301,6 @@ export function stepReadInteger(
       return base * sign
     }
 
-    // eslint-disable-next-line no-magic-numbers -- decimal
     base *= 10
     base += currentChar
 
@@ -317,7 +313,6 @@ export function stepReadInteger(
 }
 
 
-// eslint-disable-next-line no-magic-numbers -- as ParsingBuffer
 const RADIX_LUT_SIZE = 64
 const RADIX_LUT_MAX_INDEX = RADIX_LUT_SIZE - 1
 const radixLUT = new Float64Array( RADIX_LUT_SIZE )
@@ -329,12 +324,10 @@ const radixLUT = new Float64Array( RADIX_LUT_SIZE )
 
     radixLUT[ where ] = radixMultiplier
 
-    // eslint-disable-next-line no-magic-numbers -- decimal
     radixMultiplier *= 10
   }
 }
 
-// eslint-disable-next-line no-magic-numbers -- as ParsingBuffer
 const MAX_SAFE_FACTOR_INT = Math.trunc( Number.MAX_SAFE_INTEGER / 10 )
 
 
@@ -374,7 +367,6 @@ export function stepReadReal(
 
   cursor = integerEnd
 
-  // eslint-disable-next-line no-magic-numbers -- as ParsingBuffer
   if ( end - cursor < 2 ) {
     return primary
   }
@@ -392,13 +384,11 @@ export function stepReadReal(
 
       const firstChar = firstReadChar - ZERO
 
-      // eslint-disable-next-line no-magic-numbers -- decimal digit range
       if ( firstChar < 0 || firstChar > 9 ) {
         decodedCursor = cursor
         return primary
       }
 
-      // eslint-disable-next-line no-magic-numbers -- decimal
       absPrimary = ( 10 * absPrimary ) + firstChar
 
       ++cursor
@@ -406,7 +396,6 @@ export function stepReadReal(
       while ( cursor < end ) {
         const currentChar = input[ cursor ] - ZERO
 
-        // eslint-disable-next-line no-magic-numbers -- decimal digit range
         if ( currentChar < 0 || currentChar > 9 ) {
           break
         }
@@ -415,7 +404,6 @@ export function stepReadReal(
           break
         }
 
-        // eslint-disable-next-line no-magic-numbers -- decimal
         absPrimary *= 10
         absPrimary += currentChar
 
@@ -427,7 +415,6 @@ export function stepReadReal(
       while ( cursor < end ) {
         const currentChar = input[ cursor ] - ZERO
 
-        // eslint-disable-next-line no-magic-numbers -- decimal digit range
         if ( currentChar < 0 || currentChar > 9 ) {
           break
         }
