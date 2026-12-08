@@ -435,6 +435,15 @@ function doWork() {
             default: '',
           })
 
+          yargs2.option('boolean-diagnostics', {
+
+            describe:
+              'Measure whether each boolean result is a closed mesh and print the totals ' +
+              '(slows boolean-heavy models; do not combine with --perf)',
+            type: 'boolean',
+            default: false,
+          })
+
           yargs2.positional('filename', { describe: 'IFC File Paths', type: 'string' })
           yargs2.positional('output', { describe: 'Output path', type: 'string' })
 
@@ -450,6 +459,14 @@ function doWork() {
           const digest = (argv['digest'] as boolean | undefined) ?? false
           const verbose = (argv['verbose'] as boolean | undefined) ?? false
           const perfPath = (argv['perf'] as string | undefined) ?? ''
+
+          // Off by default because the check welds and hashes every boolean
+          // operand and result (conway-geom operations/mesh_closure.h), which
+          // would move the geometry time a --perf row records.
+          const booleanDiagnostics =
+              (argv['boolean-diagnostics'] as boolean | undefined) ?? false
+
+          conwayGeom.setBooleanDiagnostics( booleanDiagnostics )
 
           // Settled pre-load baseline for the retention columns (conway#554).
           // Here rather than at process start: `main()` has already brought
@@ -680,6 +697,25 @@ function doWork() {
           // AFTP sizing pass: no-op unless the wasm module was built with
           // CONWAY_ALLOC_TELEMETRY (see conway-geom structures/alloc_telemetry.h).
           conwayGeom.dumpAllocTelemetry(path.basename(ifcFile))
+
+          if ( booleanDiagnostics ) {
+
+            const totals = conwayGeom.takeBooleanDiagnostics()
+
+            // One greppable line per model. `kernel-open` is the count to
+            // compare engines by: results that came back open although every
+            // operand went in closed. The rest of `open` is input quality.
+            console.log(
+                totals === void 0 ?
+                  '[boolean-diagnostics] not available in this wasm build' :
+                  `[boolean-diagnostics] ${path.basename(ifcFile)}: ` +
+                  `compositions=${totals.compositions} ` +
+                  `open-operands=${totals.openOperandCompositions} ` +
+                  `open=${totals.openResults} ` +
+                  `kernel-open=${totals.openResultsFromClosedOperands} ` +
+                  `open-edges=${totals.resultOpenEdges} ` +
+                  `non-manifold-edges=${totals.resultNonManifoldEdges}` )
+          }
 
           if ( scene === void 0 ) {
             Logger.error( 'Couldn\'t extract geometry')
