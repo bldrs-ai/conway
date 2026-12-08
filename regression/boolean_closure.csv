@@ -1,0 +1,26 @@
+# Boolean closure expectation: per model, the totals that
+# `ifc_regression_main --boolean-diagnostics` prints (conway-geom#231's
+# closed-mesh check). Gated in CI by the coverage-1 shard
+# (.github/actions/regression-shard/boolean_closure.py): compositions and
+# kernel_open must match exactly, in both directions. The other columns are
+# reported only. After a deliberate change, regenerate with
+#   python3 .github/actions/regression-shard/boolean_closure.py run \
+#     --expect regression/boolean_closure.csv --root ../test-models --write
+# Models are paths in bldrs-ai/test-models; each must be in coverage-1.txt.
+model,compositions,open_operands,open,kernel_open,open_edges,non_manifold_edges
+ifc/thatopen/fixtures/boolean-performance/deep-faceted-difference.ifc,19,17,16,0,5640,2281
+ifc/thatopen/fixtures/boolean-robustness/misaligned-opening-brep.ifc,1,0,0,0,0,0
+ifc/thatopen/fixtures/boolean-robustness/misaligned-opening-extruded.ifc,1,0,0,0,0,0
+ifc/thatopen/fixtures/boolean-robustness/misaligned-opening-skin.ifc,1,0,0,0,0,0
+ifc/thatopen/fixtures/boolean-robustness/noisy-face-opening.ifc,1,1,1,0,16,0
+ifc/thatopen/fixtures/boolean-robustness/wall-openings-1170.ifc,1,0,1,1,4,0
+ifc/thatopen/fixtures/boolean-robustness/wall-openings-2374.ifc,1,0,0,0,0,0
+ifc/thatopen/fixtures/boolean-robustness/wall-openings-2675.ifc,1,0,0,0,0,0
+ifc/thatopen/fixtures/boolean-robustness/wall-openings-2825.ifc,1,0,0,0,0,0
+ifc/thatopen/fixtures/boolean-robustness/wall-openings-2892.ifc,1,0,1,1,3,0
+ifc/thatopen/fixtures/boolean-robustness/wall-openings-3154.ifc,1,0,0,0,0,0
+ifc/thatopen/fixtures/boolean-robustness/wall-openings-3396.ifc,1,0,1,1,15,3
+ifc/thatopen/fixtures/boolean-robustness/wall-openings-3926.ifc,1,0,1,1,1,2
+ifc/thatopen/fixtures/boolean-robustness/wall-openings-655.ifc,1,0,0,0,0,0
+ifc/thatopen/fixtures/boolean-robustness/wall-openings-895.ifc,1,0,0,0,0,0
+ifc/thatopen/fixtures/intersection/ifc4-boolean-intersection.ifc,1,0,0,0,0,0

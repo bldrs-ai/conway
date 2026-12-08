@@ -39,6 +39,16 @@ inputs:
       artifact name the code and never the private filename. Required for
       a private alsocheck list, whose codes are not covered by the
       accepted headline-basename exposure (regression/shards/README.md).
+  boolean-closure:
+    required: false
+    default: ''
+    description: >-
+      Path (in the conway checkout) of a boolean closure expectation, e.g.
+      regression/boolean_closure.csv. When set, after the batch, its models
+      are re-run with --boolean-diagnostics and the job fails if a gated
+      count moves (boolean_closure.py). Its models must be in this shard's
+      list, so they are materialized. Public shards only: the step prints
+      per-model counts.
   require-rows:
     required: false
     default: 'false'
@@ -271,6 +281,24 @@ runs:
           models/regression/test_models \
           --parallel --mem-utilization 90 --concurrency "$CONCURRENCY"
 
+    # Separate from the batch: the closure check welds and hashes every
+    # boolean operand and result, which would move the timings the
+    # batch's --perf rows record. Runs into a scratch directory, so the
+    # digests the batch just wrote are untouched.
+    - name: Boolean closure gate
+      if: ${{ !cancelled() && inputs.boolean-closure != '' }}
+      shell: bash
+      env:
+        EXPECT: ${{ inputs.boolean-closure }}
+      run: |
+        set -euo pipefail
+        if [ "${{ inputs.corpus }}" != public ]; then
+          echo "::error::boolean-closure is for public shards only; it prints model names and counts."
+          exit 1
+        fi
+        python3 "${{ github.action_path }}/boolean_closure.py" run \
+          --expect "$EXPECT" --root models --out boolean_closure_actual.csv
+
     # The reviewer-facing half of the old single-job report: the
     # errors.csv/failed.csv delta against the pinned corpus commit,
     # scoped to this shard's models. Only this job has the corpus
@@ -371,6 +399,7 @@ runs:
           models/regression/test_models/zero_geometry.csv
           perf.csv
           shard_summary.md
+          boolean_closure_actual.csv
         if-no-files-found: warn
 
     # The batch's exit status says nothing about whether it found the

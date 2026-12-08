@@ -18,3 +18,22 @@ ISSUE_171_IfcSurfaceCurveSweptAreaSolid.ifc
 tested_sample_project.ifc
 171210AISC_Sculpture_param.ifc
 House Aarburg IFC (1).ifc
+
+# Boolean fixtures from web-ifc (test-models ifc/thatopen/fixtures/boolean-*,
+# intersection/). Also gated by regression/boolean_closure.csv.
+deep-faceted-difference.ifc
+ifc4-boolean-intersection.ifc
+misaligned-opening-brep.ifc
+misaligned-opening-extruded.ifc
+misaligned-opening-skin.ifc
+noisy-face-opening.ifc
+wall-openings-1170.ifc
+wall-openings-2374.ifc
+wall-openings-2675.ifc
+wall-openings-2825.ifc
+wall-openings-2892.ifc
+wall-openings-3154.ifc
+wall-openings-3396.ifc
+wall-openings-3926.ifc
+wall-openings-655.ifc
+wall-openings-895.ifc

@@ -56,6 +56,24 @@ ISSUE_129_N1540_17_EXE_MOD_448200_02_09_11SMC_IGC_V17.ifc
 # One larger IFC kept as a catch-all (already on the original smoke list).
 MB-Khaya.ifc
 
+# --- IFC: web-ifc boolean fixtures (closed-mesh gated, regression/boolean_closure.csv) ---
+deep-faceted-difference.ifc
+ifc4-boolean-intersection.ifc
+misaligned-opening-brep.ifc
+misaligned-opening-extruded.ifc
+misaligned-opening-skin.ifc
+noisy-face-opening.ifc
+wall-openings-1170.ifc
+wall-openings-2374.ifc
+wall-openings-2675.ifc
+wall-openings-2825.ifc
+wall-openings-2892.ifc
+wall-openings-3154.ifc
+wall-openings-3396.ifc
+wall-openings-3926.ifc
+wall-openings-655.ifc
+wall-openings-895.ifc
+
 # --- STEP: NIST CTC geometry + a few AP242, plus small assemblies ---
 nist_ctc_01_asme1_rd.stp
 nist_ctc_02_asme1_rc.stp
