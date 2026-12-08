@@ -1,6 +1,6 @@
 # Conway Roadmap
 
-**Status:** Draft v0.1, first record. The 100-band entries are retrospective.
+**Status:** Draft v0.2, first record plus the CSG findings in `ifc-t101`. The 100-band entries are retrospective.
 **Date:** 2026-12-08
 **Owner:** Pablo
 
@@ -93,6 +93,18 @@ What a library user gets from an IFC file, and the IFC-specific work under it. `
 **`ifc-t100`.** conway-geom began in 2023 as a fork of web-ifc's C++. Decoupling.md's goal was to separate parsing from geometry and add a query layer. Conway reached parity with web-ifc 0.0.44 (#60, #61, closed 2023-10) and took one more upstream upgrade (#177, 2024-05). After that the kernel diverged: the geometry base refactor (geom#119, #120), its own CSG, and its own CDT tessellators. The wasm targets build only `conway_geometry/`. The fork's original `geometry/`, `parsing/`, `schema/` and `web-ifc-api.cpp` are still in the tree, built only by the native `webifc_native` project. Removing that residue, and publishing or refreshing the forked submodules (geom#91), would end the track.
 
 **`ifc-t101`.** In-house mesh CSG (`conway_geometry/csg`, "conway-bools", #220, 2024-11) replaced the earlier boolean libraries. Fuzzy-bools and csgjs are still submodules, and manifold is linked (its use is inferred). Chain cost is bounded by the depth budget (#282) and by freeing replaced void results (#829). The end state is #800: flatten chains and batch cutters instead of using a depth budget.
+
+Found on 2026-12-08, by reading the kernel and running web-ifc's boolean fixtures:
+
+- The operator of an `IfcBooleanResult` is dropped at the wasm boundary, so `UNION` and `INTERSECTION` are computed as `DIFFERENCE` (geom#228).
+- The mesher's retry after an intersecting-constraint error tests the second edge against the wrong points (geom#229).
+- A boolean result is not checked for open edges, so an open result is returned like a closed one. A check is the precondition for any reserve below, and for counting open chains on the corpus.
+- Manifold is linked but never called. `operations/manifold_utils.h` holds CDT tessellation.
+
+Reserve kernels, kept in the toolkit and not scheduled. Either would run only on a chain the check finds open:
+
+- **Manifold** takes meshes, so it fits the existing operand form. It requires manifold input, which the open chains often are not, so it needs a repair step in front.
+- **SMLib** (`@classcad/smlibwasm`, already a dev dependency for [kernel-compare-smlib.md](new/kernel-compare-smlib.md)) is an exact B-rep kernel. Its operands would be built from the IFC definition (profile and extrusion, primitive, half-space), not from meshes. In a synthetic run on 2026-12-08 with 0.2.3, a wall minus 10, 50 and 200 through-boxes came back valid with the exact volume in 0.1 s, 0.4 s and 4.7 s. It was not run on IFC operands. It adds a 6.2 MB wasm module, which authoring would share if Create adopts it.
 
 **`ifc-t102`.** `ifc-gen` produces the per-schema entity classes, reflection and type enums. Its dependency on an external generator was removed in #217. In 2026 the 4X3 module and a schema-derived decode-compatibility table were added (#713, #718). The quirks flags cover what exporters actually write.
 
@@ -297,7 +309,7 @@ Unblocks `ifc-122` to `ifc-131`.
 
 ### Models to bring into test-models
 
-- web-ifc `tests/functional/fixtures` (94 files, 4.2 MB, MPL-2.0): none are in test-models.
+- web-ifc `tests/functional/fixtures` (94 files, 4.2 MB, MPL-2.0): imported on 2026-12-08 to test-models `ifc/thatopen/fixtures/`, on branch `ccr-d0289dbc-c0ab7u`. Its README maps each directory to an epic here.
 - web-ifc `tests/ifcfiles/public`: 28 of 30 are in test-models; missing
   `LTU_A-House_redesign.ifczip` and `Viadotto Acerno.ifc`.
 - web-ifc issues with a public attachment, by area (URLs to be checked at import; each model's
