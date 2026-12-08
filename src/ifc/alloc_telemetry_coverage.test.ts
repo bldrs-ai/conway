@@ -180,8 +180,18 @@ describe('allocation telemetry covers the solid-sweep and CSG call graphs', () =
   })
 
   test('BoolSubtract — the CSG/boolean entry point — opens a scope', () => {
-    const body = functionBody(
+    // The scope lives in ComposeBoolean, which is BoolSubtract's body since
+    // conway-geom#231: BoolSubtract itself only wraps it with the optional
+    // closed-mesh measurement, which must stay OUTSIDE the scope so its weld
+    // and edge maps are not charged to the composition.
+    const entry = functionBody(
         processorSource, 'Geometry ConwayGeometryProcessor::BoolSubtract(')
+
+    expect(entry).toContain('ComposeBoolean(')
+    expect(entry).not.toContain('AllocTelemetryScope')
+
+    const body = functionBody(
+        processorSource, 'Geometry ConwayGeometryProcessor::ComposeBoolean(')
 
     expect(body)
         .toContain('AllocTelemetryScope telemetryScope( AllocSite::CsgBoolean )')

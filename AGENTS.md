@@ -476,6 +476,7 @@ Check `scripts/` before building tooling — see
 
 | Topic | Doc |
 |---|---|
+| Epics (what a library user can do: schema and entity support per format) and tracks (the cross-cutting work under them), their IDs (`ifc-1xx`, `step-1xx`, `core-1xx`, `-t1xx` for tracks) and status; the retrospective record of IFC, STEP and shared work with its issues; the gaps measured against web-ifc's fixtures and the epics that close them (§4); where IFC and STEP share code, where they hold separate copies, and what merging each would cost (§5) | [design/roadmap.md](design/roadmap.md) |
 | Debugging one model's geometry; render and diff tooling | [scripts/debug/README.md](scripts/debug/README.md) |
 | What is in `scripts/`, and performance testing | [scripts/README.md](scripts/README.md) |
 | Geometry-quality signals, and which ones Share should surface to users | [design/new/model-diagnostics.md](design/new/model-diagnostics.md) |
