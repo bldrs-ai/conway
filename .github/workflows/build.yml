@@ -764,6 +764,9 @@ jobs:
         include:
           - id: coverage-1
             concurrency: '2'
+            # The boolean fixtures are in coverage-1's list; see
+            # regression/boolean_closure.csv.
+            boolean-closure: regression/boolean_closure.csv
           - id: coverage-2
             concurrency: '2'
           - id: coverage-3
@@ -818,6 +821,7 @@ jobs:
           models-token: ''
           concurrency: ${{ matrix.concurrency }}
           allow-visual-diff: 'true'
+          boolean-closure: ${{ matrix.boolean-closure || '' }}
 
   # Private headline models: one shard each, and deliberately NOT on
   # pull_request.

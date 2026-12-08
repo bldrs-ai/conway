@@ -292,6 +292,39 @@ push images nor comment), and the regression comment itself. The report
 is in `run-ifc-regression`'s job summary instead, and it says the visual
 diff did not run. A maintainer can run either with a dispatch.
 
+## Boolean closure gate
+
+`coverage-1` also carries web-ifc's 16 boolean fixtures (test-models
+`ifc/thatopen/fixtures/boolean-robustness`, `boolean-performance`,
+`intersection`). After its batch, the shard re-runs them with
+`ifc_regression_main --boolean-diagnostics` and compares the totals with
+[`../boolean_closure.csv`](../boolean_closure.csv)
+(`boolean_closure.py`, the action's `boolean-closure` input).
+
+A digest says a boolean result changed. The gate says whether the result is
+a solid. Two counts must match exactly, in both directions:
+
+- `kernel_open`: results that came back open from closed operands, i.e.
+  the CSG kernel's own failures. An improvement fails too, so the PR that
+  makes it also lowers the expectation. Otherwise a later change could slide
+  back up to the old number unnoticed.
+- `compositions`: a drop means cuts were skipped, which would otherwise read
+  as fewer open results.
+
+The other columns (open operands, open and non-manifold edge counts) are
+reported in the step summary but not gated: they move with tessellation.
+The rerun is separate from the batch because the closure check welds and
+hashes every operand, which would skew the batch's `--perf` rows. It takes
+about 10 s. Public shards only, because it prints model names and counts.
+
+To update the expectation after a deliberate change, with test-models
+checked out beside conway and its fixtures pulled from LFS:
+
+```
+python3 .github/actions/regression-shard/boolean_closure.py run \
+  --expect regression/boolean_closure.csv --root ../test-models --write
+```
+
 ## Invariants
 
 `build` runs `shard_list.py check` on every PR, draft and fork
