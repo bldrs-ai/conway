@@ -2584,7 +2584,8 @@ export class IfcGeometryExtraction {
     }
 
     const trimmed =
-      (from.StartParam !== null && from.EndParam !== null) ?
+      (from.StartParam !== null && from.EndParam !== null &&
+        !this.isNormalisedWholeRange(from.Directrix, from.StartParam, from.EndParam)) ?
         this.trimDirectrixByParameter(from.Directrix, sampled, from.StartParam, from.EndParam) :
         void 0
 
@@ -2621,6 +2622,67 @@ export class IfcGeometryExtraction {
     } else {
       this.model.voidGeometry.add(canonicalMesh)
     }
+  }
+
+
+  /**
+   * Whether a reference sweep's StartParam..EndParam is the producers' "whole
+   * curve" rather than a range in the directrix's own parameterisation.
+   *
+   * ISO 10303-42 counts a polyline 1 per edge (and an indexed polycurve 1 per
+   * segment, a composite its segments end to end), so 0..1 on a longer one is
+   * strictly its first edge. IfcOpenShell writes exactly 0..1 on these
+   * sweeps meaning the whole directrix, and other viewers draw it so: web-ifc
+   * ignores the pair on IfcSurfaceCurveSweptAreaSolid, and its older sweep
+   * (conway-geom geometry/IfcGeometryProcessor.cpp,
+   * IFCSURFACECURVESWEPTAREASOLID) takes `startParam == 0 && endParam == 1`
+   * with coincident ends as a closed whole-curve sweep. Read strictly, a
+   * parapet or cornice swept round a roof outline comes out as one edge.
+   *
+   * Only an exact 0..1 on a directrix whose own span is longer than 1 is read
+   * this way; any other range is still trimmed (trimDirectrixByParameter),
+   * and a curve whose parameter is an angle or a distance (a conic, a line,
+   * a trimmed curve) keeps 0..1 as stated. A closed directrix swept whole
+   * comes out a closed ring: SweepWithReference joins coincident ends.
+   *
+   * @param curve The directrix.
+   * @param start StartParam.
+   * @param end EndParam.
+   * @return {boolean} True to sweep the whole directrix.
+   */
+  private isNormalisedWholeRange(curve: IfcCurve, start: number, end: number): boolean {
+    if (start !== 0 || end !== 1) {
+      return false
+    }
+    const span = this.directrixParameterSpan(curve)
+    return span !== void 0 && span > 1
+  }
+
+
+  /**
+   * @param curve A directrix.
+   * @return {number | undefined} Its parameter span for the curves counted
+   * per edge or segment (polyline, indexed polycurve, a composite of
+   * curves with known spans), else undefined.
+   */
+  private directrixParameterSpan(curve: IfcCurve): number | undefined {
+    if (curve instanceof IfcPolyline || curve instanceof IfcIndexedPolyCurve) {
+      return this.curveParameterSpan(curve)
+    }
+    if (curve instanceof IfcCompositeCurve) {
+      let span = 0
+      for (const segment of curve.Segments) {
+        const parent = segment.ParentCurve
+        const segmentSpan = parent instanceof IfcCompositeCurve ?
+          this.directrixParameterSpan(parent) : this.curveParameterSpan(parent)
+        if (segmentSpan === void 0) {
+          return
+        }
+        span += segmentSpan
+      }
+      return span
+    }
+    return
   }
 
 

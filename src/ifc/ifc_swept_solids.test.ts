@@ -124,6 +124,24 @@ const RADIAN_FIXTURE = HEADER(`#90= IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
 #85= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#84));
 #86= IFCPRODUCTDEFINITIONSHAPE($,$,(#85));
 #87= IFCBUILDINGELEMENTPROXY('SquarePath000000000000',$,'SquarePath',$,$,#9,#86,$,$);
+#140= IFCPLANE(#6);
+#141= IFCCARTESIANPOINT((4.,0.));
+#142= IFCCARTESIANPOINT((4.,4.));
+#143= IFCCARTESIANPOINT((0.,4.));
+#144= IFCPOLYLINE((#30,#141,#142,#143,#30));
+#145= IFCSURFACECURVESWEPTAREASOLID(#32,#6,#144,0.,1.,#140);
+#146= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#145));
+#147= IFCPRODUCTDEFINITIONSHAPE($,$,(#146));
+#148= IFCBUILDINGELEMENTPROXY('ClosedRing000000000000',$,'ClosedRing',$,$,#9,#147,$,$);
+#150= IFCPOLYLINE((#30,#141,#142,#143));
+#151= IFCSURFACECURVESWEPTAREASOLID(#32,#6,#150,0.,1.,#140);
+#152= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#151));
+#153= IFCPRODUCTDEFINITIONSHAPE($,$,(#152));
+#154= IFCBUILDINGELEMENTPROXY('OpenRun00000000000000',$,'OpenRun',$,$,#9,#153,$,$);
+#155= IFCSURFACECURVESWEPTAREASOLID(#32,#6,#150,0.5,1.5,#140);
+#156= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#155));
+#157= IFCPRODUCTDEFINITIONSHAPE($,$,(#156));
+#158= IFCBUILDINGELEMENTPROXY('PartialRun000000000000',$,'PartialRun',$,$,#9,#157,$,$);
 ` + FOOTER
 
 // Plane angles in degrees, as a conversion-based unit.
@@ -267,6 +285,35 @@ describe('Swept solids', () => {
     expect(product.max[1]).toBeCloseTo(2.1, 3)
     expect(product.min[2]).toBeCloseTo(-0.05, 6)
     expect(product.max[2]).toBeCloseTo(0.05, 6)
+  })
+
+  test('0..1 on a closed polyline is the whole ring, as producers write it', () => {
+    // IfcOpenShell writes StartParam 0, EndParam 1 meaning the whole
+    // directrix. Read 1 per edge, it kept only the first edge, (0,0) to
+    // (4,0), so y stopped at 0.05. The plane's normal is Z, so the 0.2 XDim
+    // stands along Z and the 0.1 YDim is the ring's thickness.
+    const product = bounds(radian, 'ClosedRing')
+    expect(product.min[0]).toBeCloseTo(-0.05, 3)
+    expect(product.min[1]).toBeCloseTo(-0.05, 3)
+    expect(product.max[0]).toBeCloseTo(4.05, 3)
+    expect(product.max[1]).toBeCloseTo(4.05, 3)
+    expect(product.min[2]).toBeCloseTo(-0.1, 6)
+    expect(product.max[2]).toBeCloseTo(0.1, 6)
+  })
+
+  test('0..1 on an open polyline of several edges sweeps all of them', () => {
+    // Three edges round three sides of the square; strictly, edge 0 alone.
+    const product = bounds(radian, 'OpenRun')
+    expect(product.max[0]).toBeCloseTo(4.05, 3)
+    expect(product.max[1]).toBeCloseTo(4.05, 3)
+  })
+
+  test('any other range on a polyline is still trimmed per edge', () => {
+    // 0.5..1.5 is (2,0) round the corner to (4,2).
+    const product = bounds(radian, 'PartialRun')
+    expect(product.min[0]).toBeCloseTo(2, 3)
+    expect(product.max[0]).toBeCloseTo(4.05, 3)
+    expect(product.max[1]).toBeCloseTo(2, 3)
   })
 
   test('a composite segment keeps its indexed parent\'s own knots', () => {
