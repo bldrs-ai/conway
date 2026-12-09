@@ -2,7 +2,7 @@
 
 Run 2026-12-09: Conway 1.0.0 (this checkout's build), web-ifc 0.0.81, 89 files.
 
-conway-none: 7, ok: 78, extent: 1, both-none: 3
+conway-none: 6, ok: 79, extent: 1, both-none: 3
 
 | file | verdict | meshes C / W | tris C / W | open C / W | extent Conway (scaled) | extent web-ifc |
 |---|---|---|---|---|---|---|
@@ -59,7 +59,7 @@ conway-none: 7, ok: 78, extent: 1, both-none: 3
 | `derived-profile/ifc4-derived-hole.ifc` | ok | 1 / 1 | 32 / 32 | 0 / 0 | 2 x 2 x 4 | 2 x 2 x 4 |
 | `direction-normalization/extruded-area-solid.ifc` | ok | 1 / 1 | 12 / 12 | 0 / 0 | 2 x 2 x 3 | 2 x 2 x 3 |
 | `direction-normalization/swept-disk-line.ifc` | ok | 1 / 1 | 40 / 44 | 0 / 0 | 0.9797 x 0.9898 x 3 | 0.9797 x 0.9898 x 3 |
-| `face-surface/ifc4-surface-bspline.ifc` | conway-none | 1 / 1 | 0 / 128 | 0 / 1 | - | 0 x 3.998 x 3.999 |
+| `face-surface/ifc4-surface-bspline.ifc` | ok | 1 / 1 | 2 / 128 | 1 / 1 | 0 x 4 x 4 | 0 x 3.998 x 3.999 |
 | `fixed-reference-swept/fixed_reference_swept_ifc4.ifc` | ok | 1 / 1 | 188 / 92 | 0 / 0 | 0.2 x 2.052 x 2.052 | 0.2 x 2.053 x 2.053 |
 | `fixed-reference-swept/fixed_reference_swept_ifc4x3.ifc` | conway-none | 0 / 1 | 0 / 92 | 0 / 0 | - (open refused) | 0.2 x 2.053 x 2.053 |
 | `hollow-rectangle/ifc4-rectangle-hollow.ifc` | ok | 1 / 1 | 32 / 32 | 0 / 0 | 3 x 4 x 4 | 3 x 4 x 4 |

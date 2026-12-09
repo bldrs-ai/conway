@@ -52,7 +52,7 @@ file,verdict,conway_meshes,webifc_meshes,conway_tris,webifc_tris,conway_open,web
 "derived-profile/ifc4-derived-hole.ifc",ok,1,1,32,32,0,0
 "direction-normalization/extruded-area-solid.ifc",ok,1,1,12,12,0,0
 "direction-normalization/swept-disk-line.ifc",ok,1,1,40,44,0,0
-"face-surface/ifc4-surface-bspline.ifc",conway-none,1,1,0,128,0,1
+"face-surface/ifc4-surface-bspline.ifc",ok,1,1,2,128,1,1
 "fixed-reference-swept/fixed_reference_swept_ifc4.ifc",ok,1,1,188,92,0,0
 "fixed-reference-swept/fixed_reference_swept_ifc4x3.ifc",conway-none,0,1,0,92,0,0
 "hollow-rectangle/ifc4-rectangle-hollow.ifc",ok,1,1,32,32,0,0

@@ -29,10 +29,10 @@ same; the PR that leaves such a row explains it.
 |---|---|---:|---:|---:|
 | 2026-12-08 (one-off script, roadmap §4) | 1.1683.849 | 24 | 11 | 51 |
 | 2026-12-09, ifc-122 | conway#854 | 12 | 13 | 61 |
-| 2026-12-09, ifc-121 | this branch | 10 | 1 | 78 |
+| 2026-12-09, ifc-121 + ifc-131 faces | this branch | 9 | 1 | 79 |
 
 The `no geometry` column counts both `conway-none` and `both-none`. Three of the
-ten are malformed files neither engine opens.
+nine are malformed files neither engine opens.
 
 ## Recorded differences
 

@@ -265,7 +265,7 @@ regression golden for each, and the differential run (`ifc-t105`) showing extent
 | `ifc-122` | CSG primitives and solids with voids | ✔ | 12 files with no geometry; 3 with half the triangles | `IfcCsgSolid`, `IfcSphere`, `IfcRightCircularCone`, `IfcRightCircularCylinder`, `IfcRectangularPyramid` are logged `Unsupported type` and skipped. `IfcBlock` renders as a direct item (#292) but not under `IfcCsgSolid`. `IfcSphere` refusals are also seen in production (#794). `IfcFacetedBrepWithVoids` gave its outer shell only in this run. STEP's `BREP_WITH_VOIDS` has the same gap (#737). |
 | `ifc-121` | Swept solids, complete | ✔ | 5 files with no geometry; 11 with wrong extent | Done 2026-12-09 for IFC4; the two IFC4X3 sweep fixtures wait on `ifc-111`'s decode gate. See below. |
 | `ifc-111` | IFC4X3 as a schema of its own, and alignment geometry | ⬜ | 4 files refused at open | A file using IFC4X3-only entities is refused: "geometry extraction is not yet implemented for the IFC4X3 schema itself" (#765, #720). The plan for full support is #716 phase 2b. No extraction for `IfcAlignment` and its segments, `IfcClothoid`, `IfcGradientCurve`, `IfcCurveSegment`, `IfcSegmentedReferenceCurve`, `IfcSectionedSolidHorizontal`, `IfcSectionedSurface`, `IfcLinearPlacement`, `IfcOpenCrossProfileDef`. |
-| `ifc-131` | Surface faces, curve and annotation geometry | ⬜ | 1 file with no triangles; 1 refused (counted in `ifc-111`) | A B-spline `IfcFaceSurface` in a shell contributes no geometry ("Error encountered parsing glm::dvec3 vector data"; see #691). No extraction for `IfcGeometricCurveSet`, `IfcGeometricSet`, 3D annotation curves, `IfcTextLiteral`, `IfcTriangulatedIrregularNetwork`. |
+| `ifc-131` | Surface faces, curve and annotation geometry | 🟡 | 1 file with no triangles; 1 refused (counted in `ifc-111`) | Surface faces done 2026-12-09: an `IfcFaceSurface` bounded by an `IfcPolyLoop` parsed the loop's references as coordinates and was dropped. Curve and annotation geometry remain, see below. |
 | `ifc-t105` | Differential conformance against web-ifc | 🟡 | 89 fixtures | `scripts/conformance/web_ifc_compare.mjs`; latest report in `regression/conformance/`. The web-ifc issue models are not imported yet. |
 
 **`ifc-122` CSG primitives and solids with voids.** A library user opens a model built from
@@ -313,7 +313,12 @@ small public test files for the curve maths (web-ifc #2463 clothoid with non-zer
 
 **`ifc-131` Surface faces, curves, annotations.** A library user sees space-boundary and
 surface-model faces on curved surfaces, and the curve and text items a model carries outside
-`Body`.
+`Body`. Faces are done (2026-12-09, `src/ifc/ifc_face_surface.test.ts`). What's left needs an output
+Conway doesn't have: its geometry is triangles only, so `IfcGeometricCurveSet`, `IfcGeometricSet`,
+3D annotation curves and `IfcTextLiteral` need a line (and text) channel through `GeometryObject`, the
+scene walk, the GLB writer and Share's batch builder before any extraction is worth writing. The
+fixture for 3D curves is IFC4X3, so it also waits on `ifc-111`. `IfcTriangulatedIrregularNetwork` is
+an IFC4X3 subtype of `IfcTriangulatedFaceSet` and comes with `ifc-111`.
 
 **`ifc-t105` Differential conformance (track).** End state: web-ifc's fixtures and the issue models
 below are in test-models; a script runs both engines through the web-ifc API over a named set and

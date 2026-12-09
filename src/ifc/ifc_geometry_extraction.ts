@@ -5951,18 +5951,22 @@ export class IfcGeometryExtraction {
 
       if (innerBound instanceof IfcPolyLoop) {
 
-        // let prevLocalID: number = -1
-        const coordParseBuffer = conwayModel.nativeParseBuffer()
+        // Polygon is a list of references to IfcCartesianPoint, so its raw
+        // field text is "(#18,#19,...)": parsing that as coordinates (what
+        // this did through extractParseBuffer + parseVertexVector) failed
+        // with "Error encountered parsing glm::dvec3 vector data" and the
+        // face contributed nothing. Every IfcFaceSurface bounded by a poly
+        // loop was dropped (roadmap ifc-131, web-ifc fixture face-surface).
+        vec3Array = this.nativeVectorGlmdVec3()
 
-        if ( !innerBound.extractParseBuffer(
-            0, 0, 0, coordParseBuffer, this.wasmModule, true ) ) {
-
-          coordParseBuffer.resize( 0 )
+        for (const point of innerBound.Polygon) {
+          const coordinates = point.Coordinates
+          vec3Array.push_back({
+            x: coordinates[0],
+            y: coordinates[1],
+            z: coordinates[2] ?? 0,
+          })
         }
-
-        vec3Array = this.wasmModule.parseVertexVector( coordParseBuffer )
-
-        conwayModel.freeParseBuffer( coordParseBuffer )
 
       } else if (innerBound instanceof IfcEdgeLoop) {
 
