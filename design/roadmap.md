@@ -98,8 +98,9 @@ Found on 2026-12-08, by reading the kernel and running web-ifc's boolean fixture
 
 - The operator of an `IfcBooleanResult` is dropped at the wasm boundary, so `UNION` and `INTERSECTION` are computed as `DIFFERENCE` (geom#228).
 - The mesher's retry after an intersecting-constraint error tests the second edge against the wrong points (geom#229).
-- A boolean result is not checked for open edges, so an open result is returned like a closed one. A check is the precondition for any reserve below, and for counting open chains on the corpus. The check landed in geom#231 (`--boolean-diagnostics`), and the 16 boolean fixtures are gated on it in `coverage-1` (`regression/boolean_closure.csv`, `regression/shards/README.md` §"Boolean closure gate"). At the gate's first run, 4 of the 14 `boolean-robustness` wall openings came back open from closed operands (`wall-openings-1170`, `-2892`, `-3396`, `-3926`), and `deep-faceted-difference` had 17 of its 19 compositions open on input.
-- Manifold is linked but never called. `operations/manifold_utils.h` holds CDT tessellation.
+- A boolean result is not checked for open edges, so an open result is returned like a closed one. A check is the precondition for any reserve below, and for counting open chains on the corpus. The check landed in geom#231 (`--boolean-diagnostics`), and the 16 boolean fixtures are gated on it in `coverage-1` (`regression/boolean_closure.csv`, `regression/shards/README.md` §"Boolean closure gate"). At the gate's first run, 4 of the 14 `boolean-robustness` wall openings came back open from closed operands (`wall-openings-1170`, `-2892`, `-3396`, `-3926`), and `deep-faceted-difference` had 17 of its 19 compositions open on input. The four were closed on 2026-12-09 (conway-geom#232, `runCsg`): a difference that comes back open from closed operands is retried once with the cutter grown by 1e-6 about its centre, and the retry is kept only if it is closed. In each of the four, the openings lie within about 1e-8 of their size from holes the wall already models, which the zero-tolerance kernel resolved as slivers it could not mesh. Extents still match web-ifc, and `kernel_open` is 0 across the 16 fixtures. The open-input chains (`deep-faceted-difference`, `noisy-face-opening`) are untouched: the retry needs closed operands.
+- Manifold was linked but never called (`operations/manifold_utils.h` holds CDT tessellation). It is now callable as an experiment, off by default (conway-geom#232, `operations/manifold_boolean.h`, `--manifold-booleans`): a non-halfspace operation is tried in Manifold first and falls back to the in-house kernel when Manifold refuses an operand. Over the 50 public IFC files in `coverage-1` and `coverage-2` on 2026-12-09 it was used 94 times and refused twice (`bath-csg-solid`, `noisy-face-opening`, both non-manifold input). Closure matched the in-house kernel on every file but AC20-FZK-Haus, where Manifold closed the 2 compositions the kernel leaves open. But on MB-Khaya it corrupted the wasm heap ("memory access out of bounds" at #5232) and then stalled with no CPU use until killed. The operands are narrowed to float on the way in, which drops geometry far from the origin below precision; whether that or Manifold's threading inside the pool caused the fault is not known yet. Not fit to enable until MB-Khaya runs clean.
+- A 2D fast path for openings through prism hosts (conway-geom#232, `operations/prism_openings.h`, on by default, `--no-prism-openings` to turn off): an opening that is a prism along the host's own prism axis, spanning its whole depth, inside its outline and clear of its edges and of the other openings, is cut as a hole in the host's caps plus walls. That is exact and needs no 3D boolean; anything else goes to the kernel. On the 50 public files it fired on 3 models (7 hosts in House Aarburg, 1 each in AC20-FZK-Haus and MB-Khaya), with identical closure totals, geometry time within noise, and per-product volume equal to 1e-6. Why it fires so rarely on that set has not been broken down by refusal reason yet; that, and a run over the private headline shards, come next.
 
 Reserve kernels, kept in the toolkit and not scheduled. Either would run only on a chain the check finds open:
 
@@ -263,9 +264,9 @@ regression golden for each, and the differential run (`ifc-t105`) showing extent
 | ID | Name | Status | Fixture result | Conway today |
 |---|---|---|---|---|
 | `ifc-122` | CSG primitives and solids with voids | ✔ | 12 files with no geometry; 3 with half the triangles | `IfcCsgSolid`, `IfcSphere`, `IfcRightCircularCone`, `IfcRightCircularCylinder`, `IfcRectangularPyramid` are logged `Unsupported type` and skipped. `IfcBlock` renders as a direct item (#292) but not under `IfcCsgSolid`. `IfcSphere` refusals are also seen in production (#794). `IfcFacetedBrepWithVoids` gave its outer shell only in this run. STEP's `BREP_WITH_VOIDS` has the same gap (#737). |
-| `ifc-121` | Swept solids, complete | ⬜ | 5 files with no geometry; 11 with wrong extent | No code path for `IfcFixedReferenceSweptAreaSolid` or `IfcSurfaceCurveSweptAreaSolid` (#690; `ISSUE_171` is already in test-models). An `IfcRevolvedAreaSolid` of a rectangle profile returns a mesh with no triangles and no warning. A non-unit `IfcDirection` scales extrusion depth and swept-disk length. `IfcSweptDiskSolid` ignores `StartParam`/`EndParam` on composite curves. An `IfcDerivedProfileDef` over a profile with voids fails to triangulate. |
+| `ifc-121` | Swept solids, complete | ✔ | 5 files with no geometry; 11 with wrong extent | Done 2026-12-09 for IFC4; the two IFC4X3 sweep fixtures wait on `ifc-111`'s decode gate. See below. |
 | `ifc-111` | IFC4X3 as a schema of its own, and alignment geometry | ⬜ | 4 files refused at open | A file using IFC4X3-only entities is refused: "geometry extraction is not yet implemented for the IFC4X3 schema itself" (#765, #720). The plan for full support is #716 phase 2b. No extraction for `IfcAlignment` and its segments, `IfcClothoid`, `IfcGradientCurve`, `IfcCurveSegment`, `IfcSegmentedReferenceCurve`, `IfcSectionedSolidHorizontal`, `IfcSectionedSurface`, `IfcLinearPlacement`, `IfcOpenCrossProfileDef`. |
-| `ifc-131` | Surface faces, curve and annotation geometry | ⬜ | 1 file with no triangles; 1 refused (counted in `ifc-111`) | A B-spline `IfcFaceSurface` in a shell contributes no geometry ("Error encountered parsing glm::dvec3 vector data"; see #691). No extraction for `IfcGeometricCurveSet`, `IfcGeometricSet`, 3D annotation curves, `IfcTextLiteral`, `IfcTriangulatedIrregularNetwork`. |
+| `ifc-131` | Surface faces, curve and annotation geometry | 🟡 | 1 file with no triangles; 1 refused (counted in `ifc-111`) | Surface faces done 2026-12-09: an `IfcFaceSurface` bounded by an `IfcPolyLoop` parsed the loop's references as coordinates and was dropped. Curve and annotation geometry remain, see below. |
 | `ifc-t105` | Differential conformance against web-ifc | 🟡 | 89 fixtures | `scripts/conformance/web_ifc_compare.mjs`; latest report in `regression/conformance/`. The web-ifc issue models are not imported yet. |
 
 **`ifc-122` CSG primitives and solids with voids.** A library user opens a model built from
@@ -279,12 +280,31 @@ void shells of `IfcFacetedBrepWithVoids` do not change what a viewer shows, but 
 and section cuts.
 
 **`ifc-121` Swept solids, complete.** A library user gets every `IfcSweptAreaSolid` and
-`IfcSweptDiskSolid` subtype with the extent the file states. To verify before fixing, because the
-extents matched and only triangle counts differed: `IfcSweptDiskSolid.InnerRadius` (22 triangles
-against web-ifc's 88), `IfcRectangleHollowProfileDef` (16 against 32), `IfcCircleProfileDef` and
-`IfcCircleHollowProfileDef` at 2-unit radius (20 against 40; extent 3.62 against 3.92 of a
-4-unit diameter, so the circle is coarse), and `IfcExtrudedAreaSolidTapered` (same extent and
-count; not shown to use the end profile).
+`IfcSweptDiskSolid` subtype with the extent the file states. Done 2026-12-09 (conway-geom#232 and
+the conway PR that pins it). Every IFC4 sweep fixture now agrees with web-ifc, and the full fixture
+set went from 61 to 78 in agreement. The fixes:
+
+- A non-unit `IfcDirection` is normalized (`core/unit_direction.ts`).
+- `IfcRevolvedAreaSolid` rotates the profile instead of sweeping along an arc.
+- `IfcFixedReferenceSweptAreaSolid` and `IfcSurfaceCurveSweptAreaSolid` have a path, through
+  conway-geom's `SweepWithReference`.
+- `IfcSweptDiskSolid` honours `StartParam`/`EndParam` (`core/curve_parameter_trim.ts`) and
+  `InnerRadius`, and is capped.
+- A parameter-trimmed 3D `IfcCircle` is no longer mirrored.
+- `IfcDerivedProfileDef` transforms its holes.
+- The `IfcRectangleHollowProfileDef` wall is the stated thickness.
+- **The project's plane angle unit is read.** Conic trims were always taken as degrees and
+  revolve angles as radians, so one of the two was wrong in every model. A model that declares
+  no unit keeps the old reading.
+
+Left over:
+
+- The IFC4X3 encodings of the two reference sweeps (`ifc-111`).
+- `IfcExtrudedAreaSolidTapered` is not shown to use its end profile.
+- Conversion-based length units (feet, inches) are still not read: `extractLinearScalingFactor`
+  has a TODO there.
+- One recorded difference from web-ifc on `IfcIndexedPolyCurve` parameters
+  (`regression/conformance/README.md`).
 
 **`ifc-111` IFC4X3 and alignment.** A library user opens any IFC4X3 file, including infrastructure
 models. This is the largest of the four: it needs IFC4X3 extraction that does not depend on the
@@ -294,7 +314,12 @@ small public test files for the curve maths (web-ifc #2463 clothoid with non-zer
 
 **`ifc-131` Surface faces, curves, annotations.** A library user sees space-boundary and
 surface-model faces on curved surfaces, and the curve and text items a model carries outside
-`Body`.
+`Body`. Faces are done (2026-12-09, `src/ifc/ifc_face_surface.test.ts`). What's left needs an output
+Conway doesn't have: its geometry is triangles only, so `IfcGeometricCurveSet`, `IfcGeometricSet`,
+3D annotation curves and `IfcTextLiteral` need a line (and text) channel through `GeometryObject`, the
+scene walk, the GLB writer and Share's batch builder before any extraction is worth writing. The
+fixture for 3D curves is IFC4X3, so it also waits on `ifc-111`. `IfcTriangulatedIrregularNetwork` is
+an IFC4X3 subtype of `IfcTriangulatedFaceSet` and comes with `ifc-111`.
 
 **`ifc-t105` Differential conformance (track).** End state: web-ifc's fixtures and the issue models
 below are in test-models; a script runs both engines through the web-ifc API over a named set and
@@ -349,7 +374,11 @@ Candidates, cheapest first:
 | Sharded geometry for STEP | Unknown: whether STEP can shard by assembly occurrence is unanswered | Parallel extraction for STEP |
 
 The large step and `ifc-111` are the same decision: IFC4X3 can be built as a third copy or as
-the first user of the shared extractor.
+the first user of the shared extractor. [design/new/core-extractor.md](new/core-extractor.md) recommends the second,
+built one entity family at a time, and says what the view has to absorb for every format we read
+and the near ones. Its first slice, plane angle and conversion-based units in
+`core/named_units.ts`, fixed a conic trim bug on the STEP side (radian quarter arcs came out about
+1.6° long) and conversion-based lengths on the IFC side (a FOOT model read as metres).
 
 Differences that stay, each from the specs:
 
