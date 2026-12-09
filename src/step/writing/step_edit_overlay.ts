@@ -1,10 +1,18 @@
-import { StepValue, encodeStepRecord, encodeStepValue } from './step_value_encoder'
+import { StepEncodeError, StepValue, encodeStepValue } from './step_value_encoder'
 
 /**
  * One argument of a replaced record: either new, or a range of the record's
  * own source bytes carried over untouched (`step_record_arguments.ts`).
  */
 export type StepArgumentText = Uint8Array | string
+
+/** A record appended by an overlay: `#expressID=TYPENAME(args);`. */
+export interface StepAppendedRecord {
+  readonly expressID: number
+  /** The entity name as written, e.g. `IFCPROPERTYSET`. */
+  readonly typeName: string
+  readonly args: readonly StepArgumentText[]
+}
 
 /**
  * The edits a write applies over a model's immutable source: records
@@ -27,7 +35,8 @@ export class StepEditOverlay {
 
   private readonly removed_ = new Set< number >()
   private readonly replaced_ = new Map< number, readonly StepArgumentText[] >()
-  private readonly appended_: { expressID: number, text: string }[] = []
+  private readonly appended_: StepAppendedRecord[] = []
+  private readonly appendedIndex_ = new Map< number, number >()
   private nextExpressID_: number
 
   /**
@@ -96,7 +105,7 @@ export class StepEditOverlay {
 
     const expressID = this.allocateExpressID()
 
-    this.appended_.push( { expressID, text: encodeStepRecord( expressID, typeName, values ) } )
+    this.appendArgumentsWithID( expressID, typeName, values.map( encodeStepValue ) )
 
     return expressID
   }
@@ -120,15 +129,69 @@ export class StepEditOverlay {
    */
   public appendWithID( expressID: number, typeName: string, values: readonly StepValue[] ): void {
 
+    this.appendArgumentsWithID( expressID, typeName, values.map( encodeStepValue ) )
+  }
+
+  /**
+   * Append a record under an ID from {@link allocateExpressID}, from argument
+   * text: an encoded token, or source bytes carried over verbatim (copying a
+   * pset's Description without decoding and re-encoding it).
+   *
+   * @param expressID The allocated ID.
+   * @param typeName The entity name, e.g. `IFCPROPERTYSET`.
+   * @param args Its arguments, in declaration order.
+   */
+  public appendArgumentsWithID(
+      expressID: number,
+      typeName: string,
+      args: readonly StepArgumentText[] ): void {
+
     if ( expressID < this.firstNewExpressID || expressID >= this.nextExpressID_ ) {
       throw new RangeError( `#${expressID} was not allocated by this overlay` )
     }
 
-    if ( this.appended_.some( ( record ) => record.expressID === expressID ) ) {
+    if ( this.appendedIndex_.has( expressID ) ) {
       throw new Error( `#${expressID} was already appended` )
     }
 
-    this.appended_.push( { expressID, text: encodeStepRecord( expressID, typeName, values ) } )
+    if ( !/^[A-Za-z_][A-Za-z0-9_]*$/.test( typeName ) ) {
+      throw new StepEncodeError( `Not an entity name: ${JSON.stringify( typeName )}` )
+    }
+
+    this.appendedIndex_.set( expressID, this.appended_.length )
+    this.appended_.push( { expressID, typeName: typeName.toUpperCase(), args: args.slice() } )
+  }
+
+  /**
+   * Replace the arguments of a record this overlay appended, keeping its
+   * place in the append order. Edits that build on an earlier edit (a
+   * second property set on a pset the first one created) go through this.
+   *
+   * @param expressID The appended record.
+   * @param args Its new arguments.
+   */
+  public replaceAppendedArguments( expressID: number, args: readonly StepArgumentText[] ): void {
+
+    const index = this.appendedIndex_.get( expressID )
+
+    if ( index === void 0 ) {
+      throw new Error( `#${expressID} was not appended by this overlay` )
+    }
+
+    this.appended_[ index ] = { ...this.appended_[ index ], args: args.slice() }
+  }
+
+  /**
+   * An appended record, if this overlay appended one under the ID.
+   *
+   * @param expressID The ID.
+   * @return {StepAppendedRecord | undefined} The record.
+   */
+  public appendedRecord( expressID: number ): StepAppendedRecord | undefined {
+
+    const index = this.appendedIndex_.get( expressID )
+
+    return index === void 0 ? void 0 : this.appended_[ index ]
   }
 
   /** @return {ReadonlySet<number>} The removed source records. */
@@ -141,8 +204,8 @@ export class StepEditOverlay {
     return this.replaced_
   }
 
-  /** @return {Array} The appended records' ids and text, in append order. */
-  public get appended(): readonly { readonly expressID: number, readonly text: string }[] {
+  /** @return {Array} The appended records, in append order. */
+  public get appended(): readonly StepAppendedRecord[] {
     return this.appended_
   }
 

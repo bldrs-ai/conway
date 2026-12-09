@@ -1488,9 +1488,24 @@ implementation a later arc):
   the last DATA section's `ENDSEC`. `setStepAttributes` re-encodes only the
   named attributes and copies the other arguments as their source bytes.
   Schema-agnostic (IFC and AP214); complex records are copied, never edited.
-  `ifc/ifc_global_id.ts` mints GlobalIds. Next: property-set copy-on-write
-  (a shared `IfcRelDefinesByProperties`), then placements and new products
-  (Share `design/new/create-engine.md` §B2 slices 2–4).
+  `ifc/ifc_global_id.ts` mints GlobalIds.
+- **As built (slice 2, 2026-12):** `ifc/ifc_property_edit.ts`'s
+  `IfcPropertyEditor#setProperty(object, pset, property, value)` sets an
+  IfcPropertySingleValue as one object reads it, copying on write whatever
+  else also reads it: a property another pset holds is replaced in this
+  pset; a pset other objects read through the same rel is copied (fresh
+  GlobalId), the object leaves the shared rel and a new rel relates the
+  copy; a pset shared through other rels is copied and the object's own rel
+  repointed. Records nothing else reads are edited in place, and a pset the
+  object lacks is created. Who reads what comes from one pass over the
+  rels' and psets' raw arguments at the first edit, kept current by the
+  editor's own edits. Appended records now carry argument text (source
+  bytes copied verbatim) and can be replaced before the write, so later
+  edits build on earlier ones. The generated reflection lists inverse
+  attributes as positional fields, so `reflectedFields` drops them by the
+  generator's numbering, and the editor writes its three entities from
+  fixed layouts. Next: placements and new products (Share
+  `design/new/create-engine.md` §B2 slices 3–4).
 
 ## Non-goals
 
