@@ -122,8 +122,10 @@ export default class StepStringParser extends ParsingDfa16Table {
             if (nextCursor < endCursor && input[nextCursor] === QUOTE) {
               result ??= ''
 
+              // Everything since the last escape, up to (not including) the
+              // first quote of the pair.
               if (cursor > reificationIndex) {
-                result += decodeStepString(input.subarray(reificationIndex, cursor - 1))
+                result += decodeStepString(input.subarray(reificationIndex, cursor))
               }
 
               result += '\''
@@ -154,6 +156,7 @@ export default class StepStringParser extends ParsingDfa16Table {
             case BSLASH:
 
               result ??= ''
+              result += decodeStepString(input.subarray(reificationIndex, cursor))
               result += '\\'
               cursor = nextCursor + 1
 
@@ -250,7 +253,11 @@ export default class StepStringParser extends ParsingDfa16Table {
               result ??= ''
               result += decodeStepString(input.subarray(reificationIndex, cursor))
 
-              const hexParserTil0 = (count: number) => {
+              // `\X2\` / `\X4\` then one or more characters of 2 / 4 bytes
+              // each (4 / 8 hex digits), then `\X0\`. Part 21 allows a whole run
+              // of characters in one directive, and exporters write them (e.g.
+              // `\X2\00E400F6\X0\`), so read characters until the `\X0\`.
+              const hexParserTil0 = (bytesPerCharacter: number) => {
 
                 if (nextCursor2 + 1 >= endCursor || input[nextCursor2 + 1] !== BSLASH) {
                   return false
@@ -259,11 +266,14 @@ export default class StepStringParser extends ParsingDfa16Table {
                 // Parsing offsets
                 let intermediateCursor = nextCursor2 + 2
                 let characterCode = 0
+                let count = bytesPerCharacter
+                let decoded = ''
 
-                while (intermediateCursor + 1 < endCursor && count >= 0) {
+                while (intermediateCursor + 1 < endCursor) {
                   if (input[intermediateCursor] === BSLASH) {
                     if (
-                      count !== 0 ||
+                      count !== bytesPerCharacter ||
+                      decoded.length === 0 ||
                       intermediateCursor + 3 >= endCursor ||
                       input[intermediateCursor + 1] !== X ||
                       input[intermediateCursor + 2] !== ZERO ||
@@ -271,15 +281,7 @@ export default class StepStringParser extends ParsingDfa16Table {
                       return false
                     }
 
-                    let codePoint: string
-
-                    try {
-                      codePoint = String.fromCodePoint(characterCode)
-                    } catch (_) {
-                      codePoint = '<invalid codepoint>'
-                    }
-
-                    result += codePoint
+                    result += decoded
 
                     cursor = intermediateCursor + 4
                     reificationIndex = cursor
@@ -294,12 +296,21 @@ export default class StepStringParser extends ParsingDfa16Table {
                     return false
                   }
 
-                  characterCode <<= 8
-                  characterCode |= (hex0 << 4) | hex1
+                  // eslint-disable-next-line no-magic-numbers
+                  characterCode = (characterCode * 256) + ((hex0 << 4) | hex1)
 
                   intermediateCursor += 2
 
-                  --count
+                  if (--count === 0) {
+                    try {
+                      decoded += String.fromCodePoint(characterCode)
+                    } catch (_) {
+                      decoded += '<invalid codepoint>'
+                    }
+
+                    characterCode = 0
+                    count = bytesPerCharacter
+                  }
                 }
 
                 return false

@@ -1,0 +1,410 @@
+/* eslint-disable no-magic-numbers */
+// The splice writer's round trip: write a model with an overlay, parse what
+// it wrote, and check both what changed and that nothing else did. Inline
+// rather than data/*.ifc so each test can read the bytes it expects.
+import * as fs from 'fs'
+
+import { describe, expect, test } from '@jest/globals'
+
+import AP214StepParser from '../../AP214E3_2010/ap214_step_parser'
+import { product } from '../../AP214E3_2010/AP214E3_2010_gen'
+import { IfcBuildingStorey } from '../../ifc/ifc4_gen'
+
+import ParsingBuffer from '../../parsing/parsing_buffer'
+import IfcStepParser from '../../ifc/ifc_step_parser'
+import IfcStepModel from '../../ifc/ifc_step_model'
+import { IfcPropertySingleValue, IfcWall } from '../../ifc/ifc4_gen'
+import { ParseResult } from '../parsing/step_parser'
+import { InMemoryStepByteStore } from '../step_buffer_provider'
+import { setStepAttributes } from './step_attribute_edit'
+import { StepEditOverlay } from './step_edit_overlay'
+import { StepRecordShapeError, splitStepArguments } from './step_record_arguments'
+import {
+  AnyStepModel,
+  StepSpliceError,
+  writeStepWithOverlay,
+  writeStepWithOverlayToBuffer,
+} from './step_splice_writer'
+import { STEP_NULL, stepRef, stepTyped } from './step_value_encoder'
+
+
+const FIXTURE = `ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');
+FILE_NAME('splice.ifc','2026-12-09T00:00:00',('a'),('b'),'p','s','');
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+/* a comment the writer must keep */
+#1= IFCPERSON($,'Doe','Jane',$,$,$,$,$);
+#2= IFCWALL('2O2Fr$t4X7Zf8NOew3FLOH',$,'Wall A','first, (with commas)','Type',$,$,'T1',.STANDARD.);
+#3 =  /* spaced */ IFCWALL ( '2O2Fr$t4X7Zf8NOew3FLOI',$,'Wall B',$,$,$,$,$,$);
+#4= IFCPROPERTYSINGLEVALUE('Width',$,IFCLENGTHMEASURE(0.25),$);
+#5= IFCPROPERTYSET('3O2Fr$t4X7Zf8NOew3FLOH',$,'Pset_WallCommon',$,(#4));
+#6= IFCRELDEFINESBYPROPERTIES('1O2Fr$t4X7Zf8NOew3FLOH',$,$,$,(#2,#3),#5);
+ENDSEC;
+END-ISO-10303-21;
+`
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+
+/**
+ * Parse IFC text into a model.
+ *
+ * @param text The file.
+ * @return {IfcStepModel} The model.
+ */
+function parse(text: string | Uint8Array): IfcStepModel {
+
+  const parser = IfcStepParser.Instance
+  const input = new ParsingBuffer(typeof text === 'string' ? encoder.encode(text) : text)
+
+  expect(parser.parseHeader(input)[1]).toBe(ParseResult.COMPLETE)
+
+  const [result, model] = parser.parseDataToModel(input)
+
+  expect(result).toBe(ParseResult.COMPLETE)
+
+  return model as IfcStepModel
+}
+
+
+/**
+ * Write a model with an overlay and return the text.
+ *
+ * @param model The model.
+ * @param overlay The edits.
+ * @return {Promise<string>} The new file.
+ */
+async function write(
+    model: AnyStepModel, overlay: StepEditOverlay): Promise<string> {
+  return decoder.decode(await writeStepWithOverlayToBuffer(model, overlay))
+}
+
+
+/**
+ * A fresh overlay for a model.
+ *
+ * @param model The model.
+ * @return {StepEditOverlay} The overlay.
+ */
+function overlayFor(model: AnyStepModel): StepEditOverlay {
+  return new StepEditOverlay(model.maxIndexedExpressID + 1)
+}
+
+
+describe('writeStepWithOverlay', () => {
+
+  test('an empty overlay writes the source byte for byte', async () => {
+    const model = parse(FIXTURE)
+
+    expect(await write(model, overlayFor(model))).toBe(FIXTURE)
+  })
+
+  test('setting Name changes that argument only, and reads back', async () => {
+    const model = parse(FIXTURE)
+    const overlay = overlayFor(model)
+
+    await setStepAttributes(model, overlay, 2, { Name: 'Wall A2' })
+
+    const text = await write(model, overlay)
+
+    // Every other argument, the commas-and-parens string included, is the
+    // source's own bytes; so is every other line.
+    expect(text).toBe(FIXTURE.replace('\'Wall A\'', '\'Wall A2\''))
+    expect((parse(text).getElementByExpressID(2) as IfcWall).Name).toBe('Wall A2')
+  })
+
+  test('keeps a record\'s own spacing and comments before its arguments', async () => {
+    const model = parse(FIXTURE)
+    const overlay = overlayFor(model)
+
+    await setStepAttributes(model, overlay, 3, { Description: 'now described' })
+
+    const text = await write(model, overlay)
+
+    expect(text).toContain(
+        '#3 =  /* spaced */ IFCWALL ( \'2O2Fr$t4X7Zf8NOew3FLOI\',$,\'Wall B\',\'now described\',$,$,$,$,$);')
+    expect((parse(text).getElementByExpressID(3) as IfcWall).Description).toBe('now described')
+  })
+
+  test('a string the encoder has to escape reads back as the same string', async () => {
+    const model = parse(FIXTURE)
+    const overlay = overlayFor(model)
+    const name = 'O\'Brien \\ Café Ø€ 😀\nline 2'
+
+    await setStepAttributes(model, overlay, 2, { Name: name })
+
+    expect((parse(await write(model, overlay)).getElementByExpressID(2) as IfcWall).Name)
+        .toBe(name)
+  })
+
+  test('two edits of one record compose', async () => {
+    const model = parse(FIXTURE)
+    const overlay = overlayFor(model)
+
+    await setStepAttributes(model, overlay, 2, { Name: 'first' })
+    await setStepAttributes(model, overlay, 2, { Tag: 'T2', Description: STEP_NULL })
+
+    const wall = parse(await write(model, overlay)).getElementByExpressID(2) as IfcWall
+
+    expect(wall.Name).toBe('first')
+    expect(wall.Tag).toBe('T2')
+    expect(wall.Description).toBe(null)
+  })
+
+  test('a typed value replaces a property\'s NominalValue', async () => {
+    const model = parse(FIXTURE)
+    const overlay = overlayFor(model)
+
+    await setStepAttributes(model, overlay, 4, {
+      NominalValue: stepTyped('IFCLENGTHMEASURE', 0.3),
+    })
+
+    const text = await write(model, overlay)
+
+    expect(text).toContain('#4= IFCPROPERTYSINGLEVALUE(\'Width\',$,IFCLENGTHMEASURE(0.3),$);')
+
+    const property = parse(text).getElementByExpressID(4) as IfcPropertySingleValue
+
+    expect((property.NominalValue as unknown as { Value: number }).Value).toBe(0.3)
+  })
+
+  test('a removed record leaves with its line', async () => {
+    const model = parse(FIXTURE)
+    const overlay = overlayFor(model)
+
+    overlay.remove(1)
+
+    const text = await write(model, overlay)
+
+    expect(text).toBe(FIXTURE.replace('#1= IFCPERSON($,\'Doe\',\'Jane\',$,$,$,$,$);\n', ''))
+    expect(parse(text).getElementByExpressID(1)).toBe(undefined)
+  })
+
+  test('appended records go before the DATA section\'s ENDSEC, numbered after the model\'s', async () => {
+    const model = parse(FIXTURE)
+    const overlay = overlayFor(model)
+
+    const id = overlay.append('IfcPropertySingleValue',
+        ['Height', STEP_NULL, stepTyped('IFCLENGTHMEASURE', 3), STEP_NULL])
+    const setID = overlay.append('IfcPropertySet',
+        ['0000000000000000000001', STEP_NULL, 'Extra', STEP_NULL, [stepRef(id)]])
+
+    expect([id, setID]).toEqual([7, 8])
+
+    const text = await write(model, overlay)
+
+    expect(text).toContain(
+        '#6= IFCRELDEFINESBYPROPERTIES(\'1O2Fr$t4X7Zf8NOew3FLOH\',$,$,$,(#2,#3),#5);\n' +
+        '#7=IFCPROPERTYSINGLEVALUE(\'Height\',$,IFCLENGTHMEASURE(3.),$);\n' +
+        '#8=IFCPROPERTYSET(\'0000000000000000000001\',$,\'Extra\',$,(#7));\n' +
+        'ENDSEC;\nEND-ISO-10303-21;\n')
+
+    const reread = parse(text)
+
+    expect((reread.getElementByExpressID(7) as IfcPropertySingleValue).Name).toBe('Height')
+    expect(reread.maxIndexedExpressID).toBe(8)
+  })
+
+  test('a windowed model writes the same bytes as a resident one', async () => {
+    const resident = parse(FIXTURE)
+    const windowed = parse(FIXTURE)
+    const source = encoder.encode(FIXTURE)
+
+    // Windows far smaller than a record, so every read straddles them.
+    windowed.spillSourceToExternalStore(new InMemoryStepByteStore(source), 16, 2)
+
+    expect(windowed.isSourceExternal).toBe(true)
+
+    const edit = async (model: IfcStepModel) => {
+      const overlay = overlayFor(model)
+
+      await setStepAttributes(model, overlay, 3, { Name: 'windowed' })
+      overlay.remove(1)
+      overlay.append('IfcPerson', [STEP_NULL, 'Roe', STEP_NULL, STEP_NULL,
+        STEP_NULL, STEP_NULL, STEP_NULL, STEP_NULL])
+
+      return write(model, overlay)
+    }
+
+    expect(await edit(windowed)).toBe(await edit(resident))
+  })
+
+  test('streams in order to the sink, never more than a copy chunk at a time', async () => {
+    const model = parse(FIXTURE)
+    const overlay = overlayFor(model)
+    const chunks: Uint8Array[] = []
+
+    await setStepAttributes(model, overlay, 2, { Name: 'streamed' })
+
+    const length = await writeStepWithOverlay(model, overlay, (chunk) => {
+      chunks.push(chunk.slice())
+    })
+
+    expect(chunks.length).toBe(3)
+    expect(chunks.reduce((sum, chunk) => sum + chunk.length, 0)).toBe(length)
+    expect(decoder.decode(chunks[1])).toBe('\'2O2Fr$t4X7Zf8NOew3FLOH\',$,\'streamed\',' +
+      '\'first, (with commas)\',\'Type\',$,$,\'T1\',.STANDARD.);')
+  })
+})
+
+
+describe('refusals', () => {
+
+  test('an id the model does not have', async () => {
+    const model = parse(FIXTURE)
+    const overlay = overlayFor(model)
+
+    overlay.remove(99)
+
+    await expect(write(model, overlay)).rejects.toThrow(StepSpliceError)
+    await expect(setStepAttributes(model, overlayFor(model), 99, { Name: 'x' }))
+        .rejects.toThrow(StepSpliceError)
+  })
+
+  test('appended ids that collide with the model\'s', async () => {
+    const model = parse(FIXTURE)
+    const overlay = new StepEditOverlay(6)
+
+    overlay.append('IfcPerson', [])
+
+    await expect(write(model, overlay)).rejects.toThrow(/already uses ids up to #6/)
+  })
+
+  test('nothing reaches the sink when an edit is refused', async () => {
+    const model = parse(FIXTURE)
+    const overlay = overlayFor(model)
+    let calls = 0
+
+    overlay.remove(99)
+
+    await expect(writeStepWithOverlay(model, overlay, () => {
+      ++calls
+    })).rejects.toThrow(StepSpliceError)
+    expect(calls).toBe(0)
+  })
+
+  test('attributes that cannot be set as asked', async () => {
+    const model = parse(FIXTURE)
+    const overlay = overlayFor(model)
+
+    await expect(setStepAttributes(model, overlay, 2, { Colour: 'red' }))
+        .rejects.toThrow(/no attribute Colour/)
+    await expect(setStepAttributes(model, overlay, 2, { GlobalId: STEP_NULL }))
+        .rejects.toThrow(/required attribute cannot be \$/)
+    await expect(setStepAttributes(model, overlay, 2, { Name: 3 }))
+        .rejects.toThrow(/needs a string/)
+    await expect(setStepAttributes(model, overlay, 6, { RelatedObjects: stepRef(2) }))
+        .rejects.toThrow(/needs a list/)
+
+    // None of the refused calls left an edit behind.
+    expect(overlay.isEmpty).toBe(true)
+
+    overlay.remove(2)
+
+    await expect(setStepAttributes(model, overlay, 2, { Name: 'x' }))
+        .rejects.toThrow(/was removed/)
+  })
+})
+
+
+describe('files from the corpus', () => {
+
+  /**
+   * Parse an AP214 file.
+   *
+   * @param text The file.
+   * @return {StepModelBase} The model.
+   */
+  function parseAP214(text: string): AnyStepModel {
+    const parser = AP214StepParser.Instance
+    const input = new ParsingBuffer(encoder.encode(text))
+
+    expect(parser.parseHeader(input)[1]).toBe(ParseResult.COMPLETE)
+
+    const [result, model] = parser.parseDataToModel(input)
+
+    expect(result).toBe(ParseResult.COMPLETE)
+
+    return model as AnyStepModel
+  }
+
+  test('an IFC file round-trips untouched, and a storey rename reads back', async () => {
+    const source = fs.readFileSync('data/index.ifc', 'utf8')
+    const model = parse(source)
+
+    expect(await write(model, overlayFor(model))).toBe(source)
+
+    const overlay = overlayFor(model)
+
+    await setStepAttributes(model, overlay, 154, { Name: 'Level 1', LongName: 'Ground' })
+
+    const text = await write(model, overlay)
+    const storey = parse(text).getElementByExpressID(154) as IfcBuildingStorey
+
+    expect(storey.Name).toBe('Level 1')
+    expect(storey.LongName).toBe('Ground')
+    expect(text.split('\n').filter((line, index) => line !== source.split('\n')[index]))
+        .toEqual(['#154= IFCBUILDINGSTOREY(\'3eYt9TfVT42ezAX4OpSOsQ\',#28,\'Level 1\',$,$,' +
+          '#152,$,\'Ground\',.ELEMENT.,0.);'])
+  })
+
+  test('the same writer edits an AP214 file, and leaves its complex records alone', async () => {
+    const source = fs.readFileSync('data/ap214-two-root-parts.step', 'utf8')
+    const model = parseAP214(source)
+
+    expect(await write(model, overlayFor(model))).toBe(source)
+
+    const overlay = overlayFor(model)
+
+    await setStepAttributes(model, overlay, 4, { name: 'Hulls' })
+
+    const text = await write(model, overlay)
+
+    expect(text).toBe(source.replace('#4 = PRODUCT(\'Shells\',\'Shells\'', '#4 = PRODUCT(\'Shells\',\'Hulls\''))
+    expect((parseAP214(text).getElementByExpressID(4) as product).name).toBe('Hulls')
+
+    // #9 is `( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )`.
+    const complex = overlayFor(model)
+
+    complex.remove(9)
+
+    await expect(write(model, complex)).rejects.toThrow(/not a simple record/)
+    await expect(setStepAttributes(model, overlayFor(model), 9, { prefix: STEP_NULL }))
+        .rejects.toThrow(StepSpliceError)
+  })
+})
+
+
+describe('splitStepArguments', () => {
+
+  const split = (text: string) =>
+    splitStepArguments(encoder.encode(text)).map((arg) => decoder.decode(arg))
+
+  test('splits at top-level commas only', () => {
+    expect(split('\'a,b\',(1,(2,3)),"0FF",$, #4 );')).toEqual(
+        ['\'a,b\'', '(1,(2,3))', '"0FF"', '$', '#4'])
+  })
+
+  test('reads a doubled quote as part of the string', () => {
+    expect(split('\'it\'\'s, here\',2);')).toEqual(['\'it\'\'s, here\'', '2'])
+  })
+
+  test('drops comments between arguments and keeps those inside one', () => {
+    expect(split('/* a, */ 1 , (2 /* b) */) ) ;')).toEqual(['1', '(2 /* b) */)'])
+  })
+
+  test('an empty argument list has no arguments', () => {
+    expect(split(');')).toEqual([])
+  })
+
+  test('refuses what is not a whole simple record', () => {
+    expect(() => split('\'open);')).toThrow(StepRecordShapeError)
+    expect(() => split('1,2;')).toThrow(StepRecordShapeError)
+    expect(() => split('1,2) x;')).toThrow(StepRecordShapeError)
+    expect(() => split('1 /* open );')).toThrow(StepRecordShapeError)
+  })
+})

@@ -2114,6 +2114,23 @@ implements Iterable<BaseEntity>, Model {
   }
 
   /**
+   * Read an arbitrary range of the source bytes, resident or windowed,
+   * without paging it into the residency cache (`StepBufferProvider.readSpan`).
+   * The splice writer (`writing/step_splice_writer.ts`) copies untouched
+   * records through this, so a windowed model is written without a second
+   * full copy in memory.
+   *
+   * @param address Absolute start.
+   * @param length Length in bytes.
+   * @return {Promise<Uint8Array>} Exactly that range; the caller must not
+   * write to it.
+   */
+  public readSourceSpan( address: number, length: number ): Promise< Uint8Array > {
+
+    return this.bufferProvider_.readSpan( address, length )
+  }
+
+  /**
    * Pin an arbitrary source span (e.g. a faceset's packed Faces[] run).
    *
    * @param address Absolute start.
