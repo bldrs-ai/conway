@@ -141,6 +141,18 @@ describe('writeStepWithOverlay', () => {
         .toBe(name)
   })
 
+  test('a \\S\\ quote in another argument does not end its string', async () => {
+    // codex on conway#861: `\S\'` carries a quote as its payload.
+    const source = FIXTURE.replace('\'Wall B\'', '\'\\S\\\',B\'')
+    const model = parse(source)
+    const overlay = overlayFor(model)
+
+    await setStepAttributes(model, overlay, 3, { Tag: 'T3' })
+
+    expect(await write(model, overlay)).toBe(
+        source.replace('\',B\',$,$,$,$,$,$);', '\',B\',$,$,$,$,\'T3\',$);'))
+  })
+
   test('two edits of one record compose', async () => {
     const model = parse(FIXTURE)
     const overlay = overlayFor(model)
@@ -376,6 +388,36 @@ describe('files from the corpus', () => {
     await expect(setStepAttributes(model, overlayFor(model), 9, { prefix: STEP_NULL }))
         .rejects.toThrow(StepSpliceError)
   })
+
+  test('a prefix-shaped comment inside a complex record does not pass for its prefix', async () => {
+    // codex on conway#861: the indexed span of #9 starts at LENGTH_UNIT, and
+    // a text search back from it found the commented `#9=A(`.
+    const source = fs.readFileSync('data/ap214-two-root-parts.step', 'utf8').replace(
+        '#9 = ( LENGTH_UNIT()', '#9 = ( /* #9=A( /* */ LENGTH_UNIT()')
+    const model = parseAP214(source)
+    const overlay = overlayFor(model)
+
+    overlay.remove(9)
+
+    await expect(write(model, overlay)).rejects.toThrow(/not a simple record/)
+  })
+
+  test('appends after a complex last record, and into an empty DATA section', async () => {
+    const header = fs.readFileSync('data/ap214-two-root-parts.step', 'utf8').split('DATA;')[0]
+    const complexLast =
+      `${header}DATA;\n#1 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );\nENDSEC;\nEND-ISO-10303-21;\n`
+    const empty = `${header}DATA;\nENDSEC;\nEND-ISO-10303-21;\n`
+
+    for (const source of [complexLast, empty]) {
+      const model = parseAP214(source)
+      const overlay = overlayFor(model)
+      const id = overlay.append('APPLICATION_CONTEXT', ['added'])
+      const text = await write(model, overlay)
+
+      expect(text).toBe(source.replace('ENDSEC;\nEND-ISO', `#${id}=APPLICATION_CONTEXT('added');\nENDSEC;\nEND-ISO`))
+      expect(parseAP214(text).getElementByExpressID(id)).not.toBe(undefined)
+    }
+  })
 })
 
 
@@ -387,6 +429,11 @@ describe('splitStepArguments', () => {
   test('splits at top-level commas only', () => {
     expect(split('\'a,b\',(1,(2,3)),"0FF",$, #4 );')).toEqual(
         ['\'a,b\'', '(1,(2,3))', '"0FF"', '$', '#4'])
+  })
+
+  test('reads a \\S\\ quote payload as part of the string', () => {
+    expect(split('\'\\S\\\',x\',2);')).toEqual(['\'\\S\\\',x\'', '2'])
+    expect(split('\'a\\\\\',2);')).toEqual(['\'a\\\\\'', '2'])
   })
 
   test('reads a doubled quote as part of the string', () => {

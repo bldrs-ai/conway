@@ -1,10 +1,7 @@
 import StepModelBase from '../step_model_base'
 import { StepEditOverlay } from './step_edit_overlay'
-import {
-  StepRecordShapeError,
-  isStepSpace,
-  joinStepArguments,
-} from './step_record_arguments'
+import { StepLexError, StepToken, lexStep, tokenText } from './step_lexer'
+import { StepRecordShapeError, joinStepArguments } from './step_record_arguments'
 
 /**
  * The record-level splice writer (Share `design/new/create-engine.md` §B2):
@@ -59,27 +56,15 @@ export class StepSpliceError extends Error {
 export const SPLICE_COPY_CHUNK_BYTES = 4 * 1024 * 1024
 
 /**
- * How far before a record's indexed span its `#id=NAME(` prefix may start.
- * Generous for any real entity name and id, but bounded so a malformed
- * source cannot make the writer read without limit.
+ * How much source may lie between a record and the one before it (or, for
+ * the first record, from the start of the file). Real gaps are a line break
+ * and maybe a comment, and the header is small; the bound only stops a
+ * malformed source from making the writer read without limit.
  */
-const MAX_RECORD_PREFIX_BYTES = 4096
-
-/** How much of the source after the last record may precede `ENDSEC;`. */
 // eslint-disable-next-line no-magic-numbers
-const MAX_DATA_TAIL_BYTES = 64 * 1024
+const MAX_GAP_BYTES = 1024 * 1024
 
-const latin1 = new TextDecoder( 'latin1' )
 const utf8 = new TextEncoder()
-
-// `#id = NAME (` at the end of a prefix window, with Part 21 whitespace and
-// comments allowed between the tokens (the parser's `whitespace()` skips
-// both). The `#` must follow the previous record's `;`, whitespace, a
-// comment or the window's start, which rules out a sub-entity of a complex
-// record (`#1=(A(…)B(…));` puts `(` or `)` before the name).
-const GAP = String.raw`(?:\s|/\*[\s\S]*?\*/)*`
-const PREFIX_PATTERN = new RegExp(
-    String.raw`#(\d+)${GAP}=${GAP}([A-Za-z_][A-Za-z0-9_]*)${GAP}\(${GAP}$` )
 
 interface Patch {
   /** Start of the bytes replaced. */
@@ -239,31 +224,90 @@ export async function recordSpan(
     throw new StepSpliceError( `#${expressID} is not a record in this model` )
   }
 
-  const windowStart = Math.max( 0, address - MAX_RECORD_PREFIX_BYTES )
-  const window = latin1.decode( await model.readSourceSpan( windowStart, address - windowStart ) )
-  const match = PREFIX_PATTERN.exec( window )
+  // Lex from the end of the record before this one: a top-level record
+  // boundary, so the lexer starts outside any string or comment and the
+  // prefix it finds is real structure, never text inside a comment.
+  const gapStart = previousRecordEnd( model, address )
+  const tokens = await lexRange( model, gapStart, address )
+  const count = tokens.tokens.length
+  const prefix = tokens.tokens.slice( count - 4 )
+  const before = count > 4 ? tokens.tokens[ count - 5 ] : void 0
+  const isSimple =
+    count >= 4 &&
+    prefix[ 0 ].kind === 'reference' &&
+    tokenText( tokens.bytes, prefix[ 0 ] ) === `#${expressID}` &&
+    tokenText( tokens.bytes, prefix[ 1 ] ) === '=' &&
+    prefix[ 2 ].kind === 'word' && /^[A-Za-z_]/.test( tokenText( tokens.bytes, prefix[ 2 ] ) ) &&
+    tokenText( tokens.bytes, prefix[ 3 ] ) === '(' &&
+    // Nothing between the previous record and this one, or the `;` that
+    // ends it (after a complex record's last part, `)` `;` remain) or the
+    // header's `DATA;`.
+    ( before === void 0 || tokenText( tokens.bytes, before ) === ';' )
 
-  if ( match === null || Number( match[ 1 ] ) !== expressID ) {
-    throw new StepSpliceError(
-        `#${expressID} is not a simple record (a complex record, ` +
-        'or a prefix the writer cannot read)' )
-  }
-
-  const before = match.index === 0 ? void 0 : window.charCodeAt( match.index - 1 )
-
-  // `;` ends the previous record; whitespace or `/` (a comment's end) may
-  // separate them. `(` or `)` means this is inside a complex record.
-  // eslint-disable-next-line no-magic-numbers
-  if ( before !== void 0 && before !== 0x3B && before !== 0x2F && !isStepSpace( before ) ) {
-    throw new StepSpliceError( `#${expressID} is not a simple record` )
+  // A complex record (`#9=(A(…)B(…));`) has `(` after `=`, and its parts have
+  // no `#id=` of their own; both fail the shape above.
+  if ( !isSimple ) {
+    throw new StepSpliceError( `#${expressID} is not a simple record (e.g. a complex record)` )
   }
 
   return {
-    prefixStart: windowStart + match.index,
+    prefixStart: gapStart + prefix[ 0 ].start,
     address,
     end: address + length,
-    typeName: match[ 2 ].toUpperCase(),
+    typeName: tokenText( tokens.bytes, prefix[ 2 ] ).toUpperCase(),
   }
+}
+
+/**
+ * Lex a bounded range of the source.
+ *
+ * @param model The model.
+ * @param from Start; must be outside any string or comment.
+ * @param to End.
+ * @return {Promise} The bytes and their tokens.
+ */
+async function lexRange(
+    model: AnyStepModel,
+    from: number,
+    to: number ): Promise< { bytes: Uint8Array, tokens: StepToken[] } > {
+
+  if ( to - from > MAX_GAP_BYTES ) {
+    throw new StepSpliceError( `More than ${MAX_GAP_BYTES} bytes between records at ${from}` )
+  }
+
+  const bytes = await model.readSourceSpan( from, to - from )
+
+  try {
+    return { bytes, tokens: lexStep( bytes ) }
+  } catch ( error ) {
+    throw error instanceof StepLexError ?
+      new StepSpliceError( `${error.message} between records at ${from}` ) : error
+  }
+}
+
+/**
+ * The end of the latest top-level record that ends at or before `address`,
+ * or 0 if none does.
+ *
+ * @param model The model.
+ * @param address A record's indexed span start.
+ * @return {number} That end.
+ */
+function previousRecordEnd( model: AnyStepModel, address: number ): number {
+
+  let end = 0
+
+  for ( let localID = 0; model.getExpressIDByLocalID( localID ) !== void 0; ++localID ) {
+
+    const recordEnd =
+      ( model.recordAddress( localID ) as number ) + ( model.recordLength( localID ) as number )
+
+    if ( recordEnd <= address && recordEnd > end ) {
+      end = recordEnd
+    }
+  }
+
+  return end
 }
 
 /**
@@ -319,27 +363,66 @@ function lastRecordEnd( model: AnyStepModel ): number {
 }
 
 /**
- * Find the `ENDSEC` that closes the DATA section holding the last record:
- * the first token after it, past whitespace and comments.
+ * Find the `ENDSEC` that closes the DATA section the appended records go in.
+ *
+ * After the last record only `)` and `;` (what a complex record leaves after
+ * its last part) may come before it. A model with no records has no last
+ * record: its section is the first `DATA` after the header's `ENDSEC`.
  *
  * @param model The model.
- * @param recordEnd Just after the last record.
+ * @param recordEnd Just after the last record, or 0 if there are none.
  * @return {Promise<number>} The `E` of that `ENDSEC`.
  */
 async function dataSectionEnd(
     model: AnyStepModel,
     recordEnd: number ): Promise< number > {
 
-  const length = Math.min( MAX_DATA_TAIL_BYTES, model.bufferBytesize - recordEnd )
-  const tail = latin1.decode( await model.readSourceSpan( recordEnd, length ) )
-  const match = new RegExp( `^${GAP}ENDSEC` ).exec( tail )
+  const to = Math.min( model.bufferBytesize, recordEnd + MAX_GAP_BYTES )
+  const { bytes, tokens } = await lexRange( model, recordEnd, to ).catch( ( error ) => {
+    // A bounded read can end inside a string or comment far past the
+    // ENDSEC; only a clean lex of the whole tail is trusted below.
+    if ( to < model.bufferBytesize ) {
+      throw new StepSpliceError( 'No ENDSEC near the end of the data' )
+    }
+    throw error
+  } )
+  const text = ( index: number ) => tokenText( bytes, tokens[ index ] )
+  let index = 0
 
-  if ( match === null ) {
-    throw new StepSpliceError( 'No ENDSEC after the last record' )
+  if ( recordEnd === 0 ) {
+
+    let headerEnded = false
+
+    for ( ; index < tokens.length; ++index ) {
+
+      if ( !headerEnded ) {
+        headerEnded = text( index ) === 'ENDSEC'
+        continue
+      }
+
+      if ( text( index ) === 'DATA' ) {
+        break
+      }
+    }
+
+    // Past DATA and its optional `(name, (schemas))` to its `;`.
+    while ( index < tokens.length && text( index ) !== ';' ) {
+      ++index
+    }
+
+    ++index
+  } else {
+
+    while ( index < tokens.length && ( text( index ) === ')' || text( index ) === ';' ) ) {
+      ++index
+    }
   }
 
-  // The match ends after "ENDSEC"; back up to its start.
-  return recordEnd + match[ 0 ].length - 'ENDSEC'.length
+  if ( index >= tokens.length || text( index ) !== 'ENDSEC' ) {
+    throw new StepSpliceError( 'No ENDSEC closing the DATA section' )
+  }
+
+  return recordEnd + tokens[ index ].start
 }
 
 export { StepRecordShapeError }

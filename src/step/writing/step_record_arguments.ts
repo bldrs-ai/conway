@@ -1,4 +1,7 @@
 import { StepArgumentText } from './step_edit_overlay'
+import { StepLexError, isStepSpace, stepCommentEnd, stepLiteralEnd } from './step_lexer'
+
+export { isStepSpace }
 
 /**
  * Splitting a record's source argument list into top-level arguments, so an
@@ -6,7 +9,8 @@ import { StepArgumentText } from './step_edit_overlay'
  * own source bytes.
  *
  * This is a tokenizer over Part 21's argument syntax, not a parser: it tracks
- * string literals (`'…'`, with `''` inside), binary literals (`"…"`),
+ * string literals (`'…'`, with `''` and `\` directives inside, as
+ * `step_lexer.ts` reads them), binary literals (`"…"`),
  * comments (`/* … *\/`) and paren depth, and splits on commas at depth zero.
  * Values are never decoded.
  */
@@ -32,17 +36,6 @@ export class StepRecordShapeError extends Error {
     super( message )
     this.name = 'StepRecordShapeError'
   }
-}
-
-/**
- * Is this byte Part 21 whitespace (space, tab, CR, LF)?
- *
- * @param byte The byte.
- * @return {boolean} True for whitespace.
- */
-export function isStepSpace( byte: number ): boolean {
-  // eslint-disable-next-line no-magic-numbers
-  return byte === 0x20 || byte === 0x09 || byte === 0x0A || byte === 0x0D
 }
 
 /**
@@ -88,36 +81,13 @@ export function splitStepArguments( span: Uint8Array ): Uint8Array[] {
     const byte = span[ cursor ]
 
     if ( byte === QUOTE || byte === DOUBLE_QUOTE ) {
-
-      // '' inside a string is an escaped quote; a binary literal has none.
-      let next = cursor + 1
-
-      for ( ;; ) {
-
-        if ( next >= span.length ) {
-          throw new StepRecordShapeError( 'Unterminated literal' )
-        }
-
-        if ( span[ next ] === byte ) {
-
-          if ( byte === QUOTE && span[ next + 1 ] === QUOTE ) {
-            next += 2
-            continue
-          }
-
-          break
-        }
-
-        ++next
-      }
-
-      cursor = next + 1
+      cursor = literalEnd( span, cursor )
       continue
     }
 
     if ( byte === SLASH && span[ cursor + 1 ] === STAR ) {
 
-      const close = findCommentEnd( span, cursor + 2 )
+      const close = commentEnd( span, cursor + 2 )
 
       // A comment at an argument's edge is not part of its value.
       if ( depth === 0 && isBlank( span, start, cursor ) ) {
@@ -164,22 +134,33 @@ export function splitStepArguments( span: Uint8Array ): Uint8Array[] {
 }
 
 /**
- * Find the end of a comment.
+ * {@link stepLiteralEnd}, with its error as this module's.
+ *
+ * @param span The bytes.
+ * @param from The opening quote.
+ * @return {number} Just after the closing quote.
+ */
+function literalEnd( span: Uint8Array, from: number ): number {
+  try {
+    return stepLiteralEnd( span, from )
+  } catch ( error ) {
+    throw error instanceof StepLexError ? new StepRecordShapeError( error.message ) : error
+  }
+}
+
+/**
+ * {@link stepCommentEnd}, with its error as this module's.
  *
  * @param span The bytes.
  * @param from Just after the opening slash-star.
  * @return {number} Just after the closing star-slash.
  */
-function findCommentEnd( span: Uint8Array, from: number ): number {
-
-  for ( let at = from; at + 1 < span.length; ++at ) {
-
-    if ( span[ at ] === STAR && span[ at + 1 ] === SLASH ) {
-      return at + 2
-    }
+function commentEnd( span: Uint8Array, from: number ): number {
+  try {
+    return stepCommentEnd( span, from )
+  } catch ( error ) {
+    throw error instanceof StepLexError ? new StepRecordShapeError( error.message ) : error
   }
-
-  throw new StepRecordShapeError( 'Unterminated comment' )
 }
 
 /**
@@ -221,7 +202,7 @@ function endsWithSemicolon( span: Uint8Array, from: number ): boolean {
     if ( isStepSpace( byte ) ) {
       ++cursor
     } else if ( byte === SLASH && span[ cursor + 1 ] === STAR ) {
-      cursor = findCommentEnd( span, cursor + 2 )
+      cursor = commentEnd( span, cursor + 2 )
     } else if ( byte === SEMICOLON && !seen ) {
       seen = true
       ++cursor
