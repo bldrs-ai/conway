@@ -1,6 +1,7 @@
 import {
   ConwayGeometry,
   ParamsGetSweptDiskSolid,
+  ParamsGetSweptAreaWithReference,
   GeometryObject,
   ParamsAxis2Placement3D,
   ParamsCartesianTransformationOperator3D,
@@ -62,6 +63,13 @@ import { CanonicalMaterial, ColorRGBA, exponentToRoughness } from '../core/canon
 import { CanonicalMesh, CanonicalMeshType } from '../core/canonical_mesh'
 import { freeBSplineSurfaceVectors } from '../core/free_bspline_surface'
 import { CanonicalProfile } from '../core/canonical_profile'
+import { unitDirection } from '../core/unit_direction'
+import {
+  ParameterKnot,
+  TrimPoint,
+  parametersFromKnots,
+  trimByParameter,
+} from '../core/curve_parameter_trim'
 import {
   PrimitiveMesh,
   coneMesh,
@@ -91,6 +99,7 @@ import {
   IfcAxis2Placement2D,
   IfcAxis2Placement3D,
   IfcBooleanResult,
+  IfcArcIndex,
   IfcCartesianPointList2D,
   IfcCartesianPointList3D,
   IfcCartesianTransformationOperator3D,
@@ -204,6 +213,8 @@ import {
   IfcEllipse,
   IfcMaterialLayerSet,
   IfcSweptDiskSolid,
+  IfcFixedReferenceSweptAreaSolid,
+  IfcSurfaceCurveSweptAreaSolid,
   IfcBlock,
   IfcCsgPrimitive3D,
   IfcCsgSolid,
@@ -477,6 +488,17 @@ export class IfcGeometryExtraction {
 
   private linearScalingFactor: number
 
+  /**
+   * Radians per unit of the project's PLANEANGLEUNIT, or undefined when it
+   * declares none (or one that can't be read). Undefined keeps the angle
+   * conventions this extractor had before it read the unit: conic trim
+   * parameters as degrees, IfcRevolvedAreaSolid.Angle as radians. Those
+   * conventions are each right for one unit and wrong for the other, so a
+   * declared unit replaces both (roadmap ifc-121; web-ifc fixtures
+   * surface-curve-swept, fixed-reference-swept).
+   */
+  private planeAngleRadiansPerUnit: number | undefined
+
   private ifcProjectName:string | null
 
   private circleSegments: number = 12
@@ -733,6 +755,28 @@ export class IfcGeometryExtraction {
    */
   getLinearScalingFactor(): number {
     return this.linearScalingFactor
+  }
+
+  /**
+   * A conic's trim parameter in the degrees conway-geom's circle and
+   * ellipse samplers take.
+   *
+   * @param value The parameter in the project's plane angle unit.
+   * @return {number} Degrees, or the value as is when no unit is declared.
+   */
+  private conicParameterToDegrees(value: number): number {
+    const radiansPerUnit = this.planeAngleRadiansPerUnit
+    // eslint-disable-next-line no-magic-numbers
+    return radiansPerUnit === void 0 ? value : (value * radiansPerUnit * 180) / Math.PI
+  }
+
+  /**
+   * @param value An angle in the project's plane angle unit.
+   * @return {number} Radians, or the value as is when no unit is declared.
+   */
+  private planeAngleToRadians(value: number): number {
+    const radiansPerUnit = this.planeAngleRadiansPerUnit
+    return radiansPerUnit === void 0 ? value : value * radiansPerUnit
   }
 
   /**
@@ -1594,7 +1638,9 @@ export class IfcGeometryExtraction {
       from instanceof IfcCsgPrimitive3D ||
       from instanceof IfcCsgSolid ||
       from instanceof IfcRevolvedAreaSolid ||
-      from instanceof IfcSweptDiskSolid) {
+      from instanceof IfcSweptDiskSolid ||
+      from instanceof IfcFixedReferenceSweptAreaSolid ||
+      from instanceof IfcSurfaceCurveSweptAreaSolid) {
       // IfcRevolvedAreaSolid and IfcSweptDiskSolid were handled by
       // extractBooleanOperand but never routed to it, so such an operand
       // was dropped from its boolean.
@@ -2032,7 +2078,9 @@ export class IfcGeometryExtraction {
     IfcCsgPrimitive3D |
     IfcCsgSolid |
     IfcRevolvedAreaSolid |
-    IfcSweptDiskSolid,
+    IfcSweptDiskSolid |
+    IfcFixedReferenceSweptAreaSolid |
+    IfcSurfaceCurveSweptAreaSolid,
   isRelVoid: boolean = false,
   representationItem?:IfcRepresentationItem,
   isSecondOperand: boolean = false ) {
@@ -2053,6 +2101,9 @@ export class IfcGeometryExtraction {
     } else if (from instanceof IfcRevolvedAreaSolid) {
       // mark as temporary
       this.extractRevolvedAreaSolid(from, true, isRelVoid)
+    } else if (from instanceof IfcFixedReferenceSweptAreaSolid ||
+      from instanceof IfcSurfaceCurveSweptAreaSolid) {
+      this.extractSweptAreaWithReference(from, true, isRelVoid)
     } else if (from instanceof IfcPolygonalFaceSet) {
       // mark as temporary
       const faceSetResult: ExtractResult =
@@ -2452,8 +2503,15 @@ export class IfcGeometryExtraction {
     const endParam = from.EndParam ?? -1
     const closed = false
 
+    // conway-geom sweeps the whole directrix and ignores the parameter pair,
+    // so the trim happens here, on the sampled curve (curve_parameter_trim.ts).
+    const trimmedDirectrix =
+      (from.StartParam !== null && from.EndParam !== null) ?
+        this.trimDirectrixByParameter(from.Directrix, directrix, from.StartParam, from.EndParam) :
+        void 0
+
     const parameters: ParamsGetSweptDiskSolid = {
-      directrix,
+      directrix: trimmedDirectrix ?? directrix,
       radius,
       innerRadius,
       startParam,
@@ -2464,6 +2522,9 @@ export class IfcGeometryExtraction {
     }
 
     const geometry = this.conwayModel.getSweptDiskSolid(parameters)
+
+    // The parameters struct holds its own copy of the curve.
+    trimmedDirectrix?.delete()
 
     const canonicalMesh: CanonicalMesh = {
       type: CanonicalMeshType.BUFFER_GEOMETRY,
@@ -2481,6 +2542,329 @@ export class IfcGeometryExtraction {
     }
   }
 
+
+  /**
+   * IfcFixedReferenceSweptAreaSolid and IfcSurfaceCurveSweptAreaSolid: the
+   * profile swept along a directrix, its X axis held by a reference
+   * direction (conway-geom SweepWithReference). Both had no extraction path
+   * and dropped the element (roadmap ifc-121, web-ifc fixtures
+   * fixed-reference-swept and surface-curve-swept).
+   *
+   * ISO 10303-42 sets the swept profile's axis1 (X) to the FixedReference
+   * projected normal to the directrix, or to the reference surface's normal.
+   * For an IfcSurfaceOfLinearExtrusion that normal is the extrusion direction
+   * crossed with the directrix tangent; for an IfcPlane it is the plane's
+   * normal everywhere. Other reference surfaces are not read yet.
+   *
+   * @param from The solid.
+   * @param temporary Whether the mesh is a boolean operand.
+   * @param isRelVoid Whether the mesh is an opening's.
+   */
+  extractSweptAreaWithReference(
+      from: IfcFixedReferenceSweptAreaSolid | IfcSurfaceCurveSweptAreaSolid,
+      temporary: boolean = false,
+      isRelVoid: boolean = false): void {
+    let reference: { x: number, y: number, z: number }
+    let crossWithTangent: boolean
+
+    if (from instanceof IfcFixedReferenceSweptAreaSolid) {
+      reference = unitDirection(from.FixedReference.DirectionRatios, { x: 1, y: 0, z: 0 })
+      crossWithTangent = false
+    } else {
+      const surface = from.ReferenceSurface
+      if (surface instanceof IfcSurfaceOfLinearExtrusion) {
+        // The extrusion direction is in the surface's own Position frame.
+        const local = unitDirection(surface.ExtrudedDirection.DirectionRatios, { x: 0, y: 0, z: 1 })
+        reference = this.directionInPlacement(surface.Position, local)
+        crossWithTangent = true
+      } else if (surface instanceof IfcPlane) {
+        reference = this.directionInPlacement(surface.Position, { x: 0, y: 0, z: 1 })
+        crossWithTangent = false
+      } else {
+        Logger.warning(`IfcSurfaceCurveSweptAreaSolid ${from.expressID}: reference surface ` +
+          `${EntityTypesIfc[surface.type]} is not supported`)
+        return
+      }
+    }
+
+    const sampled = this.extractCurve(from.Directrix)
+    if (sampled === void 0) {
+      Logger.error(`Directrix extraction failed for ${EntityTypesIfc[from.type]}, expressID: ` +
+        `${from.expressID}`)
+      return
+    }
+
+    const profile: CanonicalProfile | undefined = this.extractProfile(from.SweptArea)
+    if (profile?.nativeProfile === void 0) {
+      return
+    }
+
+    const trimmed =
+      (from.StartParam !== null && from.EndParam !== null) ?
+        this.trimDirectrixByParameter(from.Directrix, sampled, from.StartParam, from.EndParam) :
+        void 0
+
+    const parameters: ParamsGetSweptAreaWithReference = {
+      profile: profile.nativeProfile,
+      directrix: trimmed ?? sampled,
+      reference,
+      crossWithTangent,
+    }
+
+    const geometry: GeometryObject = this.conwayModel.getSweptAreaWithReference(parameters)
+
+    trimmed?.delete()
+
+    const position = from.Position
+    if (position !== null) {
+      const placement = this.conwayModel.getAxis2Placement3D(
+          this.extractAxis2Placement3D(position, from.localID, true))
+      geometry.applyTransform(placement)
+      // applyTransform reads the matrix; nothing keeps the handle (conway#816).
+      placement.delete()
+    }
+
+    const canonicalMesh: CanonicalMesh = {
+      type: CanonicalMeshType.BUFFER_GEOMETRY,
+      geometry,
+      localID: from.localID,
+      model: this.model,
+      temporary,
+    }
+
+    if (!isRelVoid) {
+      this.model.geometry.add(canonicalMesh)
+    } else {
+      this.model.voidGeometry.add(canonicalMesh)
+    }
+  }
+
+
+  /**
+   * @param placement An axis placement, or null for the identity.
+   * @param direction A unit direction in that placement's frame.
+   * @param direction.x Its X.
+   * @param direction.y Its Y.
+   * @param direction.z Its Z.
+   * @return {{x: number, y: number, z: number}} The direction in the parent
+   * frame (rotation only).
+   */
+  private directionInPlacement(
+      placement: IfcAxis2Placement3D | null,
+      direction: { x: number, y: number, z: number }): { x: number, y: number, z: number } {
+    if (placement === null) {
+      return direction
+    }
+    const zAxis = unitDirection(placement.Axis?.DirectionRatios ?? [0, 0, 1], { x: 0, y: 0, z: 1 })
+    // X is RefDirection made normal to Z, or any axis normal to Z when the
+    // reference runs along it; Y completes the right-handed frame.
+    const PARALLEL_COSINE = 0.9
+    // eslint-disable-next-line no-magic-numbers
+    const ALONG_COSINE = 1 - 1e-9
+    const ref = unitDirection(placement.RefDirection?.DirectionRatios ?? [1, 0, 0], { x: 1, y: 0, z: 0 })
+    const refAlongZ = Math.abs(ref.x * zAxis.x + ref.y * zAxis.y + ref.z * zAxis.z) > ALONG_COSINE
+    const seed = !refAlongZ ? ref :
+      (Math.abs(zAxis.x) < PARALLEL_COSINE ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 })
+    const dot = seed.x * zAxis.x + seed.y * zAxis.y + seed.z * zAxis.z
+    const xAxis = unitDirection(
+        [seed.x - (dot * zAxis.x), seed.y - (dot * zAxis.y), seed.z - (dot * zAxis.z)],
+        { x: 1, y: 0, z: 0 })
+    const yAxis = {
+      x: (zAxis.y * xAxis.z) - (zAxis.z * xAxis.y),
+      y: (zAxis.z * xAxis.x) - (zAxis.x * xAxis.z),
+      z: (zAxis.x * xAxis.y) - (zAxis.y * xAxis.x),
+    }
+    return {
+      x: (xAxis.x * direction.x) + (yAxis.x * direction.y) + (zAxis.x * direction.z),
+      y: (xAxis.y * direction.x) + (yAxis.y * direction.y) + (zAxis.y * direction.z),
+      z: (xAxis.z * direction.x) + (yAxis.z * direction.y) + (zAxis.z * direction.z),
+    }
+  }
+
+
+  /**
+   * The part of a swept disk's directrix between its StartParam and EndParam.
+   *
+   * Parameters follow each curve's own parameterisation (ISO 10303-42):
+   * 1 per polyline edge or indexed-polycurve segment, a trimmed curve's trim
+   * span, and a composite curve's segments end to end. See
+   * core/curve_parameter_trim.ts for how the sampled curve is cut.
+   *
+   * @param curve The directrix entity.
+   * @param sampled Its extracted (cached) curve; never modified.
+   * @param start StartParam.
+   * @param end EndParam.
+   * @return {CurveObject | undefined} A new curve the caller deletes, or
+   * undefined to sweep the whole directrix (the range covers it, or the
+   * curve's parameterisation isn't one read here).
+   */
+  trimDirectrixByParameter(
+      curve: IfcCurve,
+      sampled: CurveObject,
+      start: number,
+      end: number): CurveObject | undefined {
+    const pointCount = sampled.getPointsSize()
+    const points: TrimPoint[] = []
+    for (let i = 0; i < pointCount; ++i) {
+      const point = sampled.get3d(i)
+      points.push({ x: point.x, y: point.y, z: point.z })
+    }
+
+    const knots = this.directrixKnots(curve, points)
+    if (knots === void 0) {
+      return
+    }
+
+    let extent = 0
+    for (let i = 1; i < points.length; ++i) {
+      extent = Math.max(extent, Math.hypot(
+          points[i].x - points[0].x, points[i].y - points[0].y, points[i].z - points[0].z))
+    }
+    // eslint-disable-next-line no-magic-numbers
+    const epsilon = Math.max(extent * 1e-9, 1e-12)
+    const parameters = parametersFromKnots(points, knots, epsilon)
+    if (parameters === void 0) {
+      Logger.warning(`Swept disk ${curve.expressID}: directrix parameters not matched, ` +
+        'sweeping the whole curve')
+      return
+    }
+
+    const kept = trimByParameter(points, parameters, start, end)
+    if (kept === void 0) {
+      return
+    }
+
+    const result = new (this.wasmModule.IfcCurve) as CurveObject
+    for (const point of kept) {
+      result.add3d(point)
+    }
+    return result
+  }
+
+
+  /**
+   * Points of a directrix whose parameter is known, in curve order.
+   *
+   * @param curve The directrix entity.
+   * @param points Its samples, for the polyline cases that index them.
+   * @return {ParameterKnot[] | undefined} The knots, or undefined for a curve
+   * whose parameterisation isn't read here.
+   */
+  private directrixKnots(curve: IfcCurve, points: readonly TrimPoint[]):
+      ParameterKnot[] | undefined {
+    if (curve instanceof IfcPolyline) {
+      return points.map((point, index) => ({ point, parameter: index }))
+    }
+
+    if (curve instanceof IfcIndexedPolyCurve) {
+      return this.indexedPolyCurveKnots(curve, points)
+    }
+
+    if (curve instanceof IfcCompositeCurve) {
+      const knots: ParameterKnot[] = []
+      let parameter = 0
+      for (const segment of curve.Segments) {
+        const parent = segment.ParentCurve
+        const span = this.curveParameterSpan(parent)
+        const segmentCurve = this.extractCurve(parent, true)
+        if (span === void 0 || segmentCurve === void 0) {
+          return
+        }
+        const count = segmentCurve.getPointsSize()
+        if (count < 2) {
+          return
+        }
+        const a = segmentCurve.get3d(0)
+        const b = segmentCurve.get3d(count - 1)
+        const [first, last] = segment.SameSense ? [a, b] : [b, a]
+        knots.push({ point: { x: first.x, y: first.y, z: first.z }, parameter })
+        parameter += span
+        knots.push({ point: { x: last.x, y: last.y, z: last.z }, parameter })
+      }
+      return knots
+    }
+
+    return
+  }
+
+
+  /**
+   * @param curve A composite curve's parent curve.
+   * @return {number | undefined} Its parameter span, or undefined for a
+   * curve whose parameterisation isn't read here.
+   */
+  private curveParameterSpan(curve: IfcCurve): number | undefined {
+    if (curve instanceof IfcPolyline) {
+      return Math.max(curve.Points.length - 1, 0)
+    }
+
+    if (curve instanceof IfcTrimmedCurve) {
+      const trim1 = curve.Trim1.find((value) => value instanceof IfcParameterValue)
+      const trim2 = curve.Trim2.find((value) => value instanceof IfcParameterValue)
+      if (trim1 instanceof IfcParameterValue && trim2 instanceof IfcParameterValue) {
+        return Math.abs(trim2.Value - trim1.Value)
+      }
+      return
+    }
+
+    if (curve instanceof IfcIndexedPolyCurve) {
+      const segments = curve.Segments
+      if (segments === null) {
+        const coordinates = (curve.Points as unknown as { CoordList: number[][] }).CoordList
+        return Math.max(coordinates.length - 1, 0)
+      }
+      return segments.length
+    }
+
+    return
+  }
+
+
+  /**
+   * Knots of an indexed polycurve: each line index's points count 1 apart,
+   * and an arc index's ends are 1 apart (its middle point is a control
+   * point, not a sample).
+   *
+   * @param curve The indexed polycurve.
+   * @param points Its samples.
+   * @return {ParameterKnot[] | undefined} The knots.
+   */
+  private indexedPolyCurveKnots(curve: IfcIndexedPolyCurve, points: readonly TrimPoint[]):
+      ParameterKnot[] | undefined {
+    // Both point-list subtypes (2D, 3D) carry CoordList; the abstract one doesn't.
+    const coordinates = (curve.Points as unknown as { CoordList: number[][] }).CoordList
+    const toPoint = (index: number): TrimPoint | undefined => {
+      const coordinate = coordinates[index - 1]
+      if (coordinate === void 0) {
+        return
+      }
+      return { x: coordinate[0], y: coordinate[1], z: coordinate[2] ?? 0 }
+    }
+
+    if (curve.Segments === null) {
+      return points.map((point, index) => ({ point, parameter: index }))
+    }
+
+    const knots: ParameterKnot[] = []
+    let parameter = 0
+    for (const segment of curve.Segments) {
+      const indices = segment.Value
+      if (indices.length < 2) {
+        return
+      }
+      const isArc = segment instanceof IfcArcIndex
+      const knotIndices = isArc ? [indices[0], indices[indices.length - 1]] : indices
+      for (let i = 0; i < knotIndices.length; ++i) {
+        const point = toPoint(knotIndices[i])
+        if (point === void 0) {
+          return
+        }
+        knots.push({ point, parameter: parameter + i })
+      }
+      parameter += knotIndices.length - 1
+    }
+    return knots
+  }
 
   /**
    *
@@ -2818,7 +3202,7 @@ export class IfcGeometryExtraction {
 
     let axis2PlacementTransform: any | undefined = (void 0)
 
-    const angle = from.Angle
+    const angle = this.planeAngleToRadians(from.Angle)
     const axis = from.Axis
 
      const axisPosition = {
@@ -2827,11 +3211,7 @@ export class IfcGeometryExtraction {
       z: axis.Location.Coordinates[2],
     }
 
-    const axisNative = {
-      x: axis.Axis?.DirectionRatios[0] ?? 0,
-      y: axis.Axis?.DirectionRatios[1] ?? 0,
-      z: axis.Axis?.DirectionRatios[2] ?? 1,
-    }
+    const axisNative = unitDirection(axis.Axis?.DirectionRatios ?? [0, 0, 1], { x: 0, y: 0, z: 1 })
     
     
 
@@ -2913,11 +3293,7 @@ export class IfcGeometryExtraction {
 
     if (profile !== void 0 && profile.nativeProfile !== void 0) {
 
-      const dir = {
-        x: from.ExtrudedDirection.DirectionRatios[0],
-        y: from.ExtrudedDirection.DirectionRatios[1],
-        z: from.ExtrudedDirection.DirectionRatios[2],
-      }
+      const dir = unitDirection(from.ExtrudedDirection.DirectionRatios, { x: 0, y: 0, z: 1 })
 
       // get geometry
       const parameters: ParamsGetExtrudedAreaSolid = {
@@ -3659,7 +4035,11 @@ export class IfcGeometryExtraction {
         }
 
         if (i === 0) {
-          compositeCurve = currentCurveObject
+          // Clone: the segment's curve is cached under its own localID, and
+          // appending the later segments to it would hand every other user
+          // of that segment (a swept disk's parameter knots, a second
+          // composite sharing it) the whole composite instead.
+          compositeCurve = sameSense ? currentCurveObject.clone() : currentCurveObject
         } else if (from.Segments[i].Dim === this.TWO_DIMENSIONS) {
           for (let j = 0; j < currentCurveObject.getPointsSize(); ++j) {
             compositeCurve!.add2d(currentCurveObject.get2d(j))
@@ -4015,12 +4395,9 @@ export class IfcGeometryExtraction {
       }
     }
 
-    const vectorDirectionRatios = from.Dir.Orientation.DirectionRatios
-
+    // Normalized: the vector's length is its Magnitude alone.
     vectorOrientation = {
-      x: vectorDirectionRatios[0],
-      y: vectorDirectionRatios[1],
-      z: vectorDirectionRatios[2],
+      ...unitDirection(from.Dir.Orientation.DirectionRatios, { x: 1, y: 0, z: 0 }),
     }
 
     const vectorMagnitude = from.Dir.Magnitude
@@ -4310,6 +4687,13 @@ export class IfcGeometryExtraction {
     }
 
     const basisCurve = from.BasisCurve
+
+    // A conic's parameter is an angle in the project's plane angle unit;
+    // conway-geom's samplers take degrees.
+    if (basisCurve instanceof IfcCircle || basisCurve instanceof IfcEllipse) {
+      paramsGetIfcTrimmedCurve.trim1Double = this.conicParameterToDegrees(trim1Double)
+      paramsGetIfcTrimmedCurve.trim2Double = this.conicParameterToDegrees(trim2Double)
+    }
 
     if (basisCurve instanceof IfcCircle) {
       const curveObject =
@@ -5122,6 +5506,11 @@ export class IfcGeometryExtraction {
     } else if (from instanceof IfcSweptDiskSolid) {
     
       this.extractSweptDiskSolid(from, false, isRelVoid)
+
+    } else if (from instanceof IfcFixedReferenceSweptAreaSolid ||
+      from instanceof IfcSurfaceCurveSweptAreaSolid) {
+
+      this.extractSweptAreaWithReference(from, false, isRelVoid)
     
     } else if (from instanceof IfcCsgPrimitive3D) {
 
@@ -5873,16 +6262,10 @@ export class IfcGeometryExtraction {
       return false
     }
 
-    const directionCoords = from.ExtrudedDirection.DirectionRatios
-
     nativeSurface.extrusion = {
       active: true,
       length: from.Depth,
-      direction: {
-        x: directionCoords[0],
-        y: directionCoords[1],
-        z: directionCoords[2],
-      },
+      direction: unitDirection(from.ExtrudedDirection.DirectionRatios, { x: 0, y: 0, z: 1 }),
       profile: profile?.nativeProfile,
     }
 
@@ -7476,6 +7859,12 @@ export class IfcGeometryExtraction {
           continue
         }
 
+        if (unitType === IfcUnitEnum.PLANEANGLEUNIT &&
+          unitName === IfcSIUnitName.RADIAN) {
+          this.planeAngleRadiansPerUnit = 1
+          continue
+        }
+
         if (unitPrefix === null) {
           continue
         }
@@ -7490,6 +7879,26 @@ export class IfcGeometryExtraction {
           // Logger.info("linear scaling factor not set for IfcSIUnit")
         }
       } else if (unit instanceof IfcConversionBasedUnit) {
+        // A DEGREE (or GRAD) unit is a conversion-based plane angle whose
+        // factor is in radians: IFCMEASUREWITHUNIT(IFCPLANEANGLEMEASURE(
+        // 0.0174532925...), <SI radian>).
+        try {
+          if (unit.UnitType === IfcUnitEnum.PLANEANGLEUNIT) {
+            const factor = (unit.ConversionFactor.ValueComponent as unknown as
+              { Value: unknown }).Value
+            if (typeof factor === 'number' && Number.isFinite(factor) && factor > 0) {
+              this.planeAngleRadiansPerUnit = factor
+            }
+          }
+        } catch (ex) {
+          if (!MATERIAL_RELATED_OBJECTS_PERMISSIVE) {
+            throw ex
+          }
+          Logger.error(
+              'Skipping an IfcConversionBasedUnit whose plane angle factor could not be read',
+              unit.expressID,
+              DATA_DEFECT)
+        }
         // TODO: Linear scaling factor for IfcConversionBasedUnit
         /* const unitType = unit.UnitType
         unit.ConversionFactor.UnitComponent

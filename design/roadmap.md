@@ -263,7 +263,7 @@ regression golden for each, and the differential run (`ifc-t105`) showing extent
 | ID | Name | Status | Fixture result | Conway today |
 |---|---|---|---|---|
 | `ifc-122` | CSG primitives and solids with voids | ✔ | 12 files with no geometry; 3 with half the triangles | `IfcCsgSolid`, `IfcSphere`, `IfcRightCircularCone`, `IfcRightCircularCylinder`, `IfcRectangularPyramid` are logged `Unsupported type` and skipped. `IfcBlock` renders as a direct item (#292) but not under `IfcCsgSolid`. `IfcSphere` refusals are also seen in production (#794). `IfcFacetedBrepWithVoids` gave its outer shell only in this run. STEP's `BREP_WITH_VOIDS` has the same gap (#737). |
-| `ifc-121` | Swept solids, complete | ⬜ | 5 files with no geometry; 11 with wrong extent | No code path for `IfcFixedReferenceSweptAreaSolid` or `IfcSurfaceCurveSweptAreaSolid` (#690; `ISSUE_171` is already in test-models). An `IfcRevolvedAreaSolid` of a rectangle profile returns a mesh with no triangles and no warning. A non-unit `IfcDirection` scales extrusion depth and swept-disk length. `IfcSweptDiskSolid` ignores `StartParam`/`EndParam` on composite curves. An `IfcDerivedProfileDef` over a profile with voids fails to triangulate. |
+| `ifc-121` | Swept solids, complete | ✔ | 5 files with no geometry; 11 with wrong extent | Done 2026-12-09 for IFC4; the two IFC4X3 sweep fixtures wait on `ifc-111`'s decode gate. See below. |
 | `ifc-111` | IFC4X3 as a schema of its own, and alignment geometry | ⬜ | 4 files refused at open | A file using IFC4X3-only entities is refused: "geometry extraction is not yet implemented for the IFC4X3 schema itself" (#765, #720). The plan for full support is #716 phase 2b. No extraction for `IfcAlignment` and its segments, `IfcClothoid`, `IfcGradientCurve`, `IfcCurveSegment`, `IfcSegmentedReferenceCurve`, `IfcSectionedSolidHorizontal`, `IfcSectionedSurface`, `IfcLinearPlacement`, `IfcOpenCrossProfileDef`. |
 | `ifc-131` | Surface faces, curve and annotation geometry | ⬜ | 1 file with no triangles; 1 refused (counted in `ifc-111`) | A B-spline `IfcFaceSurface` in a shell contributes no geometry ("Error encountered parsing glm::dvec3 vector data"; see #691). No extraction for `IfcGeometricCurveSet`, `IfcGeometricSet`, 3D annotation curves, `IfcTextLiteral`, `IfcTriangulatedIrregularNetwork`. |
 | `ifc-t105` | Differential conformance against web-ifc | 🟡 | 89 fixtures | `scripts/conformance/web_ifc_compare.mjs`; latest report in `regression/conformance/`. The web-ifc issue models are not imported yet. |
@@ -279,12 +279,31 @@ void shells of `IfcFacetedBrepWithVoids` do not change what a viewer shows, but 
 and section cuts.
 
 **`ifc-121` Swept solids, complete.** A library user gets every `IfcSweptAreaSolid` and
-`IfcSweptDiskSolid` subtype with the extent the file states. To verify before fixing, because the
-extents matched and only triangle counts differed: `IfcSweptDiskSolid.InnerRadius` (22 triangles
-against web-ifc's 88), `IfcRectangleHollowProfileDef` (16 against 32), `IfcCircleProfileDef` and
-`IfcCircleHollowProfileDef` at 2-unit radius (20 against 40; extent 3.62 against 3.92 of a
-4-unit diameter, so the circle is coarse), and `IfcExtrudedAreaSolidTapered` (same extent and
-count; not shown to use the end profile).
+`IfcSweptDiskSolid` subtype with the extent the file states. Done 2026-12-09 (conway-geom#232 and
+the conway PR that pins it). Every IFC4 sweep fixture now agrees with web-ifc, and the full fixture
+set went from 61 to 78 in agreement. The fixes:
+
+- A non-unit `IfcDirection` is normalized (`core/unit_direction.ts`).
+- `IfcRevolvedAreaSolid` rotates the profile instead of sweeping along an arc.
+- `IfcFixedReferenceSweptAreaSolid` and `IfcSurfaceCurveSweptAreaSolid` have a path, through
+  conway-geom's `SweepWithReference`.
+- `IfcSweptDiskSolid` honours `StartParam`/`EndParam` (`core/curve_parameter_trim.ts`) and
+  `InnerRadius`, and is capped.
+- A parameter-trimmed 3D `IfcCircle` is no longer mirrored.
+- `IfcDerivedProfileDef` transforms its holes.
+- The `IfcRectangleHollowProfileDef` wall is the stated thickness.
+- **The project's plane angle unit is read.** Conic trims were always taken as degrees and
+  revolve angles as radians, so one of the two was wrong in every model. A model that declares
+  no unit keeps the old reading.
+
+Left over:
+
+- The IFC4X3 encodings of the two reference sweeps (`ifc-111`).
+- `IfcExtrudedAreaSolidTapered` is not shown to use its end profile.
+- Conversion-based length units (feet, inches) are still not read: `extractLinearScalingFactor`
+  has a TODO there.
+- One recorded difference from web-ifc on `IfcIndexedPolyCurve` parameters
+  (`regression/conformance/README.md`).
 
 **`ifc-111` IFC4X3 and alignment.** A library user opens any IFC4X3 file, including infrastructure
 models. This is the largest of the four: it needs IFC4X3 extraction that does not depend on the

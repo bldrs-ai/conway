@@ -28,4 +28,23 @@ same; the PR that leaves such a row explains it.
 | Run | Conway | no geometry in Conway | extent differs | agree |
 |---|---|---:|---:|---:|
 | 2026-12-08 (one-off script, roadmap §4) | 1.1683.849 | 24 | 11 | 51 |
-| 2026-12-09, ifc-122 | this branch | 12 | 13 | 61 |
+| 2026-12-09, ifc-122 | conway#854 | 12 | 13 | 61 |
+| 2026-12-09, ifc-121 | this branch | 10 | 1 | 78 |
+
+The `no geometry` column counts both `conway-none` and `both-none`. Three of the
+ten are malformed files neither engine opens.
+
+## Recorded differences
+
+- `composite-curve-params/indexed-polycurve-arc-half.ifc` (`extent`): an
+  IfcSweptDiskSolid on an IfcIndexedPolyCurve with StartParam..EndParam
+  0..0.5. Conway reads the indexed polycurve's parameter as 1 per segment
+  (line or arc), as it reads a polyline's, and keeps half of the first line
+  (0.5 m). web-ifc keeps about 1.07 m, half the curve's length. Its `-full`
+  sibling, 0..182, is consistent with a 1-per-line, degrees-per-arc reading,
+  which would also make 0..0.5 half the first line. So web-ifc's two results
+  don't share one reading, and Conway keeps the per-segment one.
+- `surface-curve-swept` (`ok` on extent, orientation unjudged): the profile's
+  X axis is the reference surface's normal (ISO 10303-42 axis1), as in
+  web-ifc. The fixture's README notes that IfcOpenShell turns the profile
+  90 degrees from that.
