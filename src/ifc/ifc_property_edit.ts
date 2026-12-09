@@ -191,7 +191,7 @@ interface Binding {
  * Only IfcPropertySingleValue is written. A pset whose property of that
  * name is of another kind (enumerated, bounded, …) is refused rather than
  * having the property's kind changed under it; so is an object that reads
- * two psets of the same name.
+ * two psets of the same name, or one pset through two relationships.
  *
  * Share `design/new/create-engine.md` §B2 places this in the splice-writer
  * plan; `design/new/streaming-federated-loader.md` §"Toward editing" is the
@@ -493,6 +493,15 @@ export class IfcPropertyEditor {
     if ( new Set( found.map( ( binding ) => binding.propertySet ) ).size > 1 ) {
       throw new StepSpliceError(
           `#${objectID} reads ${found.length} property sets named ${JSON.stringify( name )}` )
+    }
+
+    // One set through two rels: a copy would have to rewrite both, and
+    // repointing one alone would leave the object reading the original and
+    // the copy. Refused, like the other ambiguous shapes, before any edit.
+    if ( new Set( found.map( ( binding ) => binding.relation ) ).size > 1 ) {
+      throw new StepSpliceError(
+          `#${objectID} reads #${found[ 0 ].propertySet} through ${found.length} relationships ` +
+          `(${found.map( ( binding ) => `#${binding.relation}` ).join( ', ' )})` )
     }
 
     return found[ 0 ]

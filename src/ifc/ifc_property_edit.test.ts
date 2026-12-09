@@ -474,6 +474,18 @@ describe('IfcPropertyEditor', () => {
         new StepEditOverlay(doubledModel.maxIndexedExpressID + 1))
         .setProperty(7, 'Pset_WallCommon', 'Status', STEP_NULL))
         .rejects.toThrow(/2 property sets named/)
+
+    // One pset through two rels: wall A also reads #5 through a rel of its
+    // own. Refused before anything is written.
+    const twice = FIXTURE.replace('ENDSEC;\nEND-ISO',
+        `#17= IFCRELDEFINESBYPROPERTIES('1O2Fr$t4X7Zf8NOew3FLOF',#1,$,$,(#2),#5);\nENDSEC;\nEND-ISO`)
+    const twiceModel = parse(twice)
+    const twiceOverlay = new StepEditOverlay(twiceModel.maxIndexedExpressID + 1)
+
+    await expect(new IfcPropertyEditor(twiceModel, twiceOverlay)
+        .setProperty(2, 'Pset_WallCommon', 'Width', stepTyped('IFCLENGTHMEASURE', 0.3)))
+        .rejects.toThrow(/reads #5 through 2 relationships/)
+    expect(twiceOverlay.isEmpty).toBe(true)
   })
 
   test('an IFC4X3 model is edited through its own schema', async () => {
