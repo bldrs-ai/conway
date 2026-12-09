@@ -329,6 +329,13 @@ describe('refusals', () => {
         .rejects.toThrow(/no attribute PartOfPset/)
     await expect(setStepAttributes(model, overlay, 2, { IsDecomposedBy: [stepRef(6)] }))
         .rejects.toThrow(/no attribute IsDecomposedBy/)
+    // A DERIVED redeclaration has no offset but still hides the supertype's
+    // attribute: IfcSIUnit.Dimensions is `*`, not IfcNamedUnit's argument 0.
+    const unitModel = parse(FIXTURE.replace('ENDSEC;\nEND-ISO',
+        '#7= IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\nENDSEC;\nEND-ISO'))
+
+    await expect(setStepAttributes(unitModel, overlayFor(unitModel), 7, { Dimensions: stepRef(1) }))
+        .rejects.toThrow(/no attribute Dimensions/)
 
     // None of the refused calls left an edit behind.
     expect(overlay.isEmpty).toBe(true)

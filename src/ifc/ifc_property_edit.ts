@@ -14,16 +14,22 @@ import {
   stepRef,
 } from '../step/writing/step_value_encoder'
 import {
+  IfcComplexProperty as Ifc4ComplexProperty,
+  IfcExtendedProperties as Ifc4ExtendedProperties,
   IfcObjectDefinition as Ifc4ObjectDefinition,
   IfcPropertySet as Ifc4PropertySet,
   IfcPropertySingleValue as Ifc4PropertySingleValue,
   IfcRelDefinesByProperties as Ifc4RelDefinesByProperties,
+  IfcTypeObject as Ifc4TypeObject,
 } from './ifc4_gen'
 import {
+  IfcComplexProperty as Ifc4x3ComplexProperty,
+  IfcExtendedProperties as Ifc4x3ExtendedProperties,
   IfcObjectDefinition as Ifc4x3ObjectDefinition,
   IfcPropertySet as Ifc4x3PropertySet,
   IfcPropertySingleValue as Ifc4x3PropertySingleValue,
   IfcRelDefinesByProperties as Ifc4x3RelDefinesByProperties,
+  IfcTypeObject as Ifc4x3TypeObject,
 } from './ifc4x3_gen'
 import Ifc4x3StepModel from './ifc4x3_step_model'
 import { mintIfcGlobalId } from './ifc_global_id'
@@ -71,6 +77,9 @@ interface PropertyTypes {
   readonly propertySetQuery: readonly number[]
   readonly propertySet: number
   readonly singleValue: number
+  readonly complexQuery: readonly number[]
+  readonly extendedQuery: readonly number[]
+  readonly typeObjectQuery: readonly number[]
 }
 
 const IFC4_TYPES: PropertyTypes = {
@@ -80,6 +89,9 @@ const IFC4_TYPES: PropertyTypes = {
   propertySetQuery: Ifc4PropertySet.query,
   propertySet: Ifc4PropertySet.expectedType,
   singleValue: Ifc4PropertySingleValue.expectedType,
+  complexQuery: Ifc4ComplexProperty.query,
+  extendedQuery: Ifc4ExtendedProperties.query,
+  typeObjectQuery: Ifc4TypeObject.query,
 }
 
 const IFC4X3_TYPES: PropertyTypes = {
@@ -89,6 +101,9 @@ const IFC4X3_TYPES: PropertyTypes = {
   propertySetQuery: Ifc4x3PropertySet.query,
   propertySet: Ifc4x3PropertySet.expectedType,
   singleValue: Ifc4x3PropertySingleValue.expectedType,
+  complexQuery: Ifc4x3ComplexProperty.query,
+  extendedQuery: Ifc4x3ExtendedProperties.query,
+  typeObjectQuery: Ifc4x3TypeObject.query,
 }
 
 const TYPE_NAME = {
@@ -129,6 +144,14 @@ const LAYOUT = {
   },
 } as const satisfies Record< string, Layout >
 
+/**
+ * Where the other holders keep their lists, by position (the generated
+ * getters' offsets; the same in IFC4 and IFC4X3).
+ */
+const COMPLEX_HAS_PROPERTIES = 3
+const EXTENDED_PROPERTIES = 2
+const TYPE_HAS_PROPERTY_SETS = 5
+
 /** Which pset an object reads a name through, and which rel says so. */
 interface Binding {
   readonly relation: number
@@ -147,8 +170,9 @@ interface Binding {
  * a copy, with a fresh GlobalId, and only the edited object is pointed at
  * the copy. Records nothing else reads are edited in place.
  *
- * It finds who reads what by reading every IfcRelDefinesByProperties and
- * IfcPropertySet once, at the first edit — raw argument text, never
+ * It finds who reads what by reading every IfcRelDefinesByProperties,
+ * IfcPropertySet, IfcTypeObject, IfcComplexProperty and IfcExtendedProperties
+ * once, at the first edit — raw argument text, never
  * materialised entities — and keeps that index current through its own
  * edits. Edits made to the same overlay by anything else are not seen;
  * route a model's property edits through one editor.
@@ -172,8 +196,14 @@ export class IfcPropertyEditor {
   private readonly relationsByObject_ = new Map< number, Set< number > >()
   /** pset → rels whose RelatingPropertyDefinition it is. */
   private readonly relationsBySet_ = new Map< number, Set< number > >()
-  /** property → psets whose HasProperties hold it. */
-  private readonly setsByProperty_ = new Map< number, Set< number > >()
+  /**
+   * property → records that hold it: psets' HasProperties, and the other
+   * holders a property set's edit would leak into (IfcComplexProperty
+   * .HasProperties, IfcExtendedProperties.Properties).
+   */
+  private readonly holdersByProperty_ = new Map< number, Set< number > >()
+  /** pset → type objects whose HasPropertySets hold it. */
+  private readonly typesBySet_ = new Map< number, Set< number > >()
 
   /**
    * @param model The source model (IFC2X3, IFC4 or IFC4X3).
@@ -245,7 +275,7 @@ export class IfcPropertyEditor {
     const setShared = await this.isSetShared_( binding )
 
     if ( existing !== void 0 && !setShared &&
-         ( this.setsByProperty_.get( existing )?.size ?? 0 ) <= 1 ) {
+         ( this.holdersByProperty_.get( existing )?.size ?? 0 ) <= 1 ) {
 
       const args = ( await this.argumentsOf_( existing ) ).slice()
 
@@ -279,7 +309,7 @@ export class IfcPropertyEditor {
 
       args[ field( setLayout, 'HasProperties' ) ] = encodeStepValue( nextProperties.map( stepRef ) )
       this.write_( binding.propertySet, args )
-      this.relink_( this.setsByProperty_, binding.propertySet, properties, nextProperties )
+      this.relink_( this.holdersByProperty_, binding.propertySet, properties, nextProperties )
 
       return { kind: existing !== void 0 ? 'replaced' : 'added', property, ...binding }
     }
@@ -315,7 +345,7 @@ export class IfcPropertyEditor {
     copyArgs[ field( setLayout, 'GlobalId' ) ] = this.globalId_()
     copyArgs[ field( setLayout, 'HasProperties' ) ] = encodeStepValue( nextProperties.map( stepRef ) )
     this.overlay.appendArgumentsWithID( copy, TYPE_NAME.propertySet, copyArgs )
-    this.relink_( this.setsByProperty_, copy, [], nextProperties )
+    this.relink_( this.holdersByProperty_, copy, [], nextProperties )
 
     const relationArgs = ( await this.argumentsOf_( binding.relation ) ).slice()
     const related = referencesOf( relationArgs[ relatedOffset ] ) as number[]
@@ -396,7 +426,7 @@ export class IfcPropertyEditor {
       encodeStepValue( stepRef( propertySet ) )
     this.overlay.appendArgumentsWithID( relation, TYPE_NAME.relation, relationArgs )
 
-    addTo( this.setsByProperty_, property, propertySet )
+    addTo( this.holdersByProperty_, property, propertySet )
     addTo( this.relationsBySet_, propertySet, relation )
     addTo( this.relationsByObject_, objectID, relation )
 
@@ -449,7 +479,10 @@ export class IfcPropertyEditor {
    */
   private async isSetShared_( binding: Binding ): Promise< boolean > {
 
-    if ( ( this.relationsBySet_.get( binding.propertySet )?.size ?? 0 ) > 1 ) {
+    // Another rel, or a type object (an occurrence's edit must not change
+    // its type's set).
+    if ( ( this.relationsBySet_.get( binding.propertySet )?.size ?? 0 ) > 1 ||
+         ( this.typesBySet_.get( binding.propertySet )?.size ?? 0 ) > 0 ) {
       return true
     }
 
@@ -532,7 +565,21 @@ export class IfcPropertyEditor {
       const args = await this.argumentsOf_( propertySet )
 
       for ( const property of referencesOf( args[ field( setLayout, 'HasProperties' ) ] ) ?? [] ) {
-        addTo( this.setsByProperty_, property, propertySet )
+        addTo( this.holdersByProperty_, property, propertySet )
+      }
+    }
+
+    const others: [ readonly number[], number, Map< number, Set< number > > ][] = [
+      [ this.types_.complexQuery, COMPLEX_HAS_PROPERTIES, this.holdersByProperty_ ],
+      [ this.types_.extendedQuery, EXTENDED_PROPERTIES, this.holdersByProperty_ ],
+      [ this.types_.typeObjectQuery, TYPE_HAS_PROPERTY_SETS, this.typesBySet_ ],
+    ]
+
+    for ( const [query, offset, index] of others ) {
+      for ( const holder of this.recordsOf_( query ) ) {
+        for ( const target of referencesOf( ( await this.argumentsOf_( holder ) )[ offset ] ) ?? [] ) {
+          addTo( index, target, holder )
+        }
       }
     }
 

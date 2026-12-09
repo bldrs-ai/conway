@@ -317,6 +317,37 @@ describe('IfcPropertyEditor', () => {
     }
   })
 
+  test.each([
+    ['an IfcComplexProperty', `#17= IFCCOMPLEXPROPERTY('Group',$,'Usage',(#13));`],
+    ['an IfcExtendedProperties', `#17= IFCMATERIALPROPERTIES('Pset_Steel',$,(#13),#18);\n` +
+      `#18= IFCMATERIAL('Steel',$,$);`],
+  ])('a property %s also holds is replaced, not changed', async (_holder, records) => {
+
+    const text = FIXTURE.replace('ENDSEC;\nEND-ISO', `${records}\nENDSEC;\nEND-ISO`)
+    const { text: out, result } = await edited((editor) =>
+      editor.setProperty(7, 'Pset_WallCommon', 'Status', stepTyped('IFCLABEL', 'Old')), text)
+
+    expect(result.kind).toBe('replaced')
+    expect(out).toContain(`#13= IFCPROPERTYSINGLEVALUE('Status',$,IFCLABEL('New'),$);`)
+    expect(out).toContain(`(#8,#${result.property},#16));`)
+  })
+
+  test('a pset a type object also holds is copied for the occurrence', async () => {
+
+    const text = FIXTURE.replace('ENDSEC;\nEND-ISO',
+        `#17= IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOT',#1,'Type',$,$,(#9),$,$,$,.STANDARD.);\n` +
+        'ENDSEC;\nEND-ISO')
+    const { text: out, model, result } = await edited((editor) =>
+      editor.setProperty(7, 'Pset_WallCommon', 'Status', stepTyped('IFCLABEL', 'Old')), text)
+
+    // Wall C's rel is its own, so it is repointed; the type keeps #9 as is.
+    expect(result).toEqual({ kind: 'copied', property: 18, propertySet: 19, relation: 10 })
+    expect(out).toContain(`#9= IFCPROPERTYSET('3O2Fr$t4X7Zf8NOew3FLOC',#1,'Pset_WallCommon',$,(#8,#13,#16));`)
+    expect(out).toContain(`#13= IFCPROPERTYSINGLEVALUE('Status',$,IFCLABEL('New'),$);`)
+    expect(out).toContain(`(#7),#19);`)
+    expect((await reads(model)).get(7)?.Pset_WallCommon.Status).toBe(`IFCLABEL('Old')`)
+  })
+
   test('edits it cannot make safely are refused, and change nothing', async () => {
 
     const source = parse(FIXTURE)

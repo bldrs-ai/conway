@@ -112,7 +112,18 @@ export function reflectedFields(
 
       const offset = ( field as EntityFieldDescription< number > ).offset
 
-      if ( offset === void 0 || offset >= limit ) {
+      if ( offset === void 0 ) {
+        // A DERIVED redeclaration has no position of its own (IfcSIUnit
+        // .Dimensions), but it still hides the supertype's attribute it
+        // redeclares, which does have one.
+        if ( ( field as EntityFieldDescription< number > ).derived && !fields.has( name ) ) {
+          fields.set( name, field as EntityFieldDescription< number > )
+        }
+
+        continue
+      }
+
+      if ( offset >= limit ) {
         continue
       }
 
