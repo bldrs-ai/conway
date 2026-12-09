@@ -47,7 +47,7 @@ out of the extractor's scope and lives in the format's adapter.
 |---|---|---|---|
 | IFC2X3 | IFC4 generated module (no 2x3 module; `selectIfcSchemaKind('IFC2X3') === 'ifc4'`) | `IfcSIUnit` attribute order (#788, handled in the parser). No tessellated face sets, indexed poly curves or advanced B-rep, so subsets only. `IfcCompositeCurveSegment` has no `IfcCurveSegment` sibling | Spatial structure, `IfcRelVoidsElement` |
 | IFC4 (ADD2 TC1) | `src/ifc/ifc4_gen` | Baseline | same |
-| IFC4X3 ADD2 | Refused unless the file decodes as IFC4 (`ifc4x3_ifc4_translation.ts`) | `IfcParameterValue` written as a typed value where IFC4 declares REAL (the swept fixtures' `StartParam`). `IfcCartesianPointList3D` gains `TagList`. `IfcAnnotation` gains an attribute. New: `IfcCurveSegment`, `IfcSegmentedReferenceCurve`, `IfcGradientCurve`, the spirals (`IfcClothoid`, `IfcSine/CosineSpiral`, `IfcSecond/ThirdOrderPolynomialSpiral`, `IfcSeventhOrderPolynomialSpiral`), `IfcPolynomialCurve`, `IfcOffsetCurveByDistances`, `IfcPointByDistanceExpression`, `IfcAxis2PlacementLinear`, `IfcSectionedSolidHorizontal`, `IfcSectionedSurface`, `IfcTriangulatedIrregularNetwork` | `IfcAlignment` nesting, `IfcLinearPlacement` on products, facility types |
+| IFC4X3 ADD2 | IFC4 generated module, for files whose content decodes as IFC4 once translated (`ifc4x3_ifc4_translation.ts`); refused otherwise | `IfcParameterValue` written as a typed value where IFC4 declares REAL (the swept fixtures' `StartParam`). `IfcCartesianPointList3D` gains `TagList`. `IfcAnnotation` gains an attribute. (All three decoded since ifc-111's first slice, §3.) New: `IfcCurveSegment`, `IfcSegmentedReferenceCurve`, `IfcGradientCurve`, the spirals (`IfcClothoid`, `IfcSine/CosineSpiral`, `IfcSecond/ThirdOrderPolynomialSpiral`, `IfcSeventhOrderPolynomialSpiral`), `IfcPolynomialCurve`, `IfcOffsetCurveByDistances`, `IfcPointByDistanceExpression`, `IfcAxis2PlacementLinear`, `IfcSectionedSolidHorizontal`, `IfcSectionedSurface`, `IfcTriangulatedIrregularNetwork` | `IfcAlignment` nesting, `IfcLinearPlacement` on products, facility types |
 | IFC4X3 TC1 / IFC4X4 (near) | Refused (`UnrecognizedIfc4x3SchemaError`) | Small edits over ADD2 as published so far. The adapter should key on the generated attribute table, not on schema name strings, so a corrigendum is a regenerate and not a code change | same |
 | IFC5 / IFCX (near) | Not read | Not part 21 and not part 42 at the core: JSON documents composed in layers, with geometry mostly as USD-style meshes and curves. Shares units (metres) and the scene and material model, not the entity extractor | Whole pipeline: a separate decoder that writes `core` scene nodes directly |
 | ifcXML / STEP-XML, part 28 (near) | Not read | Same schemas, another encoding. Needs an index that yields the same entity view, not another extractor | Tokenizer and index |
@@ -101,9 +101,79 @@ stay in each format's scene builder, per roadmap §5's "differences that stay". 
 walk is already shared (#750) because presentation (part 46) is common too, and is the
 model for doing the same with materials once both caches are lifted.
 
-**Cost check before building it.** Generate the table for IFC4 against AP214 first. Count
-the matched entities and the overrides, then decide. If more than a few dozen overrides
-show up, the view is the wrong cut. Write the measurement into this doc either way.
+**Cost check before building it.** The plan was to generate the table for IFC4 against
+AP214 first, count the matched entities and the overrides, and treat more than a few dozen
+overrides as the sign the view is the wrong cut. The first pair measured (ifc-111, 2026-12-09)
+is IFC4 against IFC4X3 ADD2, because that is the pair §6 step 1 needs. IFC4 against AP214 is
+still to measure, and it is the harder pair: it differs in names, not just in edits.
+
+The count compares explicit attributes, supertypes first, parsed from the two vendored EXPRESS
+files with `parseExpressSchema` / `flatLayout` (`src/ifc/ifc4x3_decode_compat_derive.ts`). The
+generated modules can't be compared directly, because their reflection lists inverse
+attributes as positional fields.
+
+| | Count |
+|---|---:|
+| Entities, IFC4 / ADD2 | 777 / 876 |
+| In both | 760 |
+| IFC4 only / ADD2 only | 17 / 116 |
+| In both, identical attribute list (name, type, rank, optional) | 714 |
+| … of which an enum or select domain differs (mostly wider `PredefinedType` enums) | 94 |
+| In both, attribute list differs (added, removed, retyped, renamed) | 46 |
+| IFC4 entities the IFC4 extraction names (`ifc_geometry_extraction.ts`, the curve, profile, geometry and material modules, the scene builder, dispatch) | 157 |
+| … also in ADD2 | 156 |
+| … whose attribute list differs | 14 |
+
+The 32 of the 46 that the extractor doesn't name are mostly renames and property,
+relationship and unit entities. The few geometric ones are reached through a supertype or a
+representation: the boundary curves, `IfcAnnotation`, and `IfcSweptDiskSolidPolygonal`, whose
+`FilletRadius` widens to a non-negative length with the same REAL value. The 14 that the
+extractor does name are:
+
+| Entity | ADD2 change | What decoding needs |
+|---|---|---|
+| `IfcAxis1Placement`, `IfcAxis2Placement2D/3D` (and their abstract `IfcPlacement`) | `Location` widens `IfcCartesianPoint` → `IfcPoint` | Nothing for points IFC4 has. `IfcPointByDistanceExpression` is §6 step 4 |
+| `IfcCompositeCurve`, `IfcCompositeCurveOnSurface` (and the boundary curves) | `Segments` widens to `IfcSegment` | Nothing for `IfcCompositeCurveSegment`. `IfcCurveSegment` is §6 step 3 |
+| `IfcStyledItem` | `Styles` narrows to `IfcPresentationStyle` | Nothing (IFC4's select is the superset) |
+| `IfcProperty` | `Description` renamed `Specification` | Nothing (same position and type) |
+| `IfcObjectPlacement` | gains `PlacementRelTo` (abstract; moved up from `IfcLocalPlacement`) | Nothing: `IfcLocalPlacement` keeps its positions |
+| `IfcGridPlacement` | inherits `PlacementRelTo` at 0, so its own two attributes shift right | **A positional override**, the only one in the set |
+| `IfcCartesianPointList2D/3D` | appends `TagList` | Drop the optional tail |
+| `IfcDerivedUnit` | appends `Name` | Drop the optional tail |
+| `IfcFixedReferenceSweptAreaSolid`, `IfcSurfaceCurveSweptAreaSolid` | `StartParam`/`EndParam` retyped `IfcParameterValue` → `IfcCurveMeasureSelect` | Unwrap a typed `IFCPARAMETERVALUE`. `IFCLENGTHMEASURE` needs the directrix's arc length (§6 step 2) |
+
+`IfcAnnotation` appends `PredefinedType`, an optional tail like `TagList`.
+
+The 24 entities that exist only in ADD2 and sit under the geometric roots are all alignment and
+linear-referencing work (§6 steps 2–6): `IfcAxis2PlacementLinear`, `IfcLinearPlacement`,
+`IfcPointByDistanceExpression`, `IfcSegment`, `IfcCurveSegment`, `IfcSegmentedReferenceCurve`,
+`IfcGradientCurve`, `IfcSpiral` and its six subtypes (clothoid, sine and cosine, and the 2nd, 3rd
+and 7th order polynomial spirals), `IfcPolynomialCurve`, `IfcOffsetCurve` (now the abstract
+supertype of the IFC4 offset curves), `IfcOffsetCurveByDistances`, `IfcDirectrixCurveSweptAreaSolid`
+and `IfcDirectrixDerivedReferenceSweptAreaSolid`, `IfcSectionedSolid`,
+`IfcSectionedSolidHorizontal`, `IfcSectionedSurface`, `IfcOpenCrossProfileDef` and
+`IfcTriangulatedIrregularNetwork`.
+
+**What the numbers decided.** Between the two IFC editions the extractor needs five overrides
+(two tails, one retype on two entities, one shift), far below "a few dozen". So the view is
+not the wrong cut for IFC4X3. But building it is not the smallest way to read these files
+either: none of the five changes what IFC4's extraction computes. ifc-111's first slice
+therefore extends the IFC4-compatible route rather than building a 4X3 adapter. It adds a
+table of per-keyword overrides (`IFC4X3_SHARED_OVERRIDES` in `ifc4x3_ifc4_translation.ts`), which
+the derive module checks against both EXPRESS files the way it checks translations. Records
+of those keywords are admitted one at a time by the eligibility gate. Appended optional tails
+are masked (`setFieldMasks`), and a typed `IFCPARAMETERVALUE` is unwrapped before IFC4's
+`extractNumber` reads it (`StepModelBase.setTypedValueFields`). No third extractor is written,
+and the view stays the plan for the AP214 pair and for the ADD2-only entities, which need code
+no IFC4 path has. `IfcGridPlacement` and `IfcDerivedUnit` are not in the table yet: no fixture
+has needed them.
+
+The count also shows where the route is still narrow. The 94 entities whose only difference
+is a wider enum include `IfcWall`, `IfcBeam`, `IfcColumn`, `IfcMember` and `IfcPlate`. The
+gate refuses each of them by keyword, although only a value outside IFC4's enum (say
+`.RETAININGWALL.`) would decode wrongly. Checking the value per record, as the sweeps'
+parameters are checked, would admit most building-element files. That is the next thing to
+decide for the route. It doesn't touch the extractor.
 
 ## 4. Units, as the core must see them
 
@@ -170,6 +240,13 @@ Order, with what each step proves:
    `IfcParameterValue` typing (FixedReference and SurfaceCurve sweeps), `IfcAnnotation`'s
    extra attribute and `IfcCartesianPointList3D.TagList`. The translation route
    (`ifc4x3_ifc4_translation.ts`) is retired after that, not before.
+
+   *First slice (done):* the three edits are decoded through the translation route's
+   shared-keyword overrides (§3, "What the numbers decided"). Three of the four refused
+   fixtures now open: the annotation one and both sweeps, whose geometry is identical to
+   their IFC4 twins. The fourth, the sectioned solid, needs steps 2–5. An adapter over
+   `ifc4x3_gen` remains the way to read the ADD2-only entities. Whether it should also
+   replace the route for the IFC4 subset is open now that the route covers that subset.
 2. **An alignment evaluator in `src/core`**, in TypeScript, as a parametric curve
    (`pointAt(s)`, `frameAt(s)`). It covers line, circular arc, clothoid, the polynomial
    spirals and the sine and cosine spirals (horizontal), plus constant gradient, circular

@@ -1,4 +1,4 @@
-import { Ifc4x3Translation } from './ifc4x3_ifc4_translation'
+import { Ifc4x3SharedOverride, Ifc4x3Translation } from './ifc4x3_ifc4_translation'
 
 
 /**
@@ -72,6 +72,14 @@ import { Ifc4x3Translation } from './ifc4x3_ifc4_translation'
  * runtime gate (ifc4x3_ifc4_compat.ts) allows only the translation table's
  * entries, and unknown inline typed values only inside a translated
  * record's masked tail.
+ *
+ * SHARED-KEYWORD OVERRIDES (IFC4X3_SHARED_OVERRIDES, ifc-111) lift a few
+ * `incompatible` keywords for records the gate checks one by one. They stay
+ * in `incompatible` here, since the rule alone still refuses them, and
+ * `overrideChecks` records whether each override describes the layout
+ * difference exactly: an appended tail that is OPTIONAL in ADD2, and
+ * IfcParameterValue positions retyped to a select containing it, with every
+ * other position compatible under the rule above.
  */
 
 
@@ -556,6 +564,9 @@ export interface Ifc4x3DecodeCompat {
 
   /** Per translation-table entry, the violations found (empty = sound). */
   translationChecks: Record<string, string[]>
+
+  /** Per shared-override entry, the violations found (empty = sound). */
+  overrideChecks: Record<string, string[]>
 }
 
 
@@ -565,12 +576,14 @@ export interface Ifc4x3DecodeCompat {
  * @param ifc4Express IFC4 EXPRESS source text.
  * @param add2Express IFC4X3_ADD2 EXPRESS source text.
  * @param translations The translation table.
+ * @param overrides The shared-keyword override table.
  * @return {Ifc4x3DecodeCompat} The table.
  */
 export function deriveIfc4x3DecodeCompat(
     ifc4Express: string,
     add2Express: string,
-    translations: Readonly<Record<string, Ifc4x3Translation>> ): Ifc4x3DecodeCompat {
+    translations: Readonly<Record<string, Ifc4x3Translation>>,
+    overrides: Readonly<Record<string, Ifc4x3SharedOverride>> = {} ): Ifc4x3DecodeCompat {
 
   const ifc4 = parseExpressSchema( ifc4Express )
   const add2 = parseExpressSchema( add2Express )
@@ -711,5 +724,104 @@ export function deriveIfc4x3DecodeCompat(
     translationChecks[ source ] = problems
   }
 
-  return { compatible, relaxed, incompatible, translationChecks }
+  const overrideChecks: Record<string, string[]> = {}
+
+  for ( const [ name, override ] of Object.entries( overrides ) ) {
+    overrideChecks[ name ] = checkSharedOverride( ifc4, add2, name, override, translations )
+  }
+
+  return { compatible, relaxed, incompatible, translationChecks, overrideChecks }
+}
+
+
+/**
+ * The EXPRESS-level checks on one shared-keyword override
+ * (ifc4x3_ifc4_translation.ts#Ifc4x3SharedOverride): the override must name
+ * a concrete shared keyword the rule would otherwise refuse, cover exactly
+ * the positions that differ, and nothing else.
+ *
+ * @param ifc4 IFC4 schema.
+ * @param add2 ADD2 schema.
+ * @param name The keyword.
+ * @param override Its override.
+ * @param translations The translation table (for comparePosition).
+ * @return {string[]} Violations; empty when sound.
+ */
+function checkSharedOverride(
+    ifc4: ExpressSchema,
+    add2: ExpressSchema,
+    name: string,
+    override: Ifc4x3SharedOverride,
+    translations: Readonly<Record<string, Ifc4x3Translation>> ): string[] {
+
+  const entity = ifc4.entities.get( name )
+
+  if ( entity === void 0 || !add2.entities.has( name ) ) {
+    return [ 'not a keyword of both schemas' ]
+  }
+
+  if ( entity.abstract ) {
+    return [ 'abstract in IFC4' ]
+  }
+
+  const problems: string[] = []
+  const l4 = flatLayout( ifc4, name )
+  const l3 = flatLayout( add2, name )
+  const parameterFields = new Set( override.parameterValueFields ?? [] )
+
+  if ( override.decodedPrefix === void 0 ) {
+    if ( l4.length !== l3.length ) {
+      problems.push( `explicit attribute count ${l4.length} vs ${l3.length} needs decodedPrefix` )
+    }
+  } else if ( override.decodedPrefix !== l4.length || l3.length <= l4.length ) {
+    problems.push( `decodedPrefix ${override.decodedPrefix} must be IFC4's count ` +
+      `${l4.length}, below ADD2's ${l3.length}` )
+  } else {
+    // The masked tail is ADD2-only, so dropping it changes no IFC4 value. It
+    // must be OPTIONAL there too: a required attribute IFC4 has no slot for
+    // carries meaning the IFC4 decode would silently lose.
+    for ( let where = l4.length; where < l3.length; ++where ) {
+      if ( !l3[ where ].optional ) {
+        problems.push( `masked ${where} ${l3[ where ].name} is required in ADD2` )
+      }
+    }
+  }
+
+  let lifted = false
+
+  for ( let where = 0; where < Math.min( l4.length, l3.length ); ++where ) {
+
+    const p4 = l4[ where ]
+    const p3 = l3[ where ]
+
+    if ( parameterFields.delete( where ) ) {
+
+      const select = add2.types.get( p3.base )
+
+      if ( p4.base !== 'IFCPARAMETERVALUE' || p4.rank !== 0 || p3.rank !== 0 ||
+           select?.kind !== 'select' || !select.members.includes( 'IFCPARAMETERVALUE' ) ||
+           ( p3.optional && !p4.optional ) ) {
+        problems.push( `parameter value ${where} ${p4.name}: ${p4.base} vs ${p3.base}` )
+      }
+
+      lifted = true
+      continue
+    }
+
+    const outcome = comparePosition( ifc4, add2, p4, p3, translations )
+
+    if ( !outcome.ok ) {
+      problems.push( `${where} ${p4.name}: ${outcome.reason}` )
+    }
+  }
+
+  for ( const where of parameterFields ) {
+    problems.push( `parameter value ${where} is past the layout` )
+  }
+
+  if ( !lifted && l4.length === l3.length && problems.length === 0 ) {
+    problems.push( 'already decode-compatible; the override lifts nothing' )
+  }
+
+  return problems
 }

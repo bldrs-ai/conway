@@ -110,3 +110,65 @@ export const IFC4X3_TO_IFC4_TRANSLATIONS: Readonly<Record<string, Ifc4x3Translat
 export const IFC4_ONLY_KEYWORDS_ALLOWED_IN_IFC4X3: ReadonlySet<string> = new Set( [
   'IFCPRESENTATIONSTYLEASSIGNMENT',
 ] )
+
+
+/**
+ * How a SHARED keyword whose ADD2 layout differs from IFC4's may still be
+ * decoded with IFC4's definition (ifc-111, design/new/core-extractor.md §3
+ * and §6 step 1). Each entry lifts one row of the derived table's
+ * `incompatible` set, for records the eligibility gate has checked one by
+ * one. A keyword listed here is admitted only as the keyword of a simple
+ * top-level record; inside a complex instance it still refuses the file.
+ *
+ * Re-checked against both EXPRESS schemas by
+ * `ifc4x3_decode_compat_derive.ts#deriveIfc4x3DecodeCompat`
+ * (`overrideChecks`, asserted clean by ifc4x3_decode_compat_derive.test.ts):
+ * every position not named below must still be decode-compatible under the
+ * shared-keyword rule.
+ */
+export interface Ifc4x3SharedOverride {
+
+  /**
+   * IFC4's explicit-attribute count, when ADD2 appends attributes after it.
+   * Every appended attribute must be OPTIONAL in ADD2. The record is masked
+   * at this count (the same `setFieldMasks` mechanism as a translation), so
+   * the typed getters and the raw (web-ifc tape) arguments both present the
+   * IFC4 layout. Omitted when both layouts have the same length.
+   */
+  readonly decodedPrefix?: number
+
+  /**
+   * Positions where IFC4 declares `IfcParameterValue` (a REAL, written
+   * bare) and ADD2 declares `IfcCurveMeasureSelect`, a select that must be
+   * written typed: `IFCPARAMETERVALUE(0.)` or `IFCLENGTHMEASURE(2.5)`.
+   * The gate admits `$`, a bare REAL and `IFCPARAMETERVALUE(<real>)` here,
+   * and the model strips the wrapper before IFC4's `extractNumber` reads it
+   * (StepModelBase.setTypedValueFields). `IFCLENGTHMEASURE` refuses the
+   * file: it is a distance along the directrix, not a curve parameter, and
+   * IFC4 has no way to say so. Converting it needs the directrix's arc
+   * length, which is §6 step 2's alignment evaluator, not this table.
+   */
+  readonly parameterValueFields?: readonly number[]
+}
+
+
+export const IFC4X3_SHARED_OVERRIDES: Readonly<Record<string, Ifc4x3SharedOverride>> = {
+
+  // ADD2 appends PredefinedType (OPTIONAL IfcAnnotationTypeEnum) after
+  // IfcProduct's 7. It classifies the annotation (ASBUILTAREA, CONTOURLINE,
+  // …) and has no bearing on its representation, which is all IFC4's
+  // extraction reads.
+  IFCANNOTATION: { decodedPrefix: 7 },
+
+  // ADD2 appends TagList (OPTIONAL LIST OF IfcLabel): labels for the points,
+  // never part of the geometry. CoordList, the only IFC4 attribute, is
+  // unchanged.
+  IFCCARTESIANPOINTLIST2D: { decodedPrefix: 1 },
+  IFCCARTESIANPOINTLIST3D: { decodedPrefix: 1 },
+
+  // ADD2 moves StartParam/EndParam up to IfcDirectrixCurveSweptAreaSolid and
+  // retypes both as IfcCurveMeasureSelect. Positions and meaning are IFC4's
+  // when the value is an IfcParameterValue.
+  IFCFIXEDREFERENCESWEPTAREASOLID: { parameterValueFields: [ 3, 4 ] },
+  IFCSURFACECURVESWEPTAREASOLID: { parameterValueFields: [ 3, 4 ] },
+}

@@ -17,7 +17,7 @@ import ParsingBuffer from '../parsing/parsing_buffer'
 import { ParseResult } from '../step/parsing/step_parser'
 import { deriveIfc4x3DecodeCompat } from './ifc4x3_decode_compat_derive'
 import DECODE_COMPAT from './ifc4x3_ifc4_compat_gen/decode_compat.gen'
-import { IFC4X3_TO_IFC4_TRANSLATIONS } from './ifc4x3_ifc4_translation'
+import { IFC4X3_SHARED_OVERRIDES, IFC4X3_TO_IFC4_TRANSLATIONS } from './ifc4x3_ifc4_translation'
 import { IfcAxis2Placement3D, IfcLocalPlacement, IfcPropertySingleValue } from './ifc4_gen'
 import IfcStepParser from './ifc_step_parser'
 
@@ -31,7 +31,8 @@ describe( 'IFC4X3 -> IFC4 decode-compatibility table', () => {
   const derived = deriveIfc4x3DecodeCompat(
       fs.readFileSync( IFC4_EXPRESS, 'utf8' ),
       fs.readFileSync( ADD2_EXPRESS, 'utf8' ),
-      IFC4X3_TO_IFC4_TRANSLATIONS )
+      IFC4X3_TO_IFC4_TRANSLATIONS,
+      IFC4X3_SHARED_OVERRIDES )
 
   test( 'the committed table equals a fresh derivation from the EXPRESS ' +
       'schemas (regenerate with `yarn code-gen-ifc4x3-compat`)', () => {
@@ -47,6 +48,45 @@ describe( 'IFC4X3 -> IFC4 decode-compatibility table', () => {
 
     expect( Object.keys( derived.translationChecks ).sort() )
         .toEqual( Object.keys( IFC4X3_TO_IFC4_TRANSLATIONS ).sort() )
+  } )
+
+  test( 'every shared-keyword override passes its EXPRESS-level checks', () => {
+
+    for ( const [ keyword, problems ] of Object.entries( derived.overrideChecks ) ) {
+      expect( [ keyword, problems ] ).toEqual( [ keyword, [] ] )
+    }
+
+    expect( Object.keys( derived.overrideChecks ).sort() )
+        .toEqual( Object.keys( IFC4X3_SHARED_OVERRIDES ).sort() )
+
+    // Each overridden keyword is one the rule alone refuses.
+    for ( const keyword of Object.keys( IFC4X3_SHARED_OVERRIDES ) ) {
+      expect( derived.incompatible[ keyword ] ).toBeDefined()
+    }
+  } )
+
+  test( 'a shared-keyword override that misdescribes the layout is caught', () => {
+
+    const checks = deriveIfc4x3DecodeCompat(
+        fs.readFileSync( IFC4_EXPRESS, 'utf8' ),
+        fs.readFileSync( ADD2_EXPRESS, 'utf8' ),
+        IFC4X3_TO_IFC4_TRANSLATIONS,
+        {
+          // Prefix is not IFC4's count.
+          IFCANNOTATION: { decodedPrefix: 6 },
+          // Position 5 is FixedReference, not a parameter value; 4 is left
+          // as the rule sees it.
+          IFCFIXEDREFERENCESWEPTAREASOLID: { parameterValueFields: [ 3, 5 ] },
+          // Already compatible: nothing to lift.
+          IFCEXTRUDEDAREASOLID: {},
+        } ).overrideChecks
+
+    expect( checks.IFCANNOTATION ).toEqual( [ expect.stringMatching( /^decodedPrefix 6/ ) ] )
+    expect( checks.IFCFIXEDREFERENCESWEPTAREASOLID ).toEqual( [
+      expect.stringMatching( /^4 EndParam: value IFCPARAMETERVALUE/ ),
+      expect.stringMatching( /^parameter value 5 FixedReference/ ),
+    ] )
+    expect( checks.IFCEXTRUDEDAREASOLID ).toEqual( [ expect.stringMatching( /lifts nothing/ ) ] )
   } )
 
   test( 'each rule fires on the case it was written for', () => {
