@@ -47,6 +47,7 @@ scripts/*/
 !scripts/kernel_compare/
 !scripts/schemas/
 !scripts/bench/
+!scripts/conformance/
 benchmarks/*private
 
 #external

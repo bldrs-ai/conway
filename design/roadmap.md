@@ -262,14 +262,19 @@ regression golden for each, and the differential run (`ifc-t105`) showing extent
 
 | ID | Name | Status | Fixture result | Conway today |
 |---|---|---|---|---|
-| `ifc-122` | CSG primitives and solids with voids | ⬜ | 12 files with no geometry; 3 with half the triangles | `IfcCsgSolid`, `IfcSphere`, `IfcRightCircularCone`, `IfcRightCircularCylinder`, `IfcRectangularPyramid` are logged `Unsupported type` and skipped. `IfcBlock` renders as a direct item (#292) but not under `IfcCsgSolid`. `IfcSphere` refusals are also seen in production (#794). `IfcFacetedBrepWithVoids` gave its outer shell only in this run. STEP's `BREP_WITH_VOIDS` has the same gap (#737). |
+| `ifc-122` | CSG primitives and solids with voids | ✔ | 12 files with no geometry; 3 with half the triangles | `IfcCsgSolid`, `IfcSphere`, `IfcRightCircularCone`, `IfcRightCircularCylinder`, `IfcRectangularPyramid` are logged `Unsupported type` and skipped. `IfcBlock` renders as a direct item (#292) but not under `IfcCsgSolid`. `IfcSphere` refusals are also seen in production (#794). `IfcFacetedBrepWithVoids` gave its outer shell only in this run. STEP's `BREP_WITH_VOIDS` has the same gap (#737). |
 | `ifc-121` | Swept solids, complete | ⬜ | 5 files with no geometry; 11 with wrong extent | No code path for `IfcFixedReferenceSweptAreaSolid` or `IfcSurfaceCurveSweptAreaSolid` (#690; `ISSUE_171` is already in test-models). An `IfcRevolvedAreaSolid` of a rectangle profile returns a mesh with no triangles and no warning. A non-unit `IfcDirection` scales extrusion depth and swept-disk length. `IfcSweptDiskSolid` ignores `StartParam`/`EndParam` on composite curves. An `IfcDerivedProfileDef` over a profile with voids fails to triangulate. |
 | `ifc-111` | IFC4X3 as a schema of its own, and alignment geometry | ⬜ | 4 files refused at open | A file using IFC4X3-only entities is refused: "geometry extraction is not yet implemented for the IFC4X3 schema itself" (#765, #720). The plan for full support is #716 phase 2b. No extraction for `IfcAlignment` and its segments, `IfcClothoid`, `IfcGradientCurve`, `IfcCurveSegment`, `IfcSegmentedReferenceCurve`, `IfcSectionedSolidHorizontal`, `IfcSectionedSurface`, `IfcLinearPlacement`, `IfcOpenCrossProfileDef`. |
 | `ifc-131` | Surface faces, curve and annotation geometry | ⬜ | 1 file with no triangles; 1 refused (counted in `ifc-111`) | A B-spline `IfcFaceSurface` in a shell contributes no geometry ("Error encountered parsing glm::dvec3 vector data"; see #691). No extraction for `IfcGeometricCurveSet`, `IfcGeometricSet`, 3D annotation curves, `IfcTextLiteral`, `IfcTriangulatedIrregularNetwork`. |
-| `ifc-t105` | Differential conformance against web-ifc | ⬜ | — | No standing comparison. The 2026-12-08 run was a one-off script. |
+| `ifc-t105` | Differential conformance against web-ifc | 🟡 | 89 fixtures | `scripts/conformance/web_ifc_compare.mjs`; latest report in `regression/conformance/`. The web-ifc issue models are not imported yet. |
 
 **`ifc-122` CSG primitives and solids with voids.** A library user opens a model built from
-`IfcCsgPrimitive3D` solids and gets meshes. Known-missing today: everything in the table. The
+`IfcCsgPrimitive3D` solids and gets meshes. Done 2026-12-09: the four missing primitives are meshed by
+`src/core/csg_primitives.ts`, which is format-neutral so STEP's Part 42 primitives can share it;
+`IfcCsgSolid` renders its tree root; `IfcFacetedBrepWithVoids` adds its void shells as written
+(no call reverses winding, so they are not reoriented); and an `IfcRevolvedAreaSolid` or
+`IfcSweptDiskSolid` boolean operand, which was silently dropped, now reaches its boolean.
+All primitive fixtures agree with web-ifc in extent. Known-missing today: everything in the table. The
 void shells of `IfcFacetedBrepWithVoids` do not change what a viewer shows, but they change volume
 and section cuts.
 
