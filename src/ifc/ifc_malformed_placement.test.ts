@@ -11,6 +11,9 @@
 import { describe, expect, test, beforeAll } from '@jest/globals'
 
 import { ExtractResult } from '../core/shared_constants'
+import { StepBufferNotResidentError } from '../step/step_buffer_provider'
+import { IfcLocalPlacement } from './ifc4_gen'
+import Logger, { LogLevel } from '../logging/logger'
 import { ProductBounds, bounds, extractFixture } from './product_bounds_fixture'
 
 
@@ -82,5 +85,45 @@ describe('Malformed placement chains', () => {
     expect(product.min[0]).toBeCloseTo(-1, 5)
     expect(product.min[2]).toBeCloseTo(50, 5)
     expect(product.max[2]).toBeCloseTo(54, 5)
+  })
+
+  test('a residency miss on RelativePlacement is not treated as malformed', async () => {
+    // On a windowed source the read can fail because the record's window was
+    // evicted, which says nothing about the placement. Falling back would draw
+    // a valid product at its parent's frame; it must reach the per-product
+    // handler instead, as before the fallback existed. Patched on the
+    // prototype because the failing read is a generated accessor; the
+    // original descriptor is restored, since this getter is the class's own.
+    const property = 'RelativePlacement'
+    const original = Object.getOwnPropertyDescriptor(IfcLocalPlacement.prototype, property)
+
+    expect(original).toBeDefined()
+
+    const evicted = new Map<string, ProductBounds>()
+    const threshold = Logger.getLogLevel()
+
+    Logger.setLogLevel(LogLevel.OFF)
+
+    Object.defineProperty(IfcLocalPlacement.prototype, property, {
+      configurable: true,
+      /** @return {never} Always throws, as a non-resident read would. */
+      get(): never {
+        throw new StepBufferNotResidentError(0, 0)
+      },
+    })
+
+    try {
+
+      await extractFixture(FIXTURE, evicted)
+
+    } finally {
+
+      Object.defineProperty(IfcLocalPlacement.prototype, property, original!)
+      Logger.setLogLevel(threshold)
+    }
+
+    // Every product's chain hits the miss, so none is drawn at a fallback frame.
+    expect(evicted.has('Dangling')).toBe(false)
+    expect(evicted.has('SelfCycle')).toBe(false)
   })
 })

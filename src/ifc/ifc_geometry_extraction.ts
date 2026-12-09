@@ -7428,7 +7428,7 @@ export class IfcGeometryExtraction {
    * - A PlacementRelTo cycle stops at the first repeated placement, as if
    *   that link were absent. Without the guard the recursion overflows
    *   the stack and the product is lost.
-   * - A RelativePlacement that cannot be read (a dangling reference) adds
+   * - A RelativePlacement that refers to a record not in the index adds
    *   no transform at that level, so the element sits at its parent's
    *   placement. Only in lenient mode (`model.nullOnErrors`): the strict
    *   prefix path (`extractPlacementStrict_`) turns nullOnErrors off and
@@ -7482,7 +7482,13 @@ export class IfcGeometryExtraction {
         relativePlacement = from.RelativePlacement
       } catch (error) {
 
-        if (!this.model.nullOnErrors) {
+        // Only a reference to a record that isn't in the index is malformed
+        // input. A residency or store-read failure on a windowed source
+        // (StepBufferNotResidentError, StepSourceReadError) says nothing
+        // about the placement: falling back there would draw a valid
+        // product at its parent's frame, so those reach the per-product
+        // handler as before.
+        if (!this.model.nullOnErrors || !(error instanceof DanglingReferenceError)) {
           throw error
         }
 
