@@ -91,6 +91,22 @@ const RADIAN_FIXTURE = HEADER(`#90= IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
 #64= IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#63));
 #65= IFCPRODUCTDEFINITIONSHAPE($,$,(#64));
 #66= IFCBUILDINGELEMENTPROXY('DerivedHole00000000000',$,'DerivedHole',$,$,#9,#65,$,$);
+#70= IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(1.,1.,0.),(2.,0.,0.),(2.,-3.,0.)));
+#71= IFCINDEXEDPOLYCURVE(#70,(IFCARCINDEX((1,2,3)),IFCLINEINDEX((3,4))),$);
+#72= IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#71);
+#73= IFCCOMPOSITECURVE((#72),.F.);
+#74= IFCSWEPTDISKSOLID(#73,0.1,$,1.,2.);
+#75= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#74));
+#76= IFCPRODUCTDEFINITIONSHAPE($,$,(#75));
+#77= IFCBUILDINGELEMENTPROXY('CompositeLine000000000',$,'CompositeLine',$,$,#9,#76,$,$);
+#80= IFCCARTESIANPOINT((10.,0.,0.));
+#81= IFCCARTESIANPOINT((10.,10.,0.));
+#82= IFCCARTESIANPOINT((0.,10.,0.));
+#83= IFCPOLYLINE((#10,#80,#81,#82));
+#84= IFCSWEPTDISKSOLID(#83,0.5,$,$,$);
+#85= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#84));
+#86= IFCPRODUCTDEFINITIONSHAPE($,$,(#85));
+#87= IFCBUILDINGELEMENTPROXY('SquarePath000000000000',$,'SquarePath',$,$,#9,#86,$,$);
 ` + FOOTER
 
 // Plane angles in degrees, as a conversion-based unit.
@@ -182,6 +198,35 @@ describe('Swept solids', () => {
     expect(product.max[1]).toBeCloseTo(2.1, 3)
     expect(product.min[2]).toBeCloseTo(-0.05, 6)
     expect(product.max[2]).toBeCloseTo(0.05, 6)
+  })
+
+  test('a composite segment keeps its indexed parent\'s own knots', () => {
+    // The parent is an arc (parameter 0..1) then a line (1..2), so 1..2 is
+    // the line alone: x = 2 +- 0.1, y from -3 to 0. Spread evenly over the
+    // samples, the range began part way round the arc.
+    const product = bounds(radian, 'CompositeLine')
+    expect(product.min[0]).toBeGreaterThan(1.85)
+    expect(product.min[1]).toBeCloseTo(-3, 1)
+    expect(product.max[1]).toBeLessThan(0.15)
+  })
+
+  test('a swept disk turning twice in one plane keeps a round section', () => {
+    // The frame carried to the second corner of a square path lay along that
+    // corner's tangent, so projecting it collapsed the section.
+    const product = bounds(radian, 'SquarePath')
+    // Nothing reaches past the disk radius beyond the path's own square
+    // (0..10 each way); a collapsed frame at the second corner set the last
+    // section askew and pushed y to 10.6.
+    for (const value of [...product.min, ...product.max]) {
+      expect(Number.isFinite(value)).toBe(true)
+    }
+    expect(product.min[0]).toBeCloseTo(0, 6)
+    expect(product.max[0]).toBeLessThan(10.501)
+    expect(product.max[1]).toBeLessThan(10.501)
+    expect(product.max[1]).toBeGreaterThan(10.45)
+    expect(product.min[1]).toBeGreaterThan(-0.501)
+    expect(product.max[2]).toBeGreaterThan(0.45)
+    expect(product.max[2]).toBeLessThan(0.501)
   })
 
   test('IfcDerivedProfileDef scales the parent profile\'s holes too', () => {

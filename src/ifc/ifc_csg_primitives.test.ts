@@ -77,12 +77,22 @@ DATA;
 #65= IFCSHAPEREPRESENTATION(#7,'Body','CSG',(#64));
 #66= IFCPRODUCTDEFINITIONSHAPE($,$,(#65));
 #67= IFCBUILDINGELEMENTPROXY('SweptOperand0000000000',$,'SweptOperand',$,$,#9,#66,$,$);
+#70= IFCBOOLEANRESULT(.UNION.,#50,#53);
+#71= IFCCSGSOLID(#70);
+#72= IFCSHAPEREPRESENTATION(#7,'Body','CSG',(#71));
+#73= IFCPRODUCTDEFINITIONSHAPE($,$,(#72));
+#74= IFCBUILDINGELEMENTPROXY('StyledRoot000000000000',$,'StyledRoot',$,$,#9,#73,$,$);
+#75= IFCCOLOURRGB($,1.,0.,0.);
+#76= IFCSURFACESTYLERENDERING(#75,0.,$,$,$,$,$,$,.NOTDEFINED.);
+#77= IFCSURFACESTYLE($,.BOTH.,(#76));
+#78= IFCSTYLEDITEM(#70,(#77),$);
 ENDSEC;
 END-ISO-10303-21;
 `
 
 interface ProductBounds {
   vertexCount: number
+  baseColor?: readonly number[]
   min: number[]
   max: number[]
 }
@@ -119,7 +129,7 @@ async function extractFixture(): Promise<ExtractResult> {
   const extraction = new IfcGeometryExtraction(conwayGeometry, model)
   const [result, scene] = extraction.extractIFCGeometryData()
 
-  for (const [transform, geometry, , entity] of scene.walk()) {
+  for (const [transform, geometry, material, entity] of scene.walk()) {
 
     const placed = geometry.geometry.clone()
 
@@ -149,7 +159,7 @@ async function extractFixture(): Promise<ExtractResult> {
 
     const name = (entity as unknown as { Name: string | null } | undefined)?.Name ?? ''
 
-    products.set(name, { vertexCount: vertices.length / 6, min, max })
+    products.set(name, { vertexCount: vertices.length / 6, min, max, baseColor: material?.baseColor })
   }
 
   return result
@@ -201,5 +211,14 @@ describe('CSG primitives', () => {
 
     expect(product).toBeDefined()
     expect(product!.max[2]).toBeCloseTo(5, 3)
+  })
+
+  test('IfcCsgSolid keeps the style of its tree root', () => {
+    // The root's IfcStyledItem was bound to the root's local ID, and the
+    // copy registered under the solid's ID rendered with no material.
+    const product = products.get('StyledRoot')
+
+    expect(product).toBeDefined()
+    expect(product!.baseColor?.slice(0, 3)).toEqual([1, 0, 0])
   })
 })

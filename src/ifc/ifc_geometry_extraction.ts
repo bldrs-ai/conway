@@ -2765,21 +2765,45 @@ export class IfcGeometryExtraction {
       let parameter = 0
       for (const segment of curve.Segments) {
         const parent = segment.ParentCurve
-        const span = this.curveParameterSpan(parent)
         const segmentCurve = this.extractCurve(parent, true)
-        if (span === void 0 || segmentCurve === void 0) {
+        if (segmentCurve === void 0) {
           return
         }
         const count = segmentCurve.getPointsSize()
         if (count < 2) {
           return
         }
-        const a = segmentCurve.get3d(0)
-        const b = segmentCurve.get3d(count - 1)
-        const [first, last] = segment.SameSense ? [a, b] : [b, a]
-        knots.push({ point: { x: first.x, y: first.y, z: first.z }, parameter })
+        const parentPoints: TrimPoint[] = []
+        for (let i = 0; i < count; ++i) {
+          const point = segmentCurve.get3d(i)
+          parentPoints.push({ x: point.x, y: point.y, z: point.z })
+        }
+
+        // A parent with knots of its own (a polyline, an indexed polycurve
+        // mixing arcs and lines) keeps them: its parameter isn't spread
+        // evenly over its samples, so its two ends alone would misplace a
+        // trim inside it. Other parents (trimmed conics) are uniform in
+        // parameter between their ends.
+        let parentKnots: ParameterKnot[] | undefined =
+          parent instanceof IfcCompositeCurve ? void 0 : this.directrixKnots(parent, parentPoints)
+        if (parentKnots === void 0 || parentKnots.length < 2) {
+          const span = this.curveParameterSpan(parent)
+          if (span === void 0) {
+            return
+          }
+          parentKnots = [
+            { point: parentPoints[0], parameter: 0 },
+            { point: parentPoints[count - 1], parameter: span },
+          ]
+        }
+
+        const span = parentKnots[parentKnots.length - 1].parameter
+        const ordered = segment.SameSense ? parentKnots : [...parentKnots].reverse()
+        for (const knot of ordered) {
+          const local = segment.SameSense ? knot.parameter : span - knot.parameter
+          knots.push({ point: knot.point, parameter: parameter + local })
+        }
         parameter += span
-        knots.push({ point: { x: last.x, y: last.y, z: last.z }, parameter })
       }
       return knots
     }
@@ -2813,7 +2837,13 @@ export class IfcGeometryExtraction {
         const coordinates = (curve.Points as unknown as { CoordList: number[][] }).CoordList
         return Math.max(coordinates.length - 1, 0)
       }
-      return segments.length
+      // Matches indexedPolyCurveKnots: a line index spans one unit per
+      // point pair, an arc index one unit.
+      let span = 0
+      for (const segment of segments) {
+        span += segment instanceof IfcArcIndex ? 1 : Math.max(segment.Value.length - 1, 0)
+      }
+      return span
     }
 
     return
@@ -3111,6 +3141,16 @@ export class IfcGeometryExtraction {
       localID: from.localID,
       model: this.model,
       temporary,
+    }
+
+    // A style on the tree root (extractBooleanOperand binds it to the
+    // root's local ID) carries over to the copy. One on the solid itself
+    // still wins: the representation-item loop maps the solid's own style
+    // after this extraction returns, overwriting this.
+    const rootMaterialID = this.materials.getMaterialIDByGeometryID(root.localID)
+    if (rootMaterialID !== void 0 &&
+        this.materials.getMaterialIDByGeometryID(from.localID) === void 0) {
+      this.materials.addGeometryMapping(from.localID, rootMaterialID)
     }
 
     if (!isRelVoid) {
