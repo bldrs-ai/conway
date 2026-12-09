@@ -2687,6 +2687,24 @@ export class IfcGeometryExtraction {
       sampled: CurveObject,
       start: number,
       end: number): CurveObject | undefined {
+    // A line's parameter is distance along Dir in units of its magnitude
+    // (ISO 10303-42), so the range is just two points.
+    if (curve instanceof IfcLine) {
+      const origin = curve.Pnt.Coordinates
+      const direction = unitDirection(curve.Dir.Orientation.DirectionRatios, { x: 1, y: 0, z: 0 })
+      const magnitude = curve.Dir.Magnitude
+      const result = new (this.wasmModule.IfcCurve) as CurveObject
+      for (const parameter of [start, end]) {
+        const distance = parameter * magnitude
+        result.add3d({
+          x: (origin[0] ?? 0) + distance * direction.x,
+          y: (origin[1] ?? 0) + distance * direction.y,
+          z: (origin[2] ?? 0) + distance * direction.z,
+        })
+      }
+      return result
+    }
+
     // A bare conic has no knots among its samples (it is sampled whole), so
     // its range is drawn directly as an arc instead of cut from the samples.
     if (curve instanceof IfcCircle || curve instanceof IfcEllipse) {
@@ -2702,10 +2720,19 @@ export class IfcGeometryExtraction {
       const trim1 = curve.Trim1.find((value) => value instanceof IfcParameterValue)
       const trim2 = curve.Trim2.find((value) => value instanceof IfcParameterValue)
       // A range that covers the trim keeps conway-geom's own (finer) samples.
+      // The trim is unwrapped first: 270 to 0 forwards ends at 360, so
+      // 270..315 is half of it, not all.
       if (trim1 instanceof IfcParameterValue && trim2 instanceof IfcParameterValue) {
+        const period = this.planeAngleRadiansPerUnit === void 0 ?
+          // eslint-disable-next-line no-magic-numbers
+          360 : (2 * Math.PI) / this.planeAngleRadiansPerUnit
+        let trimEnd = trim2.Value
+        while (trimEnd < trim1.Value) {
+          trimEnd += period
+        }
         // eslint-disable-next-line no-magic-numbers
-        const tolerance = 1e-9 * Math.max(1, Math.abs(trim1.Value), Math.abs(trim2.Value))
-        if (start <= trim1.Value + tolerance && end >= trim2.Value - tolerance) {
+        const tolerance = 1e-9 * Math.max(1, Math.abs(trim1.Value), Math.abs(trimEnd))
+        if (start <= trim1.Value + tolerance && end >= trimEnd - tolerance) {
           return
         }
       }
@@ -2756,8 +2783,8 @@ export class IfcGeometryExtraction {
    * whose StartParam..EndParam runs along a bare conic directrix.
    *
    * The conic's parameter is the angle from its placement's X axis toward
-   * its Y axis, in the model's plane angle unit (ISO 10303-42; radians when
-   * none is declared, as planeAngleToRadians reads it). Points are in model
+   * its Y axis, in the model's plane angle unit (ISO 10303-42; degrees when
+   * none is declared, as conicParameterToDegrees reads trims). Points are in model
    * units, like the sampled curve they replace.
    *
    * @param curve The conic.
@@ -2768,8 +2795,14 @@ export class IfcGeometryExtraction {
    */
   private conicArc(curve: IfcCircle | IfcEllipse, start: number, end: number):
       CurveObject | undefined {
-    const from = planeAngleToRadians(start, this.planeAngleRadiansPerUnit)
-    const to = planeAngleToRadians(end, this.planeAngleRadiansPerUnit)
+    // Read like a trim parameter (conicParameterToDegrees: degrees when the
+    // model declares no plane angle unit), so a range and the trim it sits
+    // in agree.
+    const toRadians = (value: number) =>
+      // eslint-disable-next-line no-magic-numbers
+      conicParameterToDegrees(value, this.planeAngleRadiansPerUnit) * Math.PI / 180
+    const from = toRadians(start)
+    const to = toRadians(end)
     const span = to - from
     if (!(Math.abs(span) > 0) || !Number.isFinite(span)) {
       return

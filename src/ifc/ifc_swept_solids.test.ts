@@ -77,6 +77,14 @@ const RADIAN_FIXTURE = HEADER(`#90= IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
 #116= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#115));
 #117= IFCPRODUCTDEFINITIONSHAPE($,$,(#116));
 #118= IFCBUILDINGELEMENTPROXY('FixedRefHalf0000000000',$,'FixedRefHalf',$,$,#9,#117,$,$);
+#124= IFCDIRECTION((1.,0.,0.));
+#125= IFCVECTOR(#124,1.);
+#126= IFCCARTESIANPOINT((0.,0.,0.));
+#127= IFCLINE(#126,#125);
+#128= IFCFIXEDREFERENCESWEPTAREASOLID(#32,#6,#127,2.,5.,#4);
+#129= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#128));
+#130= IFCPRODUCTDEFINITIONSHAPE($,$,(#129));
+#131= IFCBUILDINGELEMENTPROXY('FixedRefLine0000000000',$,'FixedRefLine',$,$,#9,#130,$,$);
 #40= IFCARBITRARYOPENPROFILEDEF(.CURVE.,$,#34);
 #41= IFCSURFACEOFLINEAREXTRUSION(#40,#6,#4,1.);
 #42= IFCSURFACECURVESWEPTAREASOLID(#32,#6,#34,0.,1.5707963267949,#41);
@@ -150,6 +158,10 @@ const DEGREE_FIXTURE = HEADER(`#90= IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
 #108= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#107));
 #109= IFCPRODUCTDEFINITIONSHAPE($,$,(#108));
 #110= IFCBUILDINGELEMENTPROXY('WrappedArcLine00000000',$,'WrappedArcLine',$,$,#9,#109,$,$);
+#120= IFCSWEPTDISKSOLID(#100,0.1,$,270.,315.);
+#121= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#120));
+#122= IFCPRODUCTDEFINITIONSHAPE($,$,(#121));
+#123= IFCBUILDINGELEMENTPROXY('WrappedArcHalf00000000',$,'WrappedArcHalf',$,$,#9,#122,$,$);
 ` + FOOTER
 
 
@@ -230,6 +242,21 @@ describe('Swept solids', () => {
     expect(product.min[0]).toBeGreaterThan(-0.1)
     expect(product.max[0]).toBeCloseTo(2.05, 2)
     expect(product.max[1]).toBeCloseTo(2.05, 2)
+  })
+
+  test('a sweep along a line keeps only StartParam..EndParam of it', () => {
+    // An IfcLine is unbounded; 2..5 along a unit X vector is x = 2 to 5.
+    const product = bounds(radian, 'FixedRefLine')
+    expect(product.min[0]).toBeCloseTo(2, 6)
+    expect(product.max[0]).toBeCloseTo(5, 6)
+  })
+
+  test('a range inside a trimmed arc that crosses 0 degrees is part of it', () => {
+    // The trim runs 270 to 0 forwards, i.e. to 360, so 270..315 is its first
+    // half: (0, -2) round to (1.41, -1.41), not the whole quarter to (2, 0).
+    const product = bounds(degree, 'WrappedArcHalf')
+    expect(product.min[1]).toBeCloseTo(-2.1, 1)
+    expect(product.max[0]).toBeLessThan(1.6)
   })
 
   test('IfcSurfaceCurveSweptAreaSolid sets the profile X axis to the surface normal', () => {
