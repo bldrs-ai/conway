@@ -2687,6 +2687,12 @@ export class IfcGeometryExtraction {
       sampled: CurveObject,
       start: number,
       end: number): CurveObject | undefined {
+    // A bare conic has no knots among its samples (it is sampled whole), so
+    // its range is drawn directly as an arc instead of cut from the samples.
+    if (curve instanceof IfcCircle || curve instanceof IfcEllipse) {
+      return this.conicArc(curve, start, end)
+    }
+
     const pointCount = sampled.getPointsSize()
     const points: TrimPoint[] = []
     for (let i = 0; i < pointCount; ++i) {
@@ -2721,6 +2727,71 @@ export class IfcGeometryExtraction {
     const result = new (this.wasmModule.IfcCurve) as CurveObject
     for (const point of kept) {
       result.add3d(point)
+    }
+    return result
+  }
+
+
+  /**
+   * A circle or ellipse sampled from one parameter to another, for a sweep
+   * whose StartParam..EndParam runs along a bare conic directrix.
+   *
+   * The conic's parameter is the angle from its placement's X axis toward
+   * its Y axis, in the model's plane angle unit (ISO 10303-42; radians when
+   * none is declared, as planeAngleToRadians reads it). Points are in model
+   * units, like the sampled curve they replace.
+   *
+   * @param curve The conic.
+   * @param start StartParam.
+   * @param end EndParam.
+   * @return {CurveObject | undefined} A new curve the caller deletes, or
+   * undefined for an empty range.
+   */
+  private conicArc(curve: IfcCircle | IfcEllipse, start: number, end: number):
+      CurveObject | undefined {
+    const from = planeAngleToRadians(start, this.planeAngleRadiansPerUnit)
+    const to = planeAngleToRadians(end, this.planeAngleRadiansPerUnit)
+    const span = to - from
+    if (!(Math.abs(span) > 0) || !Number.isFinite(span)) {
+      return
+    }
+
+    const position = curve.Position
+    const origin = position.Location.Coordinates
+    const zAxis = position instanceof IfcAxis2Placement3D && position.Axis !== null ?
+      unitDirection(position.Axis.DirectionRatios, { x: 0, y: 0, z: 1 }) :
+      { x: 0, y: 0, z: 1 }
+    const reference = position.RefDirection !== null ?
+      unitDirection(position.RefDirection.DirectionRatios, { x: 1, y: 0, z: 0 }) :
+      { x: 1, y: 0, z: 0 }
+    // X is the reference made normal to Z; Y completes the right-handed frame.
+    const along = reference.x * zAxis.x + reference.y * zAxis.y + reference.z * zAxis.z
+    const xAxis = unitDirection([
+      reference.x - along * zAxis.x,
+      reference.y - along * zAxis.y,
+      reference.z - along * zAxis.z ], { x: 1, y: 0, z: 0 })
+    const yAxis = {
+      x: zAxis.y * xAxis.z - zAxis.z * xAxis.y,
+      y: zAxis.z * xAxis.x - zAxis.x * xAxis.z,
+      z: zAxis.x * xAxis.y - zAxis.y * xAxis.x,
+    }
+
+    const radiusX = curve instanceof IfcCircle ? curve.Radius : curve.SemiAxis1
+    const radiusY = curve instanceof IfcCircle ? curve.Radius : curve.SemiAxis2
+
+    // circleSegments per full turn, at least one segment.
+    const segments = Math.max(1, Math.ceil(this.circleSegments * Math.abs(span) / (2 * Math.PI)))
+
+    const result = new (this.wasmModule.IfcCurve) as CurveObject
+    for (let i = 0; i <= segments; ++i) {
+      const angle = from + (span * i) / segments
+      const c = radiusX * Math.cos(angle)
+      const d = radiusY * Math.sin(angle)
+      result.add3d({
+        x: (origin[0] ?? 0) + c * xAxis.x + d * yAxis.x,
+        y: (origin[1] ?? 0) + c * xAxis.y + d * yAxis.y,
+        z: (origin[2] ?? 0) + c * xAxis.z + d * yAxis.z,
+      })
     }
     return result
   }

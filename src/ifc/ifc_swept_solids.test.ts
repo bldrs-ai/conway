@@ -68,6 +68,10 @@ const RADIAN_FIXTURE = HEADER(`#90= IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
 #36= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#35));
 #37= IFCPRODUCTDEFINITIONSHAPE($,$,(#36));
 #38= IFCBUILDINGELEMENTPROXY('FixedRef00000000000000',$,'FixedRef',$,$,#9,#37,$,$);
+#39= IFCFIXEDREFERENCESWEPTAREASOLID(#32,#6,#33,0.,1.5707963267949,#4);
+#111= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#39));
+#112= IFCPRODUCTDEFINITIONSHAPE($,$,(#111));
+#113= IFCBUILDINGELEMENTPROXY('FixedRefCircle00000000',$,'FixedRefCircle',$,$,#9,#112,$,$);
 #40= IFCARBITRARYOPENPROFILEDEF(.CURVE.,$,#34);
 #41= IFCSURFACEOFLINEAREXTRUSION(#40,#6,#4,1.);
 #42= IFCSURFACECURVESWEPTAREASOLID(#32,#6,#34,0.,1.5707963267949,#41);
@@ -199,6 +203,18 @@ describe('Swept solids', () => {
     expect(product.max[1]).toBeCloseTo(2.05, 3)
     expect(product.min[2]).toBeCloseTo(-0.1, 6)
     expect(product.max[2]).toBeCloseTo(0.1, 6)
+  })
+
+  test('a sweep along a bare circle keeps only StartParam..EndParam', () => {
+    // The directrix is the whole circle, so the range is the quarter arc
+    // 0..pi/2: (2, 0) to (0, 2), the same solid as FixedRef. The circle has
+    // no knots among its samples, so the range used to be dropped and the
+    // whole ring swept, down to y = -2.05.
+    const product = bounds(radian, 'FixedRefCircle')
+    expect(product.min[0]).toBeGreaterThan(-0.1)
+    expect(product.min[1]).toBeGreaterThan(-0.1)
+    expect(product.max[0]).toBeCloseTo(2.05, 2)
+    expect(product.max[1]).toBeCloseTo(2.05, 2)
   })
 
   test('IfcSurfaceCurveSweptAreaSolid sets the profile X axis to the surface normal', () => {
