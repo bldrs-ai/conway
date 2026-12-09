@@ -2693,6 +2693,25 @@ export class IfcGeometryExtraction {
       return this.conicArc(curve, start, end)
     }
 
+    // A trimmed curve keeps its basis curve's parameterisation (ISO
+    // 10303-42), so on a trimmed conic run forwards the range is that arc of
+    // the basis. Its own samples carry no knots either. A reversed one
+    // (SenseAgreement false) falls through and is swept whole, as before.
+    if (curve instanceof IfcTrimmedCurve && curve.SenseAgreement &&
+        (curve.BasisCurve instanceof IfcCircle || curve.BasisCurve instanceof IfcEllipse)) {
+      const trim1 = curve.Trim1.find((value) => value instanceof IfcParameterValue)
+      const trim2 = curve.Trim2.find((value) => value instanceof IfcParameterValue)
+      // A range that covers the trim keeps conway-geom's own (finer) samples.
+      if (trim1 instanceof IfcParameterValue && trim2 instanceof IfcParameterValue) {
+        // eslint-disable-next-line no-magic-numbers
+        const tolerance = 1e-9 * Math.max(1, Math.abs(trim1.Value), Math.abs(trim2.Value))
+        if (start <= trim1.Value + tolerance && end >= trim2.Value - tolerance) {
+          return
+        }
+      }
+      return this.conicArc(curve.BasisCurve, start, end)
+    }
+
     const pointCount = sampled.getPointsSize()
     const points: TrimPoint[] = []
     for (let i = 0; i < pointCount; ++i) {

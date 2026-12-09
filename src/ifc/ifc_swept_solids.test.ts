@@ -72,6 +72,11 @@ const RADIAN_FIXTURE = HEADER(`#90= IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
 #111= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#39));
 #112= IFCPRODUCTDEFINITIONSHAPE($,$,(#111));
 #113= IFCBUILDINGELEMENTPROXY('FixedRefCircle00000000',$,'FixedRefCircle',$,$,#9,#112,$,$);
+#114= IFCTRIMMEDCURVE(#33,(IFCPARAMETERVALUE(0.)),(IFCPARAMETERVALUE(3.14159265358979)),.T.,.PARAMETER.);
+#115= IFCFIXEDREFERENCESWEPTAREASOLID(#32,#6,#114,0.,1.5707963267949,#4);
+#116= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#115));
+#117= IFCPRODUCTDEFINITIONSHAPE($,$,(#116));
+#118= IFCBUILDINGELEMENTPROXY('FixedRefHalf0000000000',$,'FixedRefHalf',$,$,#9,#117,$,$);
 #40= IFCARBITRARYOPENPROFILEDEF(.CURVE.,$,#34);
 #41= IFCSURFACEOFLINEAREXTRUSION(#40,#6,#4,1.);
 #42= IFCSURFACECURVESWEPTAREASOLID(#32,#6,#34,0.,1.5707963267949,#41);
@@ -213,6 +218,16 @@ describe('Swept solids', () => {
     const product = bounds(radian, 'FixedRefCircle')
     expect(product.min[0]).toBeGreaterThan(-0.1)
     expect(product.min[1]).toBeGreaterThan(-0.1)
+    expect(product.max[0]).toBeCloseTo(2.05, 2)
+    expect(product.max[1]).toBeCloseTo(2.05, 2)
+  })
+
+  test('a sweep along a trimmed arc keeps only StartParam..EndParam of it', () => {
+    // The directrix is the half circle 0..pi; the solid sweeps 0..pi/2 of
+    // it, the same quarter as FixedRef. Unknotted, the trimmed curve's range
+    // was dropped and the whole half swept, out to x = -2.05.
+    const product = bounds(radian, 'FixedRefHalf')
+    expect(product.min[0]).toBeGreaterThan(-0.1)
     expect(product.max[0]).toBeCloseTo(2.05, 2)
     expect(product.max[1]).toBeCloseTo(2.05, 2)
   })
