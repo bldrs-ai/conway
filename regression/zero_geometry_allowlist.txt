@@ -22,3 +22,9 @@
 # here should require writing down why, and every line should have an issue.
 #
 # One basename per line; '#' starts a comment.
+
+# web-ifc's truncated-input fixtures (test-models ifc/thatopen/fixtures/
+# malformed-input/). There is nothing to draw, and web-ifc draws nothing
+# either. The bug is that the load reports OK instead of failing (#857).
+unterminated-comment.ifc
+unterminated-string.ifc
