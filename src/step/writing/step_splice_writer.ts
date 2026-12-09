@@ -235,7 +235,8 @@ export async function recordSpan(
   const isSimple =
     count >= 4 &&
     prefix[ 0 ].kind === 'reference' &&
-    tokenText( tokens.bytes, prefix[ 0 ] ) === `#${expressID}` &&
+    // By number: the parser indexes `#0001=` as express ID 1.
+    Number( tokenText( tokens.bytes, prefix[ 0 ] ).slice( 1 ) ) === expressID &&
     tokenText( tokens.bytes, prefix[ 1 ] ) === '=' &&
     prefix[ 2 ].kind === 'word' && /^[A-Za-z_]/.test( tokenText( tokens.bytes, prefix[ 2 ] ) ) &&
     tokenText( tokens.bytes, prefix[ 3 ] ) === '(' &&

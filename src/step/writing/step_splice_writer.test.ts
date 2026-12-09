@@ -153,6 +153,17 @@ describe('writeStepWithOverlay', () => {
         source.replace('\',B\',$,$,$,$,$,$);', '\',B\',$,$,$,$,\'T3\',$);'))
   })
 
+  test('a record written with leading zeros in its id can be edited', async () => {
+    // codex on conway#861: the parser indexes `#0001=` as express ID 1.
+    const source = FIXTURE.replace('#1= IFCPERSON', '#0001= IFCPERSON')
+    const model = parse(source)
+    const overlay = overlayFor(model)
+
+    await setStepAttributes(model, overlay, 1, { FamilyName: 'Roe' })
+
+    expect(await write(model, overlay)).toBe(source.replace('\'Doe\'', '\'Roe\''))
+  })
+
   test('two edits of one record compose', async () => {
     const model = parse(FIXTURE)
     const overlay = overlayFor(model)
