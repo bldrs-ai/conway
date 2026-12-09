@@ -12,6 +12,7 @@ import {
   encodeStepString,
   encodeStepValue,
   stepRef,
+  stepTyped,
 } from '../step/writing/step_value_encoder'
 import {
   IfcComplexProperty as Ifc4ComplexProperty,
@@ -113,6 +114,16 @@ const TYPE_NAME = {
 } as const
 
 const utf8 = new TextEncoder()
+
+/** IFC4's list form of RelatingPropertyDefinition. */
+const DEFINITION_SET = 'IFCPROPERTYSETDEFINITIONSET'
+
+/** What a rel's RelatingPropertyDefinition names. */
+interface Definition {
+  readonly members: readonly number[]
+  /** Written as `IFCPROPERTYSETDEFINITIONSET((…))` rather than `#n`. */
+  readonly isSet: boolean
+}
 
 /**
  * The explicit attributes of the records the editor reads and writes, by
@@ -349,11 +360,20 @@ export class IfcPropertyEditor {
 
     const relationArgs = ( await this.argumentsOf_( binding.relation ) ).slice()
     const related = referencesOf( relationArgs[ relatedOffset ] ) as number[]
+    const definition = definitionOf( relationArgs[ definitionOffset ] ) as Definition
+    // The rel's definition with the copy in the shared set's place. An
+    // IFCPROPERTYSETDEFINITIONSET keeps its other members, which the object
+    // still reads.
+    const nextMembers = definition.members.map( ( id ) => id === binding.propertySet ? copy : id )
+    const nextDefinition = definition.isSet ?
+      encodeStepValue( stepTyped( DEFINITION_SET, nextMembers.map( stepRef ) ) ) :
+      encodeStepValue( stepRef( copy ) )
 
-    if ( related.length === 1 ) {
+    // A list may name an object twice (`(#3,#3)`); it is still one object.
+    if ( new Set( related ).size === 1 ) {
       // The object is the rel's only one; the pset is shared through other
-      // rels. Point this rel at the copy.
-      relationArgs[ definitionOffset ] = encodeStepValue( stepRef( copy ) )
+      // rels or a type. Point this rel at the copy.
+      relationArgs[ definitionOffset ] = nextDefinition
       this.write_( binding.relation, relationArgs )
       this.relationsBySet_.get( binding.propertySet )?.delete( binding.relation )
       addTo( this.relationsBySet_, copy, binding.relation )
@@ -361,8 +381,9 @@ export class IfcPropertyEditor {
       return { kind: 'copied', property, propertySet: copy, relation: binding.relation }
     }
 
-    // Take the object out of the shared rel, and relate the copy to it in a
-    // new one (the shared rel's OwnerHistory, Name and Description kept).
+    // Take the object out of the shared rel, and relate the copy (and any
+    // other members of its definition set) to it in a new one, keeping the
+    // shared rel's OwnerHistory, Name and Description.
     relationArgs[ relatedOffset ] =
       encodeStepValue( related.filter( ( id ) => id !== objectID ).map( stepRef ) )
     this.write_( binding.relation, relationArgs )
@@ -373,10 +394,13 @@ export class IfcPropertyEditor {
 
     newRelationArgs[ field( relationLayout, 'GlobalId' ) ] = this.globalId_()
     newRelationArgs[ relatedOffset ] = encodeStepValue( [ stepRef( objectID ) ] )
-    newRelationArgs[ definitionOffset ] = encodeStepValue( stepRef( copy ) )
+    newRelationArgs[ definitionOffset ] = nextDefinition
     this.overlay.appendArgumentsWithID( relation, TYPE_NAME.relation, newRelationArgs )
     addTo( this.relationsByObject_, objectID, relation )
-    addTo( this.relationsBySet_, copy, relation )
+
+    for ( const member of nextMembers ) {
+      addTo( this.relationsBySet_, member, relation )
+    }
 
     return { kind: 'copied', property, propertySet: copy, relation }
   }
@@ -448,18 +472,21 @@ export class IfcPropertyEditor {
 
     for ( const relation of this.relationsByObject_.get( objectID ) ?? [] ) {
 
-      const definition = referenceOf(
+      const definition = definitionOf(
           ( await this.argumentsOf_( relation ) )[ field( relationLayout, 'RelatingPropertyDefinition' ) ] )
 
-      if ( definition === void 0 || this.typeOf_( definition ) !== this.types_.propertySet ) {
-        continue
-      }
+      for ( const member of definition?.members ?? [] ) {
 
-      const setName = decodeString(
-          ( await this.argumentsOf_( definition ) )[ field( setLayout, 'Name' ) ] )
+        if ( this.typeOf_( member ) !== this.types_.propertySet ) {
+          continue
+        }
 
-      if ( setName === name ) {
-        found.push( { relation, propertySet: definition } )
+        const setName = decodeString(
+            ( await this.argumentsOf_( member ) )[ field( setLayout, 'Name' ) ] )
+
+        if ( setName === name ) {
+          found.push( { relation, propertySet: member } )
+        }
       }
     }
 
@@ -549,10 +576,9 @@ export class IfcPropertyEditor {
     for ( const relation of this.recordsOf_( this.types_.relationQuery ) ) {
 
       const args = await this.argumentsOf_( relation )
-      const definition = referenceOf( args[ field( relationLayout, 'RelatingPropertyDefinition' ) ] )
-
-      if ( definition !== void 0 ) {
-        addTo( this.relationsBySet_, definition, relation )
+      for ( const member of definitionOf(
+          args[ field( relationLayout, 'RelatingPropertyDefinition' ) ] )?.members ?? [] ) {
+        addTo( this.relationsBySet_, member, relation )
       }
 
       for ( const object of referencesOf( args[ field( relationLayout, 'RelatedObjects' ) ] ) ?? [] ) {
@@ -846,6 +872,44 @@ function referenceOf( arg: StepArgumentText | undefined ): number | undefined {
   const [ bytes, [ token ] ] = lexed
 
   return Number( new TextDecoder().decode( bytes.subarray( token.start + 1, token.end ) ) )
+}
+
+/**
+ * The psets a rel's RelatingPropertyDefinition names: `#n`, or IFC4's
+ * `IFCPROPERTYSETDEFINITIONSET((#a,#b,…))`.
+ *
+ * @param arg The argument.
+ * @return {Definition | undefined} The members, or undefined for anything else.
+ */
+function definitionOf( arg: StepArgumentText | undefined ): Definition | undefined {
+
+  const single = referenceOf( arg )
+
+  if ( single !== void 0 ) {
+    return { members: [ single ], isSet: false }
+  }
+
+  const lexed = tokensOf( arg )
+
+  if ( lexed === void 0 ) {
+    return
+  }
+
+  const [ bytes, tokens ] = lexed
+  const text = ( token: StepToken ) =>
+    new TextDecoder().decode( bytes.subarray( token.start, token.end ) )
+
+  if ( tokens.length < 4 || tokens[ 0 ].kind !== 'word' ||
+       text( tokens[ 0 ] ).toUpperCase() !== DEFINITION_SET ||
+       text( tokens[ 1 ] ) !== '(' || text( tokens[ tokens.length - 1 ] ) !== ')' ) {
+    return
+  }
+
+  // The list between the typed value's own parentheses.
+  const inner = bytes.subarray( tokens[ 2 ].start, tokens[ tokens.length - 2 ].end )
+  const members = referencesOf( inner )
+
+  return members === void 0 ? void 0 : { members, isSet: true }
 }
 
 /**

@@ -4,6 +4,8 @@
 // psets and values through its IfcRelDefinesByProperties. The edited object
 // must read the new value and every other object exactly what it read
 // before, whoever shared what with whom.
+import * as fs from 'fs'
+
 import { describe, expect, test } from '@jest/globals'
 
 import ParsingBuffer from '../parsing/parsing_buffer'
@@ -102,11 +104,29 @@ async function reads(
 
   for (const rel of rels) {
 
-    const pset = rel.RelatingPropertyDefinition
+    const definition = rel.RelatingPropertyDefinition as unknown
+    // IFC4's IFCPROPERTYSETDEFINITIONSET((…)) reads as a wrapper whose
+    // Value is the member list.
+    const members = (definition as { Value?: unknown[] }).Value ?? [definition]
 
-    if (!(pset instanceof IfcPropertySet) && !(pset instanceof Ifc4x3PropertySet)) {
-      continue
+    for (const pset of members) {
+      if (pset instanceof IfcPropertySet || pset instanceof Ifc4x3PropertySet) {
+        await readSet(pset, rel.RelatedObjects as { expressID?: number }[])
+      }
     }
+  }
+
+  return result
+
+  /**
+   * Record what a pset's objects read through it.
+   *
+   * @param pset The pset.
+   * @param objects The rel's objects.
+   */
+  async function readSet(
+      pset: IfcPropertySet | Ifc4x3PropertySet,
+      objects: { expressID?: number }[]): Promise<void> {
 
     const values: Record<string, string> = {}
 
@@ -117,17 +137,16 @@ async function reads(
       values[property.Name] = decoder.decode(args[2] as Uint8Array)
     }
 
-    for (const object of rel.RelatedObjects) {
+    // A list may name an object twice; it reads the set once.
+    for (const id of new Set(objects.map((object) => object.expressID as number))) {
 
-      const psets = result.get(object.expressID as number) ?? {}
+      const psets = result.get(id) ?? {}
 
       expect(psets[pset.Name as string]).toBeUndefined()
       psets[pset.Name as string] = values
-      result.set(object.expressID as number, psets)
+      result.set(id, psets)
     }
   }
-
-  return result
 }
 
 
@@ -346,6 +365,88 @@ describe('IfcPropertyEditor', () => {
     expect(out).toContain(`#13= IFCPROPERTYSINGLEVALUE('Status',$,IFCLABEL('New'),$);`)
     expect(out).toContain(`(#7),#19);`)
     expect((await reads(model)).get(7)?.Pset_WallCommon.Status).toBe(`IFCLABEL('Old')`)
+  })
+
+  describe('IFCPROPERTYSETDEFINITIONSET', () => {
+
+    // data/property_definition_set.ifc: rel #10 relates walls #1, #2 to the
+    // set (#20,#21); #11 relates #1 to #22; #12 relates #3 (listed twice) to
+    // the set (#23,#22,#20).
+    const DEFINITION_SETS = fs.readFileSync('data/property_definition_set.ifc', 'utf8')
+    const DEF_WALLS = [1, 2, 3]
+
+    /**
+     * Expect only `objectID` to read differently, as `change` says.
+     *
+     * @param before Reads before.
+     * @param after Reads after.
+     * @param objectID The edited wall.
+     * @param change Its changed psets.
+     */
+    function expectOnlyWall(
+        before: Map<number, Record<string, Record<string, string>>>,
+        after: Map<number, Record<string, Record<string, string>>>,
+        objectID: number,
+        change: Record<string, Record<string, string>>): void {
+
+      for (const wall of DEF_WALLS) {
+        if (wall !== objectID) {
+          expect(after.get(wall)).toEqual(before.get(wall))
+        }
+      }
+
+      const expected = structuredClone(before.get(objectID) ?? {})
+
+      for (const [pset, values] of Object.entries(change)) {
+        expected[pset] = { ...(expected[pset] ?? {}), ...values }
+      }
+
+      expect(after.get(objectID)).toEqual(expected)
+    }
+
+    test('a pset another object reads through a definition set is copied', async () => {
+
+      const before = await reads(parse(DEFINITION_SETS))
+      const { text, model, result } = await edited((editor) =>
+        editor.setProperty(1, 'Third', 'New', stepTyped('IFCLABEL', 'x')), DEFINITION_SETS)
+
+      // Wall 3 reads #22 through #12's set, so #22 is not wall 1's alone.
+      expect(result).toMatchObject({ kind: 'copied', relation: 11 })
+      expect(text).toContain(`IFCPROPERTYSET('0DefSetFixtureSet00022',$,'Third',$,(#33,#34));`)
+      expectOnlyWall(before, await reads(model), 1, { Third: { New: `IFCLABEL('x')` } })
+    })
+
+    test('a member of a shared definition set is copied with its siblings', async () => {
+
+      const before = await reads(parse(DEFINITION_SETS))
+      const { text, model, result } = await edited((editor) =>
+        editor.setProperty(1, 'First', 'A', stepTyped('IFCLENGTHMEASURE', 2.)), DEFINITION_SETS)
+
+      // Wall 1 leaves #10 and gets its own rel to (copy, #21): it still
+      // reads Second.
+      expect(result.kind).toBe('copied')
+      expect(text).toContain(
+          `#10= IFCRELDEFINESBYPROPERTIES('0DefSetFixtureRel00010',$,$,$,(#2),` +
+          'IFCPROPERTYSETDEFINITIONSET((#20,#21)));')
+      expect(text).toContain(
+          `$,$,$,(#1),IFCPROPERTYSETDEFINITIONSET((#${result.propertySet},#21)));`)
+      expectOnlyWall(before, await reads(model), 1, { First: { A: 'IFCLENGTHMEASURE(2.)' } })
+    })
+
+    test('an object listed twice is one object, and its set member is swapped in place', async () => {
+
+      const before = await reads(parse(DEFINITION_SETS))
+      const { text, model, result } = await edited((editor) =>
+        editor.setProperty(3, 'Third', 'New', stepTyped('IFCLABEL', 'y')), DEFINITION_SETS)
+
+      // #22 is shared with wall 1 (#11); #12's only object is wall 3, so #12
+      // is repointed, keeping its list as written and its other members.
+      expect(result).toMatchObject({ kind: 'copied', relation: 12 })
+      expect(text).toContain(
+          `#12= IFCRELDEFINESBYPROPERTIES('0DefSetFixtureRel00012',$,$,$,(#3,#3),` +
+          `IFCPROPERTYSETDEFINITIONSET((#23,#${result.propertySet},#20)));`)
+      expectOnlyWall(before, await reads(model), 3, { Third: { New: `IFCLABEL('y')` } })
+    })
   })
 
   test('edits it cannot make safely are refused, and change nothing', async () => {
