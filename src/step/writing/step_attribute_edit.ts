@@ -49,19 +49,16 @@ export async function setStepAttributes(
 
   const args: StepArgumentText[] = overlay.replaced.get( expressID )?.slice() ??
     splitStepArguments( await recordBody( model, expressID ) )
-  const fields = reflectedFields( model, typeID )
+  const fields = reflectedFields( model, typeID, args.length )
 
   for ( const [name, value] of Object.entries( values ) ) {
 
     const field = fields.get( name )
 
+    // An inverse attribute, or one past the record's arguments, is not in
+    // `fields` (see reflectedFields).
     if ( field === void 0 || field.offset === void 0 || field.derived ) {
       throw new StepSpliceError( `#${expressID} has no attribute ${name} that can be set` )
-    }
-
-    if ( field.offset >= args.length ) {
-      throw new StepSpliceError(
-          `#${expressID} has ${args.length} arguments; ${name} is argument ${field.offset + 1}` )
     }
 
     const problem = kindMismatch( field.kind, field.rank, field.optional, value )
@@ -77,26 +74,50 @@ export async function setStepAttributes(
 }
 
 /**
- * An entity type's attributes, its supertypes' included, from the schema's
- * reflection (the same walk as `StepEntityBase#fields`, without
+ * An entity type's EXPLICIT attributes, its supertypes' included, from the
+ * schema's reflection (the same walk as `StepEntityBase#fields`, without
  * materialising the entity, which a windowed model would page in).
+ *
+ * The generated reflection lists INVERSE attributes as positional fields
+ * too, with nothing that marks them (`ifc4x3_decode_compat_derive.ts` says
+ * the same): IFC4 IfcProperty.PartOfPset carries `offset: 2`, the offset of
+ * IfcPropertySingleValue.NominalValue. What does tell them apart is how the
+ * generator numbers them: each type's own explicit attributes start where
+ * its supertype's explicit ones end, and its own inverses follow, so they
+ * reach into the offsets its subtypes' explicit attributes take. Walking up
+ * from the record's type, an attribute is explicit only when its offset is
+ * below every offset already taken lower down, the record's own argument
+ * count bounding the type's own.
  *
  * @param model The model.
  * @param typeID The entity type.
+ * @param arity The record's argument count.
  * @return {Map} Attribute name → description.
  */
-function reflectedFields(
+export function reflectedFields(
     model: AnyStepModel,
-    typeID: number ): Map< string, EntityFieldDescription< number > > {
+    typeID: number,
+    arity: number ): Map< string, EntityFieldDescription< number > > {
 
   const fields = new Map< string, EntityFieldDescription< number > >()
   let current: number | undefined = typeID
+  let limit = arity
 
   while ( current !== void 0 ) {
 
     const description: EntityDescription< number > = model.schema.reflection[ current ]
+    let levelStart = limit
 
     for ( const [name, field] of Object.entries( description.fields ) ) {
+
+      const offset = ( field as EntityFieldDescription< number > ).offset
+
+      if ( offset === void 0 || offset >= limit ) {
+        continue
+      }
+
+      levelStart = Math.min( levelStart, offset )
+
       // A subtype's redeclaration (e.g. one made DERIVED) wins over its
       // supertype's, as in `StepEntityBase#fields`.
       if ( !fields.has( name ) ) {
@@ -104,6 +125,7 @@ function reflectedFields(
       }
     }
 
+    limit = levelStart
     current = description.superType
   }
 
@@ -117,7 +139,7 @@ function reflectedFields(
  * @param expressID The record.
  * @return {Promise<Uint8Array>} The span's bytes.
  */
-async function recordBody(
+export async function recordBody(
     model: AnyStepModel,
     expressID: number ): Promise< Uint8Array > {
 

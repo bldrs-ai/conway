@@ -322,6 +322,13 @@ describe('refusals', () => {
         .rejects.toThrow(/needs a string/)
     await expect(setStepAttributes(model, overlay, 6, { RelatedObjects: stepRef(2) }))
         .rejects.toThrow(/needs a list/)
+    // Inverse attributes are not arguments, though the reflection gives them
+    // offsets: IfcProperty.PartOfPset's is NominalValue's, IfcObjectDefinition
+    // .IsDecomposedBy's an IfcWall argument's.
+    await expect(setStepAttributes(model, overlay, 4, { PartOfPset: [stepRef(5)] }))
+        .rejects.toThrow(/no attribute PartOfPset/)
+    await expect(setStepAttributes(model, overlay, 2, { IsDecomposedBy: [stepRef(6)] }))
+        .rejects.toThrow(/no attribute IsDecomposedBy/)
 
     // None of the refused calls left an edit behind.
     expect(overlay.isEmpty).toBe(true)
@@ -428,6 +435,45 @@ describe('files from the corpus', () => {
       expect(text).toBe(source.replace('ENDSEC;\nEND-ISO', `#${id}=APPLICATION_CONTEXT('added');\nENDSEC;\nEND-ISO`))
       expect(parseAP214(text).getElementByExpressID(id)).not.toBe(undefined)
     }
+  })
+})
+
+
+describe('StepEditOverlay appends', () => {
+
+  test('an appended record carries source bytes and can be replaced in place', async () => {
+    const model = parse(FIXTURE)
+    const overlay = overlayFor(model)
+    const first = overlay.allocateExpressID()
+    const second = overlay.append('IfcPropertySingleValue',
+        ['Depth', STEP_NULL, stepTyped('IFCLENGTHMEASURE', 1), STEP_NULL])
+
+    // A string argument copied as the source's bytes, escapes and all.
+    const source = splitStepArguments(encoder.encode(`'Gr\\X2\\00F6\\X0\\e',$);`))
+
+    overlay.appendArgumentsWithID(first, 'ifcPropertySingleValue', [source[0], '$', '$', '$'])
+    overlay.replaceAppendedArguments(second, [`'Depth'`, '$', 'IFCLENGTHMEASURE(2.)', '$'])
+
+    const text = await write(model, overlay)
+
+    expect(text).toContain(
+        // Append order, not id order: #7 was allocated first, appended last.
+        `#8=IFCPROPERTYSINGLEVALUE('Depth',$,IFCLENGTHMEASURE(2.),$);\n` +
+        `#7=IFCPROPERTYSINGLEVALUE('Gr\\X2\\00F6\\X0\\e',$,$,$);\n` +
+        'ENDSEC;')
+    expect((parse(text).getElementByExpressID(7) as IfcPropertySingleValue).Name).toBe('Gr\u00F6e')
+    expect(overlay.appendedRecord(second)?.args[2]).toBe('IFCLENGTHMEASURE(2.)')
+  })
+
+  test('appends it did not allocate, or under a bad name, are refused', () => {
+    const overlay = overlayFor(parse(FIXTURE))
+    const id = overlay.allocateExpressID()
+
+    expect(() => overlay.appendArgumentsWithID(id + 1, 'IFCWALL', [])).toThrow(RangeError)
+    expect(() => overlay.appendArgumentsWithID(id, 'IFC-WALL', [])).toThrow(/Not an entity name/)
+    overlay.appendArgumentsWithID(id, 'IFCWALL', [])
+    expect(() => overlay.appendArgumentsWithID(id, 'IFCWALL', [])).toThrow(/already appended/)
+    expect(() => overlay.replaceAppendedArguments(2, [])).toThrow(/not appended/)
   })
 })
 

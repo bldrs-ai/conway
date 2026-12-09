@@ -1,5 +1,5 @@
 import StepModelBase from '../step_model_base'
-import { StepEditOverlay } from './step_edit_overlay'
+import { StepAppendedRecord, StepEditOverlay } from './step_edit_overlay'
 import { StepLexError, StepToken, lexStep, tokenText } from './step_lexer'
 import { StepRecordShapeError, joinStepArguments } from './step_record_arguments'
 
@@ -65,6 +65,7 @@ export const SPLICE_COPY_CHUNK_BYTES = 4 * 1024 * 1024
 const MAX_GAP_BYTES = 1024 * 1024
 
 const utf8 = new TextEncoder()
+const LINE_FEED = 0x0A
 
 interface Patch {
   /** Start of the bytes replaced. */
@@ -117,9 +118,7 @@ export async function writeStepWithOverlay(
   if ( overlay.appended.length > 0 ) {
 
     const at = await dataSectionEnd( model, recordEnd )
-    const text = overlay.appended.map( ( record ) => `${record.text}\n` ).join( '' )
-
-    patches.push( { from: at, to: at, bytes: utf8.encode( text ) } )
+    patches.push( { from: at, to: at, bytes: appendedBytes( overlay.appended ) } )
   }
 
   patches.sort( ( a, b ) => a.from - b.from || a.to - b.to )
@@ -160,6 +159,38 @@ export async function writeStepWithOverlay(
   await copy( cursor, size )
 
   return written
+}
+
+/**
+ * The appended records as file text, one per line.
+ *
+ * @param records The records.
+ * @return {Uint8Array} Their bytes.
+ */
+function appendedBytes( records: readonly StepAppendedRecord[] ): Uint8Array {
+
+  const parts = records.map( ( record ) => {
+
+    const head = utf8.encode( `#${record.expressID}=${record.typeName}(` )
+    const body = joinStepArguments( record.args )
+    const line = new Uint8Array( head.length + body.length + 1 )
+
+    line.set( head, 0 )
+    line.set( body, head.length )
+    line[ line.length - 1 ] = LINE_FEED
+
+    return line
+  } )
+
+  const out = new Uint8Array( parts.reduce( ( sum, part ) => sum + part.length, 0 ) )
+  let at = 0
+
+  for ( const part of parts ) {
+    out.set( part, at )
+    at += part.length
+  }
+
+  return out
 }
 
 /**
