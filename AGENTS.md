@@ -480,7 +480,7 @@ Check `scripts/` before building tooling — see
 | Debugging one model's geometry; render and diff tooling | [scripts/debug/README.md](scripts/debug/README.md) |
 | What is in `scripts/`, and performance testing | [scripts/README.md](scripts/README.md) |
 | Geometry-quality signals, and which ones Share should surface to users | [design/new/model-diagnostics.md](design/new/model-diagnostics.md) |
-| Regression corpus, digest CSVs, smoke subset vs RC pass | [regression/README.md](regression/README.md), [design/new/step-regression.md](design/new/step-regression.md) |
+| Regression corpus, digest CSVs, smoke subset vs RC pass; every model that doesn't load correctly needs an open corpus issue linked to its engine issue (§"Models that don't load correctly") | [regression/README.md](regression/README.md), [design/new/step-regression.md](design/new/step-regression.md) |
 | CI tiering, cost rationale, rc/re-bless/LFS runbook | [design/new/ci-regression-cost.md](design/new/ci-regression-cost.md) |
 | STEP support: schemas, coverage, known gaps | [design/new/step-support.md](design/new/step-support.md) |
 | Sharing ISO 10303-42 extraction between IFC and STEP: the formats we read and the near ones (IFC2X3/4/4X3, TC1, IFCX, part 28, AP203/214/242, AP209, CIS/2) and what each asks of one extractor, the generated schema-neutral view, units per project vs per context (`core/named_units.ts`, conway-geom's degree conic trims), one-format fixes to port, and `ifc-111` built as its first user (alignment evaluator in core, sectioned solids on `SweepWithReference`) | [design/new/core-extractor.md](design/new/core-extractor.md) |

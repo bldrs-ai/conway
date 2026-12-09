@@ -11,6 +11,15 @@ CI runs the framework at four escalating scopes, so full-corpus cost is paid onc
 3. **Release candidate (`rc-*` tag)** — `rc-regression.yml` runs the batch over the **entire public and private corpora**, goes red on any failure, and opens a baseline PR in each test-models repo. That PR's diff is the release's regression report; merging it blesses the baselines so they track releases exactly.
 4. **Perf** — the headless-three benchmarks also run per `rc-*` tag (`perf-three-*` in `build.yml`); timings from the parallel smoke batch are contended and only a coarse signal.
 
+### Models that don't load correctly
+
+Every corpus model that doesn't load correctly has an **open issue in its corpus repo** ([test-models](https://github.com/bldrs-ai/test-models/issues) or test-models-private), linked to the conway or Share issue that tracks the cause. That covers a `failed.csv` row, a line in `zero_geometry_allowlist.txt`, an `errors.csv` row, and a wrong render seen in the visual diff. The corpus issue is how someone working on a model finds out that it's known and where the fix lives. The engine issue is where the fix gets done.
+
+- **Title** the corpus issue with the model's repo path and a short symptom, e.g. `ifc/thatopen/ifcfiles/ISSUE_171_IfcSurfaceCurveSweptAreaSolid.ifc: parapet, cornices and plinth only partly drawn`. Several models in one directory with one cause can share an issue.
+- **Engine issues are per root cause**, not per model. They list the corpus issues that point at them.
+- **Private models** are never named in a public repo, conway included. Refer to them by shard code (`regression/shards/`) or as "a private-corpus model", and to their corpus issues as `test-models-private#N`.
+- **Recording a known failure goes with the issue.** A `failed.csv` row added by hand so the rc can bless, or a line in `zero_geometry_allowlist.txt`, lands together with the corpus issue and its engine issue, never instead of them. Close the corpus issue when a bless drops the model's row or line.
+
  ### Individual models
 
 Conway can run produce regression dump output, designed to be diffed against the dumps of previous versions. This is done by the individual regression testing console application, which has a manifest digest mode (which produces a CSV hash manifest of all the curve, profile and mesh components of an IFC file) and a verbose mode (produces OBJ files for all the same components in a directory).
