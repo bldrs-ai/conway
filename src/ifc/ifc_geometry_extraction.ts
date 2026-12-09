@@ -7480,11 +7480,31 @@ export class IfcGeometryExtraction {
   }
 
   /**
+   * Push the transforms for a placement chain onto the scene (or the void
+   * scene), outermost ancestor first, reusing any level already built.
    *
-   * @param from
-   * @param isRelVoid
+   * Two malformed chains are recovered rather than thrown, matching
+   * web-ifc and other viewers, which draw the element instead of dropping
+   * it (web-ifc fixtures `malformed-input/cyclic-placement.ifc` and
+   * `missing-placement.ifc`):
+   * - A PlacementRelTo cycle stops at the first repeated placement, as if
+   *   that link were absent. Without the guard the recursion overflows
+   *   the stack and the product is lost.
+   * - A RelativePlacement that refers to a record not in the index adds
+   *   no transform at that level, so the element sits at its parent's
+   *   placement. Only in lenient mode (`model.nullOnErrors`): the strict
+   *   prefix path (`extractPlacementStrict_`) turns nullOnErrors off and
+   *   must still see the throw, so it can defer the product until the
+   *   record is parsed.
+   *
+   * @param from The placement to extract.
+   * @param isRelVoid True to build into the void scene.
+   * @param visiting Placements already on this chain (cycle guard).
    */
-  extractPlacement(from: IfcObjectPlacement, isRelVoid: boolean = false) {
+  extractPlacement(
+      from: IfcObjectPlacement,
+      isRelVoid: boolean = false,
+      visiting?: Set<number>) {
 
     let result: IfcSceneTransform | undefined
     if (!isRelVoid) {
@@ -7506,14 +7526,40 @@ export class IfcGeometryExtraction {
 
     if (from instanceof IfcLocalPlacement) {
 
+      const chain = visiting ?? new Set<number>()
+
+      chain.add(from.localID)
+
       const relativeTo = from.PlacementRelTo
 
-      if (relativeTo !== null) {
+      if (relativeTo !== null && !chain.has(relativeTo.localID)) {
 
-        this.extractPlacement(relativeTo, isRelVoid)
+        this.extractPlacement(relativeTo, isRelVoid, chain)
       }
 
-      const relativePlacement = from.RelativePlacement
+      let relativePlacement: IfcLocalPlacement['RelativePlacement'] | null
+
+      try {
+
+        relativePlacement = from.RelativePlacement
+      } catch (error) {
+
+        // Only a reference to a record that isn't in the index is malformed
+        // input. A residency or store-read failure on a windowed source
+        // (StepBufferNotResidentError, StepSourceReadError) says nothing
+        // about the placement: falling back there would draw a valid
+        // product at its parent's frame, so those reach the per-product
+        // handler as before.
+        if (!this.model.nullOnErrors || !(error instanceof DanglingReferenceError)) {
+          throw error
+        }
+
+        Logger.warning(
+            `Placement #${from.expressID}: RelativePlacement ` +
+            `could not be read (${(error as Error)?.message}); using its parent's placement`)
+
+        relativePlacement = null
+      }
 
       if (relativePlacement instanceof IfcAxis2Placement3D) {
 
