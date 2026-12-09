@@ -1478,6 +1478,19 @@ implementation a later arc):
   construction since STEP records are independent lines. Full-fidelity
   round-trip of *unmodified* regions is trivially exact — they're the
   original bytes.
+- **As built (slice 1, 2026-12):** `src/step/writing/`. A
+  `StepEditOverlay` holds removals, replaced argument lists and appended
+  records (ids from `maxIndexedExpressID + 1`); `writeStepWithOverlay`
+  streams source ∘ overlay to a sink through `StepModelBase#readSourceSpan`,
+  so a windowed model writes without a second copy. A replaced record keeps
+  its `#id=NAME(` prefix and swaps only its indexed span (the arguments
+  through `;`); a removal cuts `#` through `;` and its line; appends go before
+  the last DATA section's `ENDSEC`. `setStepAttributes` re-encodes only the
+  named attributes and copies the other arguments as their source bytes.
+  Schema-agnostic (IFC and AP214); complex records are copied, never edited.
+  `ifc/ifc_global_id.ts` mints GlobalIds. Next: property-set copy-on-write
+  (a shared `IfcRelDefinesByProperties`), then placements and new products
+  (Share `design/new/create-engine.md` §B2 slices 2–4).
 
 ## Non-goals
 

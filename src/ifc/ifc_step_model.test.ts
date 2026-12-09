@@ -135,7 +135,9 @@ function extractInvalidUnicodePoint() {
 
   const propertyName = ifcPropertySingleValue.Name
 
-  if ( propertyName !== 'Gr<invalid unicode>') {
+  // A two-character \X2\ run (Part 21 allows any number of 4-digit groups).
+  // Until the reader read runs, this pinned 'Gr<invalid unicode>'.
+  if ( propertyName !== 'Größe Wandloch') {
     return false
   }
 
