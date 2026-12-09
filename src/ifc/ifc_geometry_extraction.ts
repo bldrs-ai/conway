@@ -63,6 +63,12 @@ import { CanonicalMaterial, ColorRGBA, exponentToRoughness } from '../core/canon
 import { CanonicalMesh, CanonicalMeshType } from '../core/canonical_mesh'
 import { freeBSplineSurfaceVectors } from '../core/free_bspline_surface'
 import { CanonicalProfile } from '../core/canonical_profile'
+import {
+  NamedUnitView,
+  conicParameterToDegrees,
+  planeAngleToRadians,
+  siBaseUnitsPerUnit,
+} from '../core/named_units'
 import { unitDirection } from '../core/unit_direction'
 import {
   ParameterKnot,
@@ -755,28 +761,6 @@ export class IfcGeometryExtraction {
    */
   getLinearScalingFactor(): number {
     return this.linearScalingFactor
-  }
-
-  /**
-   * A conic's trim parameter in the degrees conway-geom's circle and
-   * ellipse samplers take.
-   *
-   * @param value The parameter in the project's plane angle unit.
-   * @return {number} Degrees, or the value as is when no unit is declared.
-   */
-  private conicParameterToDegrees(value: number): number {
-    const radiansPerUnit = this.planeAngleRadiansPerUnit
-    // eslint-disable-next-line no-magic-numbers
-    return radiansPerUnit === void 0 ? value : (value * radiansPerUnit * 180) / Math.PI
-  }
-
-  /**
-   * @param value An angle in the project's plane angle unit.
-   * @return {number} Radians, or the value as is when no unit is declared.
-   */
-  private planeAngleToRadians(value: number): number {
-    const radiansPerUnit = this.planeAngleRadiansPerUnit
-    return radiansPerUnit === void 0 ? value : value * radiansPerUnit
   }
 
   /**
@@ -3242,7 +3226,7 @@ export class IfcGeometryExtraction {
 
     let axis2PlacementTransform: any | undefined = (void 0)
 
-    const angle = this.planeAngleToRadians(from.Angle)
+    const angle = planeAngleToRadians(from.Angle, this.planeAngleRadiansPerUnit)
     const axis = from.Axis
 
      const axisPosition = {
@@ -4731,8 +4715,8 @@ export class IfcGeometryExtraction {
     // A conic's parameter is an angle in the project's plane angle unit;
     // conway-geom's samplers take degrees.
     if (basisCurve instanceof IfcCircle || basisCurve instanceof IfcEllipse) {
-      paramsGetIfcTrimmedCurve.trim1Double = this.conicParameterToDegrees(trim1Double)
-      paramsGetIfcTrimmedCurve.trim2Double = this.conicParameterToDegrees(trim2Double)
+      paramsGetIfcTrimmedCurve.trim1Double = conicParameterToDegrees(trim1Double, this.planeAngleRadiansPerUnit)
+      paramsGetIfcTrimmedCurve.trim2Double = conicParameterToDegrees(trim2Double, this.planeAngleRadiansPerUnit)
     }
 
     if (basisCurve instanceof IfcCircle) {
@@ -7905,33 +7889,34 @@ export class IfcGeometryExtraction {
 
         if (unitType === IfcUnitEnum.PLANEANGLEUNIT &&
           unitName === IfcSIUnitName.RADIAN) {
-          this.planeAngleRadiansPerUnit = 1
+          this.planeAngleRadiansPerUnit = siBaseUnitsPerUnit(this.namedUnitView_(unit)!)
           continue
         }
 
-        if (unitPrefix === null) {
+        if (unitType === IfcUnitEnum.LENGTHUNIT && unitName === IfcSIUnitName.METRE) {
+          const metres = siBaseUnitsPerUnit({
+            kind: 'si',
+            prefix: unitPrefix === null ? null : IfcSIPrefix[unitPrefix],
+          })
+          if (metres !== void 0) {
+            this.linearScalingFactor *= metres
+          }
           continue
-        }
-
-        const unitPrefixVal = this.convertPrefix(unitPrefix)
-        if (unitType === IfcUnitEnum.LENGTHUNIT &&
-          unitName === IfcSIUnitName.METRE &&
-          unitPrefixVal !== null) {
-          this.linearScalingFactor *= unitPrefixVal
-          continue
-        } else {
-          // Logger.info("linear scaling factor not set for IfcSIUnit")
         }
       } else if (unit instanceof IfcConversionBasedUnit) {
-        // A DEGREE (or GRAD) unit is a conversion-based plane angle whose
-        // factor is in radians: IFCMEASUREWITHUNIT(IFCPLANEANGLEMEASURE(
-        // 0.0174532925...), <SI radian>).
+        // A DEGREE is a conversion-based plane angle whose factor is in
+        // radians: IFCMEASUREWITHUNIT(IFCPLANEANGLEMEASURE(0.0174532925...),
+        // <SI radian>). A FOOT is a conversion-based length whose factor is
+        // in its base unit: IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(0.3048),
+        // <SI metre>), or 304.8 against a millimetre. Both are read by
+        // core/named_units.ts, the same arithmetic the STEP path uses.
         try {
-          if (unit.UnitType === IfcUnitEnum.PLANEANGLEUNIT) {
-            const factor = (unit.ConversionFactor.ValueComponent as unknown as
-              { Value: unknown }).Value
-            if (typeof factor === 'number' && Number.isFinite(factor) && factor > 0) {
-              this.planeAngleRadiansPerUnit = factor
+          const size = siBaseUnitsPerUnit(this.namedUnitView_(unit)!)
+          if (size !== void 0) {
+            if (unit.UnitType === IfcUnitEnum.PLANEANGLEUNIT) {
+              this.planeAngleRadiansPerUnit = size
+            } else if (unit.UnitType === IfcUnitEnum.LENGTHUNIT) {
+              this.linearScalingFactor *= size
             }
           }
         } catch (ex) {
@@ -7939,19 +7924,43 @@ export class IfcGeometryExtraction {
             throw ex
           }
           Logger.error(
-              'Skipping an IfcConversionBasedUnit whose plane angle factor could not be read',
+              'Skipping an IfcConversionBasedUnit whose factor could not be read',
               unit.expressID,
               DATA_DEFECT)
         }
-        // TODO: Linear scaling factor for IfcConversionBasedUnit
-        /* const unitType = unit.UnitType
-        unit.ConversionFactor.UnitComponent
-        unit.Dimensions
-        Logger.info("unit.Name: " + unit.Name)*/
       }
     }
   }
  
+
+  /**
+   * A named unit as core/named_units.ts reads it (the STEP path adapts its
+   * own unit classes to the same view).
+   *
+   * @param unit The unit.
+   * @return {NamedUnitView | undefined} The view, or undefined for a unit
+   * kind that has no size here (a context-dependent unit).
+   */
+  private namedUnitView_(unit: IfcNamedUnit): NamedUnitView | undefined {
+
+    if (unit instanceof IfcSIUnit) {
+      const prefix = unit.Prefix
+      return { kind: 'si', prefix: prefix === null ? null : IfcSIPrefix[prefix] }
+    }
+
+    if (unit instanceof IfcConversionBasedUnit) {
+      const conversion = unit.ConversionFactor
+      const factor = (conversion.ValueComponent as unknown as { Value: unknown }).Value
+      const base = conversion.UnitComponent
+      return {
+        kind: 'conversion',
+        factor: typeof factor === 'number' ? factor : NaN,
+        base: base instanceof IfcNamedUnit ? this.namedUnitView_(base) : void 0,
+      }
+    }
+
+    return
+  }
 
   /**
    * Read a project's IfcUnitAssignment.Units, keeping every element that

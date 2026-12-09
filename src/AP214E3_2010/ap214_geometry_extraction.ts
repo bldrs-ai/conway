@@ -155,6 +155,7 @@ import {
   vertex,
   vertex_point,
   view_volume,
+  plane_angle_unit,
 } from './AP214E3_2010_gen'
 import EntityTypesAP214 from './AP214E3_2010_gen/entity_types_ap214.gen'
 import {
@@ -167,6 +168,12 @@ import {
 import { AP214DemandUnitCost } from './ap214_demand_unit_cost'
 import { AP214MaterialCache } from './ap214_material_cache'
 import AP214ModelCurves from './ap214_model_curves'
+import {
+  NamedUnitView,
+  conicParameterToDegrees,
+  planeAngleToRadians,
+  siBaseUnitsPerUnit,
+} from '../core/named_units'
 import { AP214ProductShapeMap } from './ap214_product_shape_map'
 import {
   AP214ProductStructureExtraction,
@@ -717,6 +724,10 @@ export class AP214GeometryExtraction {
  // private readonly 
 
   private linearScalingFactor: number
+
+  // Radians per plane angle unit, read on first use (planeAngleRadiansPerUnit).
+  private planeAngleRadiansPerUnit_: number | undefined
+  private planeAngleUnitRead_ = false
 
   private circleSegments: number = 12
 
@@ -3140,11 +3151,11 @@ export class AP214GeometryExtraction {
    * same surface the face it bounds is triangulated on. It differs in one
    * deliberate way, on the cone's sign - see that arm.
    *
-   * Angular parameters are radians taken straight from the file. Conway
-   * applies no plane-angle unit conversion anywhere on the STEP path -
-   * conical_surface.semi_angle reaches conway-geom raw in
-   * extractConicalSurface - so a degree-unit export is wrong here in exactly
-   * the same way, and consistently so.
+   * Angular parameters are radians. conical_surface.semi_angle is read in
+   * the model's plane angle unit (planeAngleRadiansPerUnit, shared with IFC
+   * through core/named_units.ts) and converted to radians both here and in
+   * extractConicalSurface, so a degree-unit export lands on the same cone
+   * the face is triangulated on.
    *
    * @param from The basis surface.
    * @return {SurfaceParameterization | undefined} The parameterization, or
@@ -3190,7 +3201,7 @@ export class AP214GeometryExtraction {
       // taper's magnitude, whereas the 2D curve here was authored against the
       // spec's parameterization, where the radius grows with v by the SIGNED
       // taper and a narrowing cone runs the other way.
-      const taper = Math.tan( from.semi_angle )
+      const taper = Math.tan( planeAngleToRadians( from.semi_angle, this.planeAngleRadiansPerUnit ) )
 
       return {
         position: from.position,
@@ -3910,6 +3921,14 @@ export class AP214GeometryExtraction {
           break
         }
       }
+    }
+
+    // conway-geom's conic samplers read trim parameters as degrees; the file
+    // writes them in its plane angle unit. Converting here is the fix the
+    // IFC path got in ifc-121, through the same core/named_units.ts.
+    if ( from.basis_curve instanceof circle || from.basis_curve instanceof ellipse ) {
+      trim1Double = conicParameterToDegrees( trim1Double, this.planeAngleRadiansPerUnit )
+      trim2Double = conicParameterToDegrees( trim2Double, this.planeAngleRadiansPerUnit )
     }
 
     const paramsGetAP214TrimmedCurve: ParamsGetIfcTrimmedCurve = {
@@ -5847,7 +5866,11 @@ export class AP214GeometryExtraction {
 
     this.setSurfaceTransformation_(
         nativeSurface, this.getAxis2Placement3D(transform, location.expressID))
-    nativeSurface.cone = { active: true, radius: from.radius, semiAngle: from.semi_angle }
+    nativeSurface.cone = {
+      active: true,
+      radius: from.radius,
+      semiAngle: planeAngleToRadians( from.semi_angle, this.planeAngleRadiansPerUnit ),
+    }
   }
 
   /**
@@ -6646,37 +6669,118 @@ export class AP214GeometryExtraction {
 
   convertToMetres( fromUnit: length_unit ): number | undefined {
 
-    const conversionUnit = fromUnit.findVariant( conversion_based_unit )
+    const view = this.namedUnitView_( fromUnit, length_unit )
 
-    if ( conversionUnit !== void 0 ) {
+    return view === void 0 ? void 0 : siBaseUnitsPerUnit( view )
+  }
 
-      const baseUnit = conversionUnit.conversion_factor.unit_component.findVariant( length_unit )
-     
-      if ( baseUnit === void 0 ) {
-      
-        return
+  /**
+   * A Part 41 named unit as core/named_units.ts reads it (the IFC path
+   * adapts IfcSIUnit / IfcConversionBasedUnit to the same view).
+   *
+   * @param unit The unit (a length or plane angle unit, simple or complex).
+   * @param quantity The unit class a conversion's base is looked up as.
+   * @param depth Recursion guard for conversion chains.
+   * @return {NamedUnitView | undefined} The view, or undefined for a unit
+   * that is neither SI nor conversion based.
+   */
+  private namedUnitView_(
+      unit: length_unit | plane_angle_unit,
+      quantity: typeof length_unit | typeof plane_angle_unit,
+      depth: number = 0 ): NamedUnitView | undefined {
+
+    const conversion = unit.findVariant( conversion_based_unit )
+
+    if ( conversion !== void 0 ) {
+
+      const factor =
+        ( conversion.conversion_factor.value_component as unknown as { Value: unknown } ).Value
+      const base = conversion.conversion_factor.unit_component.findVariant( quantity ) as
+        length_unit | plane_angle_unit | undefined
+      // eslint-disable-next-line no-magic-numbers
+      const maxDepth = 8
+
+      return {
+        kind: 'conversion',
+        factor: typeof factor === 'number' ? factor : NaN,
+        base: base !== void 0 && depth < maxDepth ?
+          this.namedUnitView_( base, quantity, depth + 1 ) : void 0,
       }
-
-      const baseUnitMetres = this.convertToMetres( baseUnit )
-
-      if ( baseUnitMetres === void 0 ) {
-      
-        return
-      }
-
-      const factor = ( conversionUnit.conversion_factor.value_component as length_measure ).Value
-
-      return factor * baseUnitMetres
     }
 
-    const siUnit = fromUnit.findVariant( si_unit )
+    const si = unit.findVariant( si_unit )
 
-    if ( siUnit === void 0 ) {
-
+    if ( si === void 0 ) {
       return
     }
 
-    return this.convertPrefix( siUnit.prefix )
+    const prefix = si.prefix
+
+    return { kind: 'si', prefix: prefix === null || prefix === void 0 ? null : si_prefix[ prefix ] }
+  }
+
+  /**
+   * Radians per the model's plane angle unit, or undefined when no context
+   * declares one (angles then pass as they always did).
+   *
+   * STEP declares units per representation context, unlike IFC's one
+   * project assignment. Every context of a real file declares the same
+   * plane angle unit, so the first one read stands for the model; a file
+   * whose contexts disagree is logged, since its angles would need reading
+   * per representation.
+   *
+   * @return {number | undefined} The unit's size in radians.
+   */
+  private get planeAngleRadiansPerUnit(): number | undefined {
+
+    if ( this.planeAngleUnitRead_ ) {
+      return this.planeAngleRadiansPerUnit_
+    }
+
+    this.planeAngleUnitRead_ = true
+
+    for ( const context of this.model.types( global_unit_assigned_context ) ) {
+
+      let units
+
+      // A unit context is a complex instance; types() can yield its root
+      // (e.g. the geometric_representation_context part), so take the
+      // variant before reading units, as the per-shape reads above do.
+      try {
+        units = context.findVariant( global_unit_assigned_context )?.units
+      } catch {
+        continue
+      }
+
+      for ( const unit of units ?? [] ) {
+
+        const angleUnit = unit.findVariant( plane_angle_unit )
+
+        if ( angleUnit === void 0 ) {
+          continue
+        }
+
+        const view = this.namedUnitView_( angleUnit, plane_angle_unit )
+        const size = view === void 0 ? void 0 : siBaseUnitsPerUnit( view )
+
+        if ( size === void 0 ) {
+          continue
+        }
+
+        if ( this.planeAngleRadiansPerUnit_ === void 0 ) {
+          this.planeAngleRadiansPerUnit_ = size
+        } else if ( Math.abs( this.planeAngleRadiansPerUnit_ - size ) >
+                    // eslint-disable-next-line no-magic-numbers
+                    1e-12 * size ) {
+          Logger.warning(
+              'Representation contexts declare different plane angle units; ' +
+              `angles are read in the first (${this.planeAngleRadiansPerUnit_} rad)` )
+          return this.planeAngleRadiansPerUnit_
+        }
+      }
+    }
+
+    return this.planeAngleRadiansPerUnit_
   }
 
   lengthUnitConversionRatio( fromUnit: length_unit, toUnit: length_unit ): number | undefined {

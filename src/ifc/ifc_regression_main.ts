@@ -444,6 +444,24 @@ function doWork() {
             default: false,
           })
 
+          yargs2.option('prism-openings', {
+
+            describe:
+              'Cut openings through prism hosts in 2D (conway-geom prism_openings.h); ' +
+              '--no-prism-openings sends every opening to the mesh kernel, for A/B runs',
+            type: 'boolean',
+            default: true,
+          })
+
+          yargs2.option('manifold-booleans', {
+
+            describe:
+              'Experimental: compute booleans with Manifold where it accepts the operands, ' +
+              'and print how many it answered and refused (conway-geom manifold_boolean.h)',
+            type: 'boolean',
+            default: false,
+          })
+
           yargs2.positional('filename', { describe: 'IFC File Paths', type: 'string' })
           yargs2.positional('output', { describe: 'Output path', type: 'string' })
 
@@ -467,6 +485,12 @@ function doWork() {
               (argv['boolean-diagnostics'] as boolean | undefined) ?? false
 
           conwayGeom.setBooleanDiagnostics( booleanDiagnostics )
+          conwayGeom.setPrismOpeningFastPath(
+              (argv['prism-openings'] as boolean | undefined) ?? true )
+
+          const manifoldBooleans = (argv['manifold-booleans'] as boolean | undefined) ?? false
+
+          conwayGeom.setManifoldBooleans( manifoldBooleans )
 
           // Settled pre-load baseline for the retention columns (conway#554).
           // Here rather than at process start: `main()` has already brought
@@ -698,7 +722,26 @@ function doWork() {
           // CONWAY_ALLOC_TELEMETRY (see conway-geom structures/alloc_telemetry.h).
           conwayGeom.dumpAllocTelemetry(path.basename(ifcFile))
 
+          if ( manifoldBooleans ) {
+
+            const counts = conwayGeom.takeManifoldBooleanCounts()
+
+            console.log(
+                counts === void 0 ?
+                  '[manifold-booleans] not available in this wasm build' :
+                  `[manifold-booleans] ${path.basename(ifcFile)}: ` +
+                  `used=${counts.used} refused=${counts.refused}`)
+          }
+
           if ( booleanDiagnostics ) {
+
+            const prism = conwayGeom.takePrismOpeningCounts()
+
+            if ( prism !== void 0 ) {
+              console.log(
+                  `[prism-openings] ${path.basename(ifcFile)}: ` +
+                  `hosts=${prism.hosts} openings=${prism.openings}`)
+            }
 
             const totals = conwayGeom.takeBooleanDiagnostics()
 

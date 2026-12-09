@@ -99,7 +99,8 @@ Found on 2026-12-08, by reading the kernel and running web-ifc's boolean fixture
 - The operator of an `IfcBooleanResult` is dropped at the wasm boundary, so `UNION` and `INTERSECTION` are computed as `DIFFERENCE` (geom#228).
 - The mesher's retry after an intersecting-constraint error tests the second edge against the wrong points (geom#229).
 - A boolean result is not checked for open edges, so an open result is returned like a closed one. A check is the precondition for any reserve below, and for counting open chains on the corpus. The check landed in geom#231 (`--boolean-diagnostics`), and the 16 boolean fixtures are gated on it in `coverage-1` (`regression/boolean_closure.csv`, `regression/shards/README.md` §"Boolean closure gate"). At the gate's first run, 4 of the 14 `boolean-robustness` wall openings came back open from closed operands (`wall-openings-1170`, `-2892`, `-3396`, `-3926`), and `deep-faceted-difference` had 17 of its 19 compositions open on input. The four were closed on 2026-12-09 (conway-geom#232, `runCsg`): a difference that comes back open from closed operands is retried once with the cutter grown by 1e-6 about its centre, and the retry is kept only if it is closed. In each of the four, the openings lie within about 1e-8 of their size from holes the wall already models, which the zero-tolerance kernel resolved as slivers it could not mesh. Extents still match web-ifc, and `kernel_open` is 0 across the 16 fixtures. The open-input chains (`deep-faceted-difference`, `noisy-face-opening`) are untouched: the retry needs closed operands.
-- Manifold is linked but never called. `operations/manifold_utils.h` holds CDT tessellation.
+- Manifold was linked but never called (`operations/manifold_utils.h` holds CDT tessellation). It is now callable as an experiment, off by default (conway-geom#232, `operations/manifold_boolean.h`, `--manifold-booleans`): a non-halfspace operation is tried in Manifold first and falls back to the in-house kernel when Manifold refuses an operand. Over the 50 public IFC files in `coverage-1` and `coverage-2` on 2026-12-09 it was used 94 times and refused twice (`bath-csg-solid`, `noisy-face-opening`, both non-manifold input). Closure matched the in-house kernel on every file but AC20-FZK-Haus, where Manifold closed the 2 compositions the kernel leaves open. But on MB-Khaya it corrupted the wasm heap ("memory access out of bounds" at #5232) and then stalled with no CPU use until killed. The operands are narrowed to float on the way in, which drops geometry far from the origin below precision; whether that or Manifold's threading inside the pool caused the fault is not known yet. Not fit to enable until MB-Khaya runs clean.
+- A 2D fast path for openings through prism hosts (conway-geom#232, `operations/prism_openings.h`, on by default, `--no-prism-openings` to turn off): an opening that is a prism along the host's own prism axis, spanning its whole depth, inside its outline and clear of its edges and of the other openings, is cut as a hole in the host's caps plus walls. That is exact and needs no 3D boolean; anything else goes to the kernel. On the 50 public files it fired on 3 models (7 hosts in House Aarburg, 1 each in AC20-FZK-Haus and MB-Khaya), with identical closure totals, geometry time within noise, and per-product volume equal to 1e-6. Why it fires so rarely on that set has not been broken down by refusal reason yet; that, and a run over the private headline shards, come next.
 
 Reserve kernels, kept in the toolkit and not scheduled. Either would run only on a chain the check finds open:
 
@@ -373,7 +374,11 @@ Candidates, cheapest first:
 | Sharded geometry for STEP | Unknown: whether STEP can shard by assembly occurrence is unanswered | Parallel extraction for STEP |
 
 The large step and `ifc-111` are the same decision: IFC4X3 can be built as a third copy or as
-the first user of the shared extractor.
+the first user of the shared extractor. [design/new/core-extractor.md](new/core-extractor.md) recommends the second,
+built one entity family at a time, and says what the view has to absorb for every format we read
+and the near ones. Its first slice, plane angle and conversion-based units in
+`core/named_units.ts`, fixed a conic trim bug on the STEP side (radian quarter arcs came out about
+1.6° long) and conversion-based lengths on the IFC side (a FOOT model read as metres).
 
 Differences that stay, each from the specs:
 
