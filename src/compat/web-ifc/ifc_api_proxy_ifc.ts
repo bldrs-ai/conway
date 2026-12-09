@@ -47,6 +47,7 @@ import {
   selectIfcSchemaKindForHeader,
 } from '../../ifc/ifc_schema_selection'
 import {
+  applyIfc4x3CompatDecoding,
   buildIfc4x3CompatIndexAsync,
   Ifc4x3CompatIndex,
   Ifc4x3IneligibleError,
@@ -1544,7 +1545,7 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
     const model = new IfcStepModel(data, columns)
 
     if ( compatIndex !== void 0 ) {
-      model.setFieldMasks( compatIndex.fieldMasks )
+      applyIfc4x3CompatDecoding( model, compatIndex )
     } else {
       model.indexedSourceHash = await hashingSource?.finishAsync()
       model.indexedSourceHashAlgorithm = hashingSource !== void 0 ?
@@ -2165,7 +2166,7 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
     const model = new IfcStepModel( void 0, columns, provider )
 
     if ( compatIndex !== void 0 ) {
-      model.setFieldMasks( compatIndex.fieldMasks )
+      applyIfc4x3CompatDecoding( model, compatIndex )
     } else {
       model.indexedSourceHash = await hashingSource?.finishAsync()
       model.indexedSourceHashAlgorithm = hashingSource !== void 0 ?

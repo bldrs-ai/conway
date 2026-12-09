@@ -12,7 +12,9 @@ import EntityTypesIfcSearch from './ifc4_gen/entity_types_search.gen'
 import DECODE_COMPAT from './ifc4x3_ifc4_compat_gen/decode_compat.gen'
 import {
   IFC4_ONLY_KEYWORDS_ALLOWED_IN_IFC4X3,
+  IFC4X3_SHARED_OVERRIDES,
   IFC4X3_TO_IFC4_TRANSLATIONS,
+  Ifc4x3SharedOverride,
   Ifc4x3Translation,
 } from './ifc4x3_ifc4_translation'
 import { selectIfcSchemaKindForHeader } from './ifc_schema_selection'
@@ -38,7 +40,11 @@ import IfcStepModel from './ifc_step_model'
  *     inline values are refused;
  *  3. an unknown INLINE keyword (e.g. `IFCROADPARTTYPEENUM(.ROADSEGMENT.)`)
  *     that sits inside a translated record at an attribute position the
- *     mask hides. Anywhere else, an unknown keyword refuses the file.
+ *     mask hides. Anywhere else, an unknown keyword refuses the file;
+ *  4. a shared keyword with a layout override (IFC4X3_SHARED_OVERRIDES),
+ *     used as the keyword of a simple top-level record whose overridden
+ *     fields pass {@link checkParameterValueField}. Such a keyword inside a
+ *     complex instance refuses the file.
  *
  * WHY THE WHOLE FILE IS INDEXED PRIVATELY FIRST. Eligibility needs the
  * file's full keyword set, and the header alone does not give it.
@@ -105,6 +111,27 @@ const TRANSLATION_TARGET_IDS = new Map< string, EntityTypesIfc >(
 
       return [ source, target ]
     } ) )
+
+const SHARED_OVERRIDES = new Map< EntityTypesIfc, Ifc4x3SharedOverride >(
+    Object.entries( IFC4X3_SHARED_OVERRIDES ).map( ( [ keyword, override ] ) => {
+
+      const typeID = EntityTypesIfc[ keyword as keyof typeof EntityTypesIfc ]
+
+      if ( typeID === void 0 ) {
+        throw new Error( `Shared override ${keyword} is not an IFC4 type` )
+      }
+
+      return [ typeID, override ]
+    } ) )
+
+/**
+ * The typed-value fields a compat model reads through their wrapper
+ * (StepModelBase.setTypedValueFields), by IFC4 type.
+ */
+const TYPED_VALUE_FIELDS = new Map< EntityTypesIfc, readonly number[] >(
+    [ ...SHARED_OVERRIDES ]
+        .filter( ( [ , override ] ) => override.parameterValueFields !== void 0 )
+        .map( ( [ typeID, override ] ) => [ typeID, override.parameterValueFields! ] ) )
 
 const ALLOWED_IFC4_KEYWORDS = new Set< string >( [
   ...DECODE_COMPAT.compatible,
@@ -174,6 +201,107 @@ function attributeIndexAt( buffer: Uint8Array, from: number, at: number ): numbe
 }
 
 
+/**
+ * The bytes of top-level attribute `index` of a record whose attributes
+ * start at `from`, trimmed of surrounding whitespace, under the same
+ * comment and string rules as {@link attributeIndexAt}.
+ *
+ * @param buffer The record's bytes.
+ * @param from Start of the first attribute.
+ * @param end End of the record (past its closing parenthesis).
+ * @param index The attribute to find.
+ * @return {string | undefined} The attribute's text, or undefined if the
+ * record has fewer attributes.
+ */
+function attributeText(
+    buffer: Uint8Array, from: number, end: number, index: number ): string | undefined {
+
+  let depth = 0
+  let at = 0
+  let inString = false
+  let start = at === index ? from : -1
+
+  for ( let cursor = from; cursor < end; ++cursor ) {
+
+    const byte = buffer[ cursor ]
+
+    if ( !inString && byte === SLASH && buffer[ cursor + 1 ] === STAR ) {
+
+      cursor += 2
+
+      while ( cursor + 1 < end &&
+        !( buffer[ cursor ] === STAR && buffer[ cursor + 1 ] === SLASH ) ) {
+        ++cursor
+      }
+
+      ++cursor
+      continue
+    }
+
+    if ( byte === QUOTE ) {
+      inString = !inString
+    } else if ( !inString ) {
+      if ( byte === OPEN_PAREN ) {
+        ++depth
+      } else if ( ( byte === COMMA && depth === 0 ) || ( byte === CLOSE_PAREN && depth === 0 ) ) {
+
+        if ( start >= 0 ) {
+          return ASCII.decode( buffer.subarray( start, cursor ) ).trim()
+        }
+
+        if ( byte === CLOSE_PAREN ) {
+          return void 0
+        }
+
+        if ( ++at === index ) {
+          start = cursor + 1
+        }
+      } else if ( byte === CLOSE_PAREN ) {
+        --depth
+      }
+    }
+  }
+
+  return void 0
+}
+
+
+// A bare REAL, which IFC4 reads as it is, or an IfcParameterValue written
+// typed as ADD2's IfcCurveMeasureSelect requires, which the model unwraps
+// (StepModelBase.setTypedValueFields). Nothing between the wrapper's
+// parenthesis and the number: the unwrapped cursor must land on the number.
+const BARE_REAL = /^[+-]?[0-9][0-9.]*(E[+-]?[0-9]+)?$/i
+const TYPED_PARAMETER_VALUE = /^IFCPARAMETERVALUE\([+-]?[0-9][0-9.]*(E[+-]?[0-9]+)?\)$/i
+
+
+/**
+ * Why an overridden IfcParameterValue field cannot be decoded as IFC4's
+ * REAL, or undefined when it can.
+ *
+ * @param text The field's text (see {@link attributeText}).
+ * @return {string | undefined} The reason, if any.
+ */
+function checkParameterValueField( text: string | undefined ): string | undefined {
+
+  if ( text === void 0 ) {
+    return 'is missing'
+  }
+
+  if ( text === '$' || BARE_REAL.test( text ) || TYPED_PARAMETER_VALUE.test( text ) ) {
+    return void 0
+  }
+
+  // IFCLENGTHMEASURE is the select's other member: a distance along the
+  // directrix, which IFC4's curve parameter cannot express (see
+  // Ifc4x3SharedOverride.parameterValueFields).
+  const keyword = /^[A-Z][A-Z0-9_]*/i.exec( text )?.[ 0 ]
+
+  return keyword !== void 0 ?
+    `is ${keyword.toUpperCase()}, not an IfcParameterValue` :
+    'is not an IfcParameterValue'
+}
+
+
 /** A keyword lookup IFC4 could not resolve (or resolved by translation). */
 interface PendingLookup {
   buffer: Uint8Array
@@ -181,6 +309,9 @@ interface PendingLookup {
   end: number
   name: string
   translation?: Ifc4x3Translation
+
+  /** Set for a known IFC4 keyword with a layout override. */
+  override?: Ifc4x3SharedOverride
 }
 
 
@@ -232,7 +363,18 @@ class Ifc4x3EligibilityCollector {
       const known = EntityTypesIfcSearch.get( buffer, start, stop )
 
       if ( known !== void 0 ) {
+
         this.seen_[ known ] = 1
+
+        const override = SHARED_OVERRIDES.get( known )
+
+        // Kept for attribution like an unknown keyword: an overridden
+        // keyword is admitted per record, once its fields are checked.
+        if ( override !== void 0 ) {
+          this.pending_.push( {
+            buffer, start, end: stop, name: EntityTypesIfc[ known ], override } )
+        }
+
         return known
       }
 
@@ -293,6 +435,8 @@ class Ifc4x3EligibilityCollector {
     if ( own !== void 0 ) {
       if ( translation !== void 0 ) {
         this.fieldMasks.set( expressID, translation.decodedPrefix )
+      } else if ( own.override !== void 0 && typeID !== 0 ) {
+        this.admitOverride( expressID, own, buffer, byteOffset, byteOffset + byteLength )
       } else {
         this.refuse( `#${expressID}: keyword ${own.name} is unknown to IFC4 and ` +
           'has no IFC4X3 translation' )
@@ -305,6 +449,12 @@ class Ifc4x3EligibilityCollector {
         continue
       }
 
+      if ( lookup.override !== void 0 ) {
+        this.refuse( `#${expressID}: ${lookup.name} has an IFC4X3 layout override, ` +
+          'which applies only to a simple top-level record' )
+        continue
+      }
+
       const masked =
         translation !== void 0 && lookup.translation === void 0 &&
         attributeIndexAt( buffer, byteOffset, lookup.start ) >= translation.decodedPrefix
@@ -313,6 +463,40 @@ class Ifc4x3EligibilityCollector {
         this.refuse( `#${expressID}: inline keyword ${lookup.name} is unknown to IFC4 ` +
           'and not inside a translated record\'s masked attributes' )
       }
+    }
+  }
+
+  /**
+   * Admit one record of a shared keyword with a layout override: check its
+   * overridden fields, and mask its ADD2-only tail.
+   *
+   * @param expressID The record's express ID.
+   * @param own The record's own keyword lookup.
+   * @param buffer The parse window.
+   * @param from Start of the record's first attribute.
+   * @param end End of the record.
+   */
+  private admitOverride(
+      expressID: number,
+      own: PendingLookup,
+      buffer: Uint8Array,
+      from: number,
+      end: number ): void {
+
+    const override = own.override!
+
+    for ( const field of override.parameterValueFields ?? [] ) {
+
+      const problem = checkParameterValueField( attributeText( buffer, from, end, field ) )
+
+      if ( problem !== void 0 ) {
+        this.refuse( `#${expressID}: ${own.name} attribute ${field} ${problem}, ` +
+          'which IFC4 cannot represent' )
+      }
+    }
+
+    if ( override.decodedPrefix !== void 0 ) {
+      this.fieldMasks.set( expressID, override.decodedPrefix )
     }
   }
 
@@ -372,7 +556,8 @@ class Ifc4x3EligibilityCollector {
 
       const name = EntityTypesIfc[ typeID ]
 
-      if ( !ALLOWED_IFC4_KEYWORDS.has( name ) ) {
+      // Overridden keywords were admitted, or refused, record by record.
+      if ( !ALLOWED_IFC4_KEYWORDS.has( name ) && !SHARED_OVERRIDES.has( typeID ) ) {
 
         const why = DECODE_COMPAT.incompatible[ name ] ??
           'IFC4-only and not in IFC4_ONLY_KEYWORDS_ALLOWED_IN_IFC4X3'
@@ -481,9 +666,26 @@ export function ifc4x3CompatModel(
 
   const model = new IfcStepModel( buffer, index.columns, provider )
 
-  model.setFieldMasks( index.fieldMasks )
+  applyIfc4x3CompatDecoding( model, index )
 
   return model
+}
+
+
+/**
+ * Apply what an eligible 4X3 index must be read with to a model built over
+ * it: the per-record field masks, and the typed-value fields of the shared
+ * overrides. Call before anything reads an entity.
+ *
+ * @param model The model over the compat index.
+ * @param index The compat index.
+ */
+export function applyIfc4x3CompatDecoding(
+    model: IfcStepModel,
+    index: Ifc4x3CompatIndex ): void {
+
+  model.setFieldMasks( index.fieldMasks )
+  model.setTypedValueFields( TYPED_VALUE_FIELDS )
 }
 
 

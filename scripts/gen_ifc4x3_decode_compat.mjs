@@ -12,13 +12,14 @@ import { fileURLToPath } from 'url'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const { deriveIfc4x3DecodeCompat } =
   await import(path.join(root, 'compiled/src/ifc/ifc4x3_decode_compat_derive.js'))
-const { IFC4X3_TO_IFC4_TRANSLATIONS } =
+const { IFC4X3_SHARED_OVERRIDES, IFC4X3_TO_IFC4_TRANSLATIONS } =
   await import(path.join(root, 'compiled/src/ifc/ifc4x3_ifc4_translation.js'))
 
 const table = deriveIfc4x3DecodeCompat(
     fs.readFileSync(path.join(root, 'scripts/schemas/IFC4.exp'), 'utf8'),
     fs.readFileSync(path.join(root, 'scripts/schemas/IFC4X3_ADD2.exp'), 'utf8'),
-    IFC4X3_TO_IFC4_TRANSLATIONS)
+    IFC4X3_TO_IFC4_TRANSLATIONS,
+    IFC4X3_SHARED_OVERRIDES)
 
 const out = path.join(root, 'src/ifc/ifc4x3_ifc4_compat_gen/decode_compat.gen.ts')
 

@@ -2,11 +2,11 @@
 
 Run 2026-12-09: Conway 1.0.0 (this checkout's build), web-ifc 0.0.81, 89 files.
 
-conway-none: 6, ok: 79, extent: 1, both-none: 3
+ok: 82, extent: 1, conway-none: 3, both-none: 3
 
 | file | verdict | meshes C / W | tris C / W | open C / W | extent Conway (scaled) | extent web-ifc |
 |---|---|---|---|---|---|---|
-| `annotation-curve3d/ifc4x3-annotation-curve3d.ifc` | conway-none | 0 / 1 | 0 / 12 | 0 / 0 | - (open refused) | 2 x 3 x 4 |
+| `annotation-curve3d/ifc4x3-annotation-curve3d.ifc` | ok | 1 / 1 | 12 / 12 | 0 / 0 | 2 x 3 x 4 | 2 x 3 x 4 |
 | `binary/ifc2x3-block.ifc` | ok | 1 / 1 | 12 / 12 | 0 / 0 | 2 x 3 x 4 | 2 x 3 x 4 |
 | `binary/pixel-texture.ifc` | ok | 1 / 1 | 12 / 12 | 0 / 0 | 2 x 3 x 4 | 2 x 3 x 4 |
 | `binary/strings-base.ifc` | ok | 1 / 1 | 12 / 12 | 0 / 0 | 2 x 3 x 4 | 2 x 3 x 4 |
@@ -61,7 +61,7 @@ conway-none: 6, ok: 79, extent: 1, both-none: 3
 | `direction-normalization/swept-disk-line.ifc` | ok | 1 / 1 | 40 / 44 | 0 / 0 | 0.9797 x 0.9898 x 3 | 0.9797 x 0.9898 x 3 |
 | `face-surface/ifc4-surface-bspline.ifc` | ok | 1 / 1 | 2 / 128 | 1 / 1 | 0 x 4 x 4 | 0 x 3.998 x 3.999 |
 | `fixed-reference-swept/fixed_reference_swept_ifc4.ifc` | ok | 1 / 1 | 188 / 92 | 0 / 0 | 0.2 x 2.052 x 2.052 | 0.2 x 2.053 x 2.053 |
-| `fixed-reference-swept/fixed_reference_swept_ifc4x3.ifc` | conway-none | 0 / 1 | 0 / 92 | 0 / 0 | - (open refused) | 0.2 x 2.053 x 2.053 |
+| `fixed-reference-swept/fixed_reference_swept_ifc4x3.ifc` | ok | 1 / 1 | 188 / 92 | 0 / 0 | 0.2 x 2.052 x 2.052 | 0.2 x 2.053 x 2.053 |
 | `hollow-rectangle/ifc4-rectangle-hollow.ifc` | ok | 1 / 1 | 32 / 32 | 0 / 0 | 3 x 4 x 4 | 3 x 4 x 4 |
 | `integers/strings-base.ifc` | ok | 1 / 1 | 12 / 12 | 0 / 0 | 2 x 3 x 4 | 2 x 3 x 4 |
 | `intersection/ifc4-boolean-intersection.ifc` | ok | 1 / 1 | 24 / 12 | 0 / 0 | 1 x 3 x 4 | 1 x 3 x 4 |
@@ -90,7 +90,7 @@ conway-none: 6, ok: 79, extent: 1, both-none: 3
 | `sectioned-solid/ifc4x3_add2-sectioned-horizontal.ifc` | conway-none | 0 / 1 | 0 / 12 | 0 / 0 | - (open refused) | 2 x 3 x 10 |
 | `step-text/strings-base.ifc` | ok | 1 / 1 | 12 / 12 | 0 / 0 | 2 x 3 x 4 | 2 x 3 x 4 |
 | `surface-curve-swept/surface_curve_swept_ifc4.ifc` | ok | 1 / 1 | 188 / 92 | 0 / 0 | 0.1 x 2.103 x 2.103 | 0.1 x 2.107 x 2.107 |
-| `surface-curve-swept/surface_curve_swept_ifc4x3.ifc` | conway-none | 0 / 1 | 0 / 92 | 0 / 0 | - (open refused) | 0.1 x 2.107 x 2.107 |
+| `surface-curve-swept/surface_curve_swept_ifc4x3.ifc` | ok | 1 / 1 | 188 / 92 | 0 / 0 | 0.1 x 2.103 x 2.103 | 0.1 x 2.107 x 2.107 |
 | `swept-disk/ifc4-swept-disk-hollow.ifc` | ok | 1 / 1 | 88 / 88 | 0 / 0 | 1.959 x 1.98 x 5 | 1.959 x 1.98 x 5 |
 | `t-profile/ifc4-t-profile.ifc` | ok | 1 / 1 | 28 / 28 | 0 / 0 | 3 x 4 x 4 | 3 x 4 x 4 |
 | `tapered-extrusion/ifc4-tapered-hole.ifc` | ok | 1 / 1 | 32 / 32 | 0 / 0 | 3 x 4 x 4 | 3 x 4 x 4 |

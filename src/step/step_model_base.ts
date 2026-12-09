@@ -109,6 +109,58 @@ const VTABLE_COMPACT_MIN_SLOTS = 1 << 20
 /** The smallest buffer {@link StepModelBase.compactVtable} allocates. */
 const VTABLE_COMPACT_FLOOR_SLOTS = 16
 
+const UPPER_A = 0x41
+const UPPER_Z = 0x5a
+const TYPED_VALUE_OPEN_PAREN = 0x28
+
+/**
+ * Move each listed field's vtable cursor past a typed-value wrapper
+ * (`KEYWORD(`), when the field has one. See
+ * {@link StepModelBase.setTypedValueFields}.
+ *
+ * @param buffer The record's source view.
+ * @param vtable The vtable holding the record's field cursors.
+ * @param vtableIndex The record's first slot.
+ * @param vtableCount The record's field count.
+ * @param endCursor The record's end cursor (the last field's end).
+ * @param fields The field indices to unwrap.
+ */
+function unwrapTypedValueFields(
+    buffer: Uint8Array,
+    vtable: Uint32Array,
+    vtableIndex: number,
+    vtableCount: number,
+    endCursor: number,
+    fields: readonly number[] ): void {
+
+  for ( const field of fields ) {
+
+    if ( field >= vtableCount ) {
+      continue
+    }
+
+    const slot = vtableIndex + field
+    const start = vtable[ slot ]
+    const first = buffer[ start ]
+
+    // STEP keywords are upper case; a bare REAL, `$` or `*` starts otherwise.
+    if ( first < UPPER_A || first > UPPER_Z ) {
+      continue
+    }
+
+    const end = field + 1 !== vtableCount ? vtable[ slot + 1 ] - 1 : endCursor
+    let cursor = start
+
+    while ( cursor < end && buffer[ cursor ] !== TYPED_VALUE_OPEN_PAREN ) {
+      ++cursor
+    }
+
+    if ( cursor < end ) {
+      vtable[ slot ] = cursor + 1
+    }
+  }
+}
+
 /**
  * The base for models parsed from STEP.
  */
@@ -260,6 +312,9 @@ implements Iterable<BaseEntity>, Model {
 
   /** Decoded-field counts by local ID — see {@link setFieldMasks}. */
   private fieldMasks_?: Map< number, number >
+
+  /** Fields read through a typed wrapper, by type — see {@link setTypedValueFields}. */
+  private typedValueFields_?: ReadonlyMap< EntityTypeIDs, readonly number[] >
 
   // Rare STEP complex/external-mapping entities (multiMapping) keep their full
   // descriptor object — the multi-entity graph isn't column-encoded.
@@ -733,6 +788,37 @@ implements Iterable<BaseEntity>, Model {
 
     this.fieldMasks_ = byLocalID.size > 0 ? byLocalID : void 0
     this.fieldMasksApplied_ = true
+    this.descriptorCache_ = []
+  }
+
+
+  /**
+   * Read specific fields of every record of a type through a typed-value
+   * wrapper: where the field is written `KEYWORD(value)`, the getters see
+   * `value`, as if the wrapper were not there. A field written bare is read
+   * as it is.
+   *
+   * Exists for the IFC4-compatible IFC4X3 route (ifc4x3_ifc4_translation.ts,
+   * IFC4X3_SHARED_OVERRIDES): ADD2 retypes IfcFixedReferenceSweptAreaSolid's
+   * StartParam/EndParam, an IFC4 REAL, as a select, so a valid file writes
+   * `IFCPARAMETERVALUE(0.)` where IFC4's `extractNumber` expects `0.`. That
+   * route's gate has already checked every such field is `$`, a bare REAL or
+   * `IFCPARAMETERVALUE(<real>)` before this model exists; this does no
+   * checking of its own and must not be used without one.
+   *
+   * The mechanism is the vtable, like {@link setFieldMasks}: once
+   * `populateVtableEntryRaw` has a record's field cursors, it moves the
+   * listed fields' cursors past the wrapper's opening parenthesis. The
+   * field's end is unchanged, so its bytes end in the wrapper's `)`, which
+   * `stepReadReal` stops at. The field before it now ends at the wrapper's
+   * `(` instead of its comma; every value reader stops at its own value's
+   * end (a reference at its last digit, a REAL at its last digit), so that
+   * changes no read. Call before any entity of the model is read.
+   *
+   * @param fields Field indices, keyed by type.
+   */
+  public setTypedValueFields( fields: ReadonlyMap< EntityTypeIDs, readonly number[] > ): void {
+    this.typedValueFields_ = fields.size > 0 ? fields : void 0
     this.descriptorCache_ = []
   }
 
@@ -1742,6 +1828,14 @@ implements Iterable<BaseEntity>, Model {
 
     this.noteCapturedView_( element )
     this.noteDetachedView_( element, localID )
+
+    const typedValueFields = this.typedValueFields_?.get( element.typeID! )
+
+    if ( typedValueFields !== void 0 ) {
+      unwrapTypedValueFields(
+          acquisition.buffer, element.vtable, extratedEntry[ 0 ], extratedEntry[ 1 ],
+          extratedEntry[ 2 ], typedValueFields )
+    }
 
     // setFieldMasks: drop the masked fields' cursors entirely, and end the
     // last kept field exactly where a non-final field ends (the byte before
