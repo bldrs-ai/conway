@@ -37,3 +37,12 @@ wall-openings-3396.ifc
 wall-openings-3926.ifc
 wall-openings-655.ifc
 wall-openings-895.ifc
+
+# CSG primitives and a brep with voids from web-ifc (ifc-122), IFC4 only:
+# the IFC2x3 and IFC4X3 copies differ by header, and two basenames collide.
+ifc4-block.ifc
+ifc4-brep-void.ifc
+ifc4-cone.ifc
+ifc4-cylinder.ifc
+ifc4-pyramid.ifc
+ifc4-sphere.ifc

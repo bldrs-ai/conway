@@ -62,6 +62,13 @@ import { CanonicalMaterial, ColorRGBA, exponentToRoughness } from '../core/canon
 import { CanonicalMesh, CanonicalMeshType } from '../core/canonical_mesh'
 import { freeBSplineSurfaceVectors } from '../core/free_bspline_surface'
 import { CanonicalProfile } from '../core/canonical_profile'
+import {
+  PrimitiveMesh,
+  coneMesh,
+  cylinderMesh,
+  rectangularPyramidMesh,
+  sphereMesh,
+} from '../core/csg_primitives'
 import { CountProgressCallback, yieldToEventLoop } from '../core/progress'
 import { ObjectPool } from '../core/native_pool'
 import {
@@ -199,6 +206,12 @@ import {
   IfcSweptDiskSolid,
   IfcBlock,
   IfcCsgPrimitive3D,
+  IfcCsgSolid,
+  IfcSphere,
+  IfcRightCircularCone,
+  IfcRightCircularCylinder,
+  IfcRectangularPyramid,
+  IfcFacetedBrepWithVoids,
   IfcSolidModel,
   IfcTessellatedFaceSet,
   IfcRoundedRectangleProfileDef,
@@ -1578,7 +1591,13 @@ export class IfcGeometryExtraction {
       from instanceof IfcPolygonalBoundedHalfSpace ||
       from instanceof IfcHalfSpaceSolid ||
       from instanceof IfcFacetedBrep ||
-      from instanceof IfcBlock) {
+      from instanceof IfcCsgPrimitive3D ||
+      from instanceof IfcCsgSolid ||
+      from instanceof IfcRevolvedAreaSolid ||
+      from instanceof IfcSweptDiskSolid) {
+      // IfcRevolvedAreaSolid and IfcSweptDiskSolid were handled by
+      // extractBooleanOperand but never routed to it, so such an operand
+      // was dropped from its boolean.
       this.extractBooleanOperand(from, isRelVoid, representationItem, isSecondOperand )
     }
 
@@ -2010,7 +2029,10 @@ export class IfcGeometryExtraction {
     IfcHalfSpaceSolid |
     IfcBooleanClippingResult |
     IfcFacetedBrep |
-    IfcBlock,
+    IfcCsgPrimitive3D |
+    IfcCsgSolid |
+    IfcRevolvedAreaSolid |
+    IfcSweptDiskSolid,
   isRelVoid: boolean = false,
   representationItem?:IfcRepresentationItem,
   isSecondOperand: boolean = false ) {
@@ -2046,8 +2068,10 @@ export class IfcGeometryExtraction {
       this.extractHalfspaceSolid(from, true, isRelVoid)
     } else if (from instanceof IfcSweptDiskSolid) {
       this.extractSweptDiskSolid(from, true, isRelVoid)
-    } else if (from instanceof IfcBlock) {
-      this.extractBlock(from, true, isRelVoid)
+    } else if (from instanceof IfcCsgPrimitive3D) {
+      this.extractCsgPrimitive(from, true, isRelVoid)
+    } else if (from instanceof IfcCsgSolid) {
+      this.extractCsgSolid(from, true, isRelVoid, representationItem)
     } else if (from instanceof IfcFacetedBrep) {
       this.extractIfcFacetedBrep(from, true, isRelVoid)
     } else if (from instanceof IfcBooleanResult) {
@@ -2554,6 +2578,152 @@ export class IfcGeometryExtraction {
     const canonicalMesh: CanonicalMesh = {
       type: CanonicalMeshType.BUFFER_GEOMETRY,
       geometry,
+      localID: from.localID,
+      model: this.model,
+      temporary,
+    }
+
+    if (!isRelVoid) {
+      this.model.geometry.add(canonicalMesh)
+    } else {
+      this.model.voidGeometry.add(canonicalMesh)
+    }
+  }
+
+  /**
+   * Extract an IfcCsgPrimitive3D: IfcBlock through its native builder, the
+   * others through the format-neutral meshes in core/csg_primitives.ts.
+   *
+   * @param from The primitive.
+   * @param temporary Whether the geometry is temporary (a boolean operand).
+   * @param isRelVoid Is the geometry part of a relative void subtraction?
+   */
+  extractCsgPrimitive(from: IfcCsgPrimitive3D,
+      temporary: boolean = false,
+      isRelVoid: boolean = false) {
+
+    if (from instanceof IfcBlock) {
+      this.extractBlock(from, temporary, isRelVoid)
+      return
+    }
+
+    let mesh: PrimitiveMesh | undefined
+
+    if (from instanceof IfcSphere) {
+      mesh = sphereMesh(from.Radius, Math.max(this.circleSegments, 2 * 6))
+    } else if (from instanceof IfcRightCircularCylinder) {
+      mesh = cylinderMesh(from.Radius, from.Height, this.circleSegments)
+    } else if (from instanceof IfcRightCircularCone) {
+      mesh = coneMesh(from.BottomRadius, from.Height, this.circleSegments)
+    } else if (from instanceof IfcRectangularPyramid) {
+      mesh = rectangularPyramidMesh(from.XLength, from.YLength, from.Height)
+    } else {
+      Logger.warning(`Unsupported type: ${EntityTypesIfc[from.type]} ` +
+        `expressID: ${from.expressID}`)
+      return
+    }
+
+    if (mesh === void 0) {
+      Logger.warning(`${EntityTypesIfc[from.type]} expressID: ${from.expressID} ` +
+        'has non-positive dimensions; skipped.')
+      return
+    }
+
+    this.addPrimitiveMesh(from, mesh, temporary, isRelVoid)
+  }
+
+  /**
+   * Hand a primitive's mesh to the native side, place it by the primitive's
+   * Position, and register it under the primitive's local ID.
+   *
+   * @param from The primitive the mesh belongs to.
+   * @param mesh Its mesh in the primitive's own frame.
+   * @param temporary Whether the geometry is temporary.
+   * @param isRelVoid Is the geometry part of a relative void subtraction?
+   */
+  private addPrimitiveMesh(from: IfcCsgPrimitive3D,
+      mesh: PrimitiveMesh,
+      temporary: boolean,
+      isRelVoid: boolean) {
+
+    const [pointsPtr, indicesPtr] =
+      arraysToWasmHeap(this.wasmModule, [mesh.points, mesh.indices])
+
+    const geometry: GeometryObject = withRelease(
+        () => {
+          const parameters = new (this.wasmModule.ParamsGetTriangulatedFaceSetGeometry)() as
+            ParamsGetTriangulatedFaceSetGeometry
+
+          try {
+            parameters.points = pointsPtr
+            parameters.pointsArrayLength = mesh.points.length
+            parameters.indices = indicesPtr
+            parameters.indicesArrayLength = mesh.indices.length
+
+            return this.wasmModule.getTriangulatedFaceSetGeometry(parameters) as GeometryObject
+          } finally {
+            parameters.delete()
+          }
+        },
+        () => freeAll(this.wasmModule, [pointsPtr, indicesPtr]))
+
+    if (from.Position !== null) {
+      const placement = this.conwayModel.getAxis2Placement3D(
+          this.extractAxis2Placement3D(from.Position, from.localID, true))
+
+      geometry.applyTransform(placement)
+      placement.delete()
+    }
+
+    const canonicalMesh: CanonicalMesh = {
+      type: CanonicalMeshType.BUFFER_GEOMETRY,
+      geometry,
+      localID: from.localID,
+      model: this.model,
+      temporary,
+    }
+
+    if (!isRelVoid) {
+      this.model.geometry.add(canonicalMesh)
+    } else {
+      this.model.voidGeometry.add(canonicalMesh)
+    }
+  }
+
+  /**
+   * Extract an IfcCsgSolid: its tree root (a boolean result or a primitive)
+   * is extracted as an operand, and a copy of the result is registered under
+   * the solid's own local ID, which is what the representation names.
+   *
+   * @param from The CSG solid.
+   * @param temporary Whether the geometry is temporary.
+   * @param isRelVoid Is the geometry part of a relative void subtraction?
+   * @param representationItem The representation item, for styling.
+   */
+  extractCsgSolid(from: IfcCsgSolid,
+      temporary: boolean = false,
+      isRelVoid: boolean = false,
+      representationItem?: IfcRepresentationItem) {
+
+    const root = from.TreeRootExpression
+
+    if (root instanceof IfcBooleanResult) {
+      this.extractBooleanOperand(root, isRelVoid, representationItem)
+    } else {
+      this.extractCsgPrimitive(root, true, isRelVoid)
+    }
+
+    const rootMesh = (isRelVoid ? this.model.voidGeometry : this.model.geometry)
+        .getByLocalID(root.localID)
+
+    if (rootMesh === void 0 || rootMesh.type !== CanonicalMeshType.BUFFER_GEOMETRY) {
+      Logger.warning(`IfcCsgSolid expressID: ${from.expressID} produced no geometry.`)
+      return
+    }
+
+    const canonicalMesh: CanonicalMesh = {
+      type: CanonicalMeshType.BUFFER_GEOMETRY,
+      geometry: rootMesh.geometry.clone(),
       localID: from.localID,
       model: this.model,
       temporary,
@@ -4953,10 +5123,14 @@ export class IfcGeometryExtraction {
     
       this.extractSweptDiskSolid(from, false, isRelVoid)
     
-    } else if (from instanceof IfcBlock) {
-    
-      this.extractBlock(from, false, isRelVoid)
-    
+    } else if (from instanceof IfcCsgPrimitive3D) {
+
+      this.extractCsgPrimitive(from, false, isRelVoid)
+
+    } else if (from instanceof IfcCsgSolid) {
+
+      this.extractCsgSolid(from, false, isRelVoid, from)
+
     } else if (from instanceof IfcFacetedBrep) {
 
       this.extractIfcFacetedBrep(from, false, isRelVoid)
@@ -5051,7 +5225,19 @@ export class IfcGeometryExtraction {
       temporary: boolean = false, isRelVoid: boolean = false) {
     const faces = from.Outer.CfsFaces
 
-    this.extractFaces(faces, from.localID, void 0, temporary, isRelVoid)
+    const geometry = this.extractFaces(faces, from.localID, void 0, temporary, isRelVoid)
+
+    // The inner shells bound the voids. They are appended to the outer
+    // shell's mesh as written: no conway-geom call reverses a mesh's
+    // winding, and IFC does not say which way a void shell's faces face
+    // (ISO 10303-42's brep_with_voids does, through oriented shells). A
+    // viewer shows the same thing either way; volume and section cuts are
+    // what the void shells change (roadmap ifc-122). web-ifc does the same.
+    if (from instanceof IfcFacetedBrepWithVoids) {
+      for (const shell of from.Voids) {
+        this.extractFaces(shell.CfsFaces, from.localID, geometry, temporary, isRelVoid)
+      }
+    }
   }
 
 

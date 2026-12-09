@@ -74,6 +74,14 @@ wall-openings-3926.ifc
 wall-openings-655.ifc
 wall-openings-895.ifc
 
+# --- IFC: web-ifc CSG primitive fixtures (ifc-122) ---
+ifc4-block.ifc
+ifc4-brep-void.ifc
+ifc4-cone.ifc
+ifc4-cylinder.ifc
+ifc4-pyramid.ifc
+ifc4-sphere.ifc
+
 # --- STEP: NIST CTC geometry + a few AP242, plus small assemblies ---
 nist_ctc_01_asme1_rd.stp
 nist_ctc_02_asme1_rc.stp
