@@ -2810,6 +2810,23 @@ export class IfcGeometryExtraction {
       const trim1 = curve.Trim1.find((value) => value instanceof IfcParameterValue)
       const trim2 = curve.Trim2.find((value) => value instanceof IfcParameterValue)
       if (trim1 instanceof IfcParameterValue && trim2 instanceof IfcParameterValue) {
+        const basis = curve.BasisCurve
+        if (basis instanceof IfcCircle || basis instanceof IfcEllipse) {
+          // A conic is periodic: its span runs from Trim1 to Trim2 in the
+          // direction SenseAgreement gives, wrapping through the angular
+          // origin (270 to 0 forwards is 90, not 270). The period is a full
+          // turn in the model's plane angle unit (degrees when none is
+          // declared, as conicParameterToDegrees reads it).
+          const period = this.planeAngleRadiansPerUnit === void 0 ?
+            // eslint-disable-next-line no-magic-numbers
+            360 : (2 * Math.PI) / this.planeAngleRadiansPerUnit
+          let span = curve.SenseAgreement ?
+            trim2.Value - trim1.Value : trim1.Value - trim2.Value
+          while (span < 0) {
+            span += period
+          }
+          return span
+        }
         return Math.abs(trim2.Value - trim1.Value)
       }
       return

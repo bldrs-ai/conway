@@ -130,6 +130,17 @@ const DEGREE_FIXTURE = HEADER(`#90= IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
 #23= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#22));
 #24= IFCPRODUCTDEFINITIONSHAPE($,$,(#23));
 #25= IFCBUILDINGELEMENTPROXY('ArcDisk000000000000000',$,'ArcDisk',$,$,#9,#24,$,$);
+#100= IFCTRIMMEDCURVE(#20,(IFCPARAMETERVALUE(270.)),(IFCPARAMETERVALUE(0.)),.T.,.PARAMETER.);
+#101= IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#100);
+#102= IFCCARTESIANPOINT((2.,0.,0.));
+#103= IFCCARTESIANPOINT((2.,3.,0.));
+#104= IFCPOLYLINE((#102,#103));
+#105= IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#104);
+#106= IFCCOMPOSITECURVE((#101,#105),.F.);
+#107= IFCSWEPTDISKSOLID(#106,0.1,$,90.,91.);
+#108= IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#107));
+#109= IFCPRODUCTDEFINITIONSHAPE($,$,(#108));
+#110= IFCBUILDINGELEMENTPROXY('WrappedArcLine00000000',$,'WrappedArcLine',$,$,#9,#109,$,$);
 ` + FOOTER
 
 
@@ -208,6 +219,17 @@ describe('Swept solids', () => {
     expect(product.min[0]).toBeGreaterThan(1.85)
     expect(product.min[1]).toBeCloseTo(-3, 1)
     expect(product.max[1]).toBeLessThan(0.15)
+  })
+
+  test('a trimmed arc crossing 0 degrees spans its wrapped angle', () => {
+    // 270..0 with SenseAgreement runs 90 degrees through the fourth
+    // quadrant, so the composite's line starts at parameter 90 and 90..91 is
+    // the line alone: x = 2 +- 0.1, y from 0 to 3. Read as |0 - 270| = 270,
+    // 90..91 fell a third of the way round the arc and the line was dropped.
+    const product = bounds(degree, 'WrappedArcLine')
+    expect(product.min[0]).toBeGreaterThan(1.85)
+    expect(product.min[1]).toBeGreaterThan(-0.15)
+    expect(product.max[1]).toBeCloseTo(3, 1)
   })
 
   test('a swept disk turning twice in one plane keeps a round section', () => {
