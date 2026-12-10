@@ -27,6 +27,8 @@ import IfcStepParser from './ifc_step_parser'
 //    turned 90° about Z;
 //  - wall W3 (#120) and its opening O4 (#230) share one placement, #121;
 //  - the plate (#800) is placed in 2D, (2,0) from a 2D placement at (1,1);
+//  - wall W4 (#820) has a root 2D placement at (2,0), and its opening O5
+//    (#830) a 2D one, (1,1) from it;
 //  - #13 is one origin placement every relative placement shares.
 const fixture = (schema: string) => `ISO-10303-21;
 HEADER;
@@ -80,6 +82,11 @@ DATA;
 #804=IFCAXIS2PLACEMENT2D(#805,$);
 #805=IFCCARTESIANPOINT((1.,1.));
 #806=IFCCARTESIANPOINT((2.,0.));
+#820=IFCWALL('8hF0kSTOX3ovkcpuOhkPrW',$,'W4',$,$,#821,$,$,$);
+#821=IFCLOCALPLACEMENT($,#803);
+#830=IFCOPENINGELEMENT('8hF0kSTOX3ovkcpuOhkPrO',$,'O5',$,$,#831,$,$,$);
+#831=IFCLOCALPLACEMENT(#821,#804);
+#833=IFCRELVOIDSELEMENT('8hF0kSTOX3ovkcpuOhkPrR',$,$,$,#820,#830);
 #700=IFCWALL('7hF0kSTOX3ovkcpuOhkPrW',$,'Bad opening',$,$,#101,$,$,$);
 #701=IFCOPENINGELEMENT('7hF0kSTOX3ovkcpuOhkPrO',$,'Unplaced opening',$,$,$,$,$,$);
 #702=IFCRELVOIDSELEMENT('7hF0kSTOX3ovkcpuOhkPrR',$,$,$,#700,#701);
@@ -107,7 +114,9 @@ const COLUMN = 400
 const W3 = 120
 const O4 = 230
 const PLATE = 800
-const PRODUCTS = [W, W2, O1, O2, WINDOW, COLUMN, W3, O4, PLATE]
+const W4 = 820
+const O5 = 830
+const PRODUCTS = [W, W2, O1, O2, WINDOW, COLUMN, W3, O4, PLATE, W4, O5]
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -153,6 +162,8 @@ const BEFORE: Record<number, Matrix4> = {
   [W3]: translation([5, 0, 3]),
   [O4]: translation([5, 0, 3]),
   [PLATE]: translation([3, 1, 0]),
+  [W4]: translation([2, 0, 0]),
+  [O5]: translation([3, 1, 0]),
 }
 
 
@@ -393,6 +404,36 @@ describe('IfcPlacementEditor', () => {
     await expect(lifted.editor.transformPlacement(PLATE, translation([0, 0, 1])))
         .rejects.toThrow(/2D placement: it can only move within that plane/)
     expect(lifted.overlay.isEmpty).toBe(true)
+  })
+
+  test('an opening re-related from a 2D parent to a 3D one gets a 3D axis', async () => {
+
+    const {overlay, editor, write} = setUp()
+
+    // In W4's plane: O5's own placement is minted 2D.
+    await editor.transformPlacement(O5, translation([1, 0, 0]))
+    // W4 is at the root, so it may leave the plane: its new placement is
+    // 3D, and O5 is re-related to it.
+    await editor.transformPlacement(W4, translation([0, 0, 1]))
+    // O5's parent is 3D now, so its next move is 3D.
+    await editor.transformPlacement(O5, translation([0, 0, 1]))
+
+    const found = await placements(await write())
+
+    expectNear(found[W4], translation([2, 0, 1]), 'W4')
+    expectNear(found[O5], translation([4, 1, 2]), 'O5')
+
+    // Every 2D axis still holds 2D values (LocationIs2D, RefDirIs2D).
+    const appended = new Map(overlay.appended.map((record) => [record.expressID, record]))
+    // The editor writes its own records' arguments as text: `#n`, `(x,y)`.
+    const dimension = (arg: unknown) =>
+      String(appended.get(Number(String(arg).slice(1)))?.args[0]).split(',').length
+
+    for (const record of overlay.appended) {
+      if (record.typeName === 'IFCAXIS2PLACEMENT2D') {
+        expect(record.args.map(dimension)).toEqual([2, 2])
+      }
+    }
   })
 
   test('the written placements are where conway\'s extraction puts them', async () => {

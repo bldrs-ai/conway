@@ -515,8 +515,11 @@ export class IfcPlacementEditor {
     const x = encodeStepValue( planar ? xRatios.slice( 0, 2 ) : xRatios )
     const z = planar ? void 0 : encodeStepValue( direction( local, 8 ) )
 
-    // A minted placement keeps its parent, so its dimension never changes.
-    if ( minted?.axis !== void 0 ) {
+    // An opening's minted placement can be re-related to its element's new
+    // one (follow_'s 'repoint'), so its parent, and with it the dimension
+    // its axis must have, can change: the axis records are reused only
+    // while they have the dimension this write needs.
+    if ( minted?.axis !== void 0 && ( minted.axis.z === void 0 ) === planar ) {
 
       this.records_.write( minted.axis.point, [ location ] )
       this.records_.write( minted.axis.x, [ x ] )
@@ -546,7 +549,8 @@ export class IfcPlacementEditor {
 
     if ( minted !== void 0 ) {
       // A placement minted to follow an element, sharing a source axis
-      // placement until now.
+      // placement until now, or one whose axis had the other dimension
+      // (its old axis records are left unreferenced).
       this.records_.write( placement, placementArgs )
       minted.axis = axisRecords
 
