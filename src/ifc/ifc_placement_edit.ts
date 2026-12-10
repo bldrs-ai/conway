@@ -47,7 +47,7 @@ export interface IfcPlacementValues {
   readonly axis?: Vector3
   /**
    * Local +X, made normal to `axis`; IFC's default when left out ((1,0,0),
-   * or (0,0,1) when `axis` is +X).
+   * or (0,1,0) when `axis` is +X: `IfcFirstProjAxis`).
    */
   readonly refDirection?: Vector3
 }
@@ -140,6 +140,12 @@ const DIRECTION_NOISE = 1e-12
 interface Minted {
   /** Its own IfcAxis2Placement3D and the point and directions in it. */
   axis?: { readonly axis: number, readonly point: number, readonly z: number, readonly x: number }
+  /**
+   * The products whose ObjectPlacement it is. An opening that shared its
+   * element's placement shares the element's new one, so a placement this
+   * editor made can still have two users.
+   */
+  readonly users: Set< number >
 }
 
 /** An opening's move, worked out before anything is written. */
@@ -170,7 +176,9 @@ type FollowPlan =
  * mints a new placement for the element, relative to the same PlacementRelTo,
  * and points the element's ObjectPlacement at it. A later move of the same
  * element through this editor rewrites the records it minted, so a model
- * edited a hundred times does not carry a hundred placements.
+ * edited a hundred times does not carry a hundred placements; but only
+ * while every product using them moves too; otherwise the moving product
+ * gets a placement of its own again.
  *
  * What moves with the element: the openings that void it
  * (IfcRelVoidsElement), because a viewer draws the element with its holes
@@ -289,20 +297,22 @@ export class IfcPlacementEditor {
     const absolute = multiply( parent, await this.relativeOf_( placementArgs, placement ) )
     const local = localFor( parent, absolute )
     const delta = multiply( multiply( parent, local ), invertRigid( absolute ) )
-    const reused = this.minted_.has( placement )
+    const openings = [ ...this.openingsByElement_.get( productID ) ?? [] ]
+    const moving = new Set( [ productID, ...openings ] )
+    const reused = this.ownedBy_( placement, moving )
 
     // Every opening's move is worked out, and refused if it has to be,
     // before anything is written.
     const plans: FollowPlan[] = []
 
-    for ( const opening of this.openingsByElement_.get( productID ) ?? [] ) {
+    for ( const opening of openings ) {
       plans.push( await this.planFollow_( opening, placement, reused, delta ) )
     }
 
-    const next = await this.place_( productID, placement, relativeTo, local )
+    const next = await this.place_( productID, placement, relativeTo, local, reused )
 
     for ( const plan of plans ) {
-      await this.follow_( plan, next )
+      await this.follow_( plan, next, moving )
     }
 
     return {
@@ -367,8 +377,12 @@ export class IfcPlacementEditor {
    *
    * @param plan The plan.
    * @param elementPlacement The element's placement after the move.
+   * @param moving The products this move moves.
    */
-  private async follow_( plan: FollowPlan, elementPlacement: number ): Promise< void > {
+  private async follow_(
+      plan: FollowPlan,
+      elementPlacement: number,
+      moving: ReadonlySet< number > ): Promise< void > {
 
     switch ( plan.kind ) {
 
@@ -383,22 +397,39 @@ export class IfcPlacementEditor {
 
         const args = [ encodeStepValue( stepRef( elementPlacement ) ), plan.relativePlacement ]
 
-        if ( this.minted_.has( plan.placement ) ) {
+        if ( this.ownedBy_( plan.placement, moving ) ) {
           this.records_.write( plan.placement, args )
           return
         }
 
         const placement = this.records_.append( TYPE_NAME.localPlacement, args )
 
-        this.minted_.set( placement, {} )
+        this.minted_.set( placement, { users: new Set() } )
         await this.setObjectPlacement_( plan.opening, placement )
         return
       }
 
       case 'place':
-        await this.place_( plan.opening, plan.placement, plan.relativeTo, plan.local )
+        await this.place_(
+            plan.opening, plan.placement, plan.relativeTo, plan.local,
+            this.ownedBy_( plan.placement, moving ) )
         return
     }
+  }
+
+  /**
+   * Is a placement one this editor made, used only by products moving now,
+   * so that rewriting it in place moves nothing else?
+   *
+   * @param placement The placement.
+   * @param moving The products this move moves.
+   * @return {boolean} True if it may be rewritten in place.
+   */
+  private ownedBy_( placement: number, moving: ReadonlySet< number > ): boolean {
+
+    const minted = this.minted_.get( placement )
+
+    return minted !== void 0 && [ ...minted.users ].every( ( user ) => moving.has( user ) )
   }
 
   /**
@@ -409,15 +440,18 @@ export class IfcPlacementEditor {
    * @param placement Its placement now.
    * @param relativeTo The PlacementRelTo to keep, as text.
    * @param local The new local placement.
+   * @param inPlace True when `placement` may be rewritten in place
+   * ({@link ownedBy_}).
    * @return {Promise<number>} The placement the product has after.
    */
   private async place_(
       productID: number,
       placement: number,
       relativeTo: StepArgumentText,
-      local: Matrix4 ): Promise< number > {
+      local: Matrix4,
+      inPlace: boolean ): Promise< number > {
 
-    const minted = this.minted_.get( placement )
+    const minted = inPlace ? this.minted_.get( placement ) : void 0
     const location = encodeStepValue( [ local[ 12 ], local[ 13 ], local[ 14 ] ] )
     const z = encodeStepValue( direction( local, 8 ) )
     const x = encodeStepValue( direction( local, 0 ) )
@@ -453,7 +487,7 @@ export class IfcPlacementEditor {
 
     const next = this.records_.append( TYPE_NAME.localPlacement, placementArgs )
 
-    this.minted_.set( next, { axis: axisRecords } )
+    this.minted_.set( next, { axis: axisRecords, users: new Set() } )
     await this.setObjectPlacement_( productID, next )
 
     return next
@@ -468,9 +502,16 @@ export class IfcPlacementEditor {
   private async setObjectPlacement_( productID: number, placement: number ): Promise< void > {
 
     const args = ( await this.records_.argumentsOf( productID ) ).slice()
+    const offset = field( LAYOUT.product, 'ObjectPlacement' )
+    const previous = referenceOf( args[ offset ] )
 
-    args[ field( LAYOUT.product, 'ObjectPlacement' ) ] = encodeStepValue( stepRef( placement ) )
+    if ( previous !== void 0 ) {
+      this.minted_.get( previous )?.users.delete( productID )
+    }
+
+    args[ offset ] = encodeStepValue( stepRef( placement ) )
     this.records_.write( productID, args )
+    this.minted_.get( placement )?.users.add( productID )
   }
 
   /**
@@ -738,8 +779,8 @@ function matrixOf(
   }
 
   const z = normalize( axis ?? [ 0, 0, 1 ], holder )
-  // IfcFirstProjAxis: (1,0,0) unless Z is +X, then (0,0,1).
-  const reference = refDirection ?? ( z[ 0 ] === 1 ? [ 0, 0, 1 ] : [ 1, 0, 0 ] )
+  // IfcFirstProjAxis: (1,0,0) unless Z is +X, then (0,1,0).
+  const reference = refDirection ?? ( z[ 0 ] === 1 ? [ 0, 1, 0 ] : [ 1, 0, 0 ] )
   const along = dot( reference, z )
   const x = normalize( [
     reference[ 0 ] - ( along * z[ 0 ] ),

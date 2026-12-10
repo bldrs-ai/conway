@@ -25,6 +25,7 @@ import IfcStepParser from './ifc_step_parser'
 //    (#300) fills O1, placed relative to O1's #201;
 //  - opening O2 (#210) voids W but is placed relative to the storey,
 //    turned 90° about Z;
+//  - wall W3 (#120) and its opening O4 (#230) share one placement, #121;
 //  - #13 is one origin placement every relative placement shares.
 const fixture = (schema: string) => `ISO-10303-21;
 HEADER;
@@ -67,6 +68,10 @@ DATA;
 #602=IFCBUILDINGELEMENTPROXY('6hF0kSTOX3ovkcpuOhkPrL',$,'Loop',$,$,#603,$,$,$);
 #603=IFCLOCALPLACEMENT(#604,#13);
 #604=IFCLOCALPLACEMENT(#603,#13);
+#120=IFCWALL('1hF0kSTOX3ovkcpuOhkPr3',$,'W3',$,$,#121,$,$,$);
+#121=IFCLOCALPLACEMENT(#20,#102);
+#230=IFCOPENINGELEMENT('2hF0kSTOX3ovkcpuOhkPrD',$,'O4',$,$,#121,$,$,$);
+#503=IFCRELVOIDSELEMENT('5hF0kSTOX3ovkcpuOhkPrD',$,$,$,#120,#230);
 #700=IFCWALL('7hF0kSTOX3ovkcpuOhkPrW',$,'Bad opening',$,$,#101,$,$,$);
 #701=IFCOPENINGELEMENT('7hF0kSTOX3ovkcpuOhkPrO',$,'Unplaced opening',$,$,$,$,$,$);
 #702=IFCRELVOIDSELEMENT('7hF0kSTOX3ovkcpuOhkPrR',$,$,$,#700,#701);
@@ -91,7 +96,9 @@ const O1 = 200
 const O2 = 210
 const WINDOW = 300
 const COLUMN = 400
-const PRODUCTS = [W, W2, O1, O2, WINDOW, COLUMN]
+const W3 = 120
+const O4 = 230
+const PRODUCTS = [W, W2, O1, O2, WINDOW, COLUMN, W3, O4]
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -134,6 +141,8 @@ const BEFORE: Record<number, Matrix4> = {
   [O2]: axes([0, 1, 0], [-1, 0, 0], [6, 0, 4]),
   [WINDOW]: translation([5, 0, 3]),
   [COLUMN]: translation([5, 0, 3]),
+  [W3]: translation([5, 0, 3]),
+  [O4]: translation([5, 0, 3]),
 }
 
 
@@ -309,6 +318,45 @@ describe('IfcPlacementEditor', () => {
     expectNear(found[O2], axes([0, 1, 0], [-1, 0, 0], [7, 0, 4]), 'O2')
     // The window filled O1 relative to its old placement: it stays.
     expectNear(found[WINDOW], BEFORE[WINDOW], 'Window')
+  })
+
+  test('an opening that shared its element\'s placement moves on its own', async () => {
+
+    const {editor, write} = setUp()
+    const wall = await editor.transformPlacement(W3, translation([0, 5, 0]))
+
+    expect(wall.followers).toEqual([O4])
+
+    // The opening shares the wall's new placement; moving it alone must
+    // detach it, not rewrite the shared one.
+    const opening = await editor.transformPlacement(O4, translation([2, 0, 0]))
+
+    expect(opening.kind).toBe('placed')
+    expect(opening.placement).not.toBe(wall.placement)
+
+    let found = await placements(await write())
+
+    expectNear(found[W3], translation([5, 5, 3]), 'W3')
+    expectNear(found[O4], translation([7, 5, 3]), 'O4')
+
+    // The wall, moved again, still carries its opening.
+    await editor.transformPlacement(W3, translation([0, 0, 1]))
+    found = await placements(await write())
+
+    expectNear(found[W3], translation([5, 5, 4]), 'W3')
+    expectNear(found[O4], translation([7, 5, 4]), 'O4')
+  })
+
+  test('an axis along +X without a refDirection takes IFC\'s +Y', async () => {
+
+    const {editor, write} = setUp()
+
+    await editor.setPlacement(COLUMN, {location: [0, 0, 0], axis: [1, 0, 0]})
+
+    const found = await placements(await write())
+
+    // IfcFirstProjAxis: X = (0,1,0); Y = Z × X = (0,0,1).
+    expectNear(found[COLUMN], axes([0, 1, 0], [0, 0, 1], [5, 0, 3]), 'Column')
   })
 
   test('the written placements are where conway\'s extraction puts them', async () => {
