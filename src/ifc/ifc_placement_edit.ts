@@ -105,6 +105,7 @@ const IFC4X3_TYPES: PlacementTypes = {
 const TYPE_NAME = {
   localPlacement: 'IFCLOCALPLACEMENT',
   axis3D: 'IFCAXIS2PLACEMENT3D',
+  axis2D: 'IFCAXIS2PLACEMENT2D',
   point: 'IFCCARTESIANPOINT',
   direction: 'IFCDIRECTION',
 } as const
@@ -138,8 +139,11 @@ const DIRECTION_NOISE = 1e-12
 
 /** The records behind a placement this editor made. */
 interface Minted {
-  /** Its own IfcAxis2Placement3D and the point and directions in it. */
-  axis?: { readonly axis: number, readonly point: number, readonly z: number, readonly x: number }
+  /**
+   * Its own IfcAxis2Placement and the point and directions in it: 3D, or
+   * 2D (no `z`) under a 2D parent.
+   */
+  axis?: { readonly axis: number, readonly point: number, readonly z?: number, readonly x: number }
   /**
    * The products whose ObjectPlacement it is. An opening that shared its
    * element's placement shares the element's new one, so a placement this
@@ -162,7 +166,7 @@ type FollowPlan =
   /** Placed some other way: moved by the element's world delta. */
   {
     readonly kind: 'place', readonly opening: number, readonly placement: number,
-    readonly relativeTo: StepArgumentText, readonly local: Matrix4
+    readonly relativeTo: StepArgumentText, readonly local: Matrix4, readonly planar: boolean
   }
 
 /**
@@ -188,6 +192,11 @@ type FollowPlan =
  * placement, as they do on screen when Share moves one element (Share
  * `design/new/model-edit.md` §6c). A caller moving an aggregate moves its
  * parts too.
+ *
+ * A placement under a parent whose own RelativePlacement is 2D is written
+ * 2D (IfcAxis2Placement2D), since IFC forbids a 3D one there
+ * (`IfcCorrectLocalPlacement`); a move that would lift it out of its
+ * parent's plane is refused.
  *
  * Values are in the model's length unit and IFC's own frame (Z up, no
  * offset), not a viewer's. Placements are rigid: a delta with scale or shear
@@ -220,6 +229,7 @@ export class IfcPlacementEditor {
     this.records_ = new IfcEditRecords( model, overlay, new Map( [
       [ TYPE_NAME.localPlacement, types.localPlacement ],
       [ TYPE_NAME.axis3D, types.axis3D ],
+      [ TYPE_NAME.axis2D, types.axis2D ],
       [ TYPE_NAME.point, types.point ],
       [ TYPE_NAME.direction, types.direction ],
     ] ) )
@@ -296,6 +306,7 @@ export class IfcPlacementEditor {
     const parent = await this.parentOf_( placement, relativeTo )
     const absolute = multiply( parent, await this.relativeOf_( placementArgs, placement ) )
     const local = localFor( parent, absolute )
+    const planar = await this.planarFor_( placement, relativeTo, local )
     const delta = multiply( multiply( parent, local ), invertRigid( absolute ) )
     const openings = [ ...this.openingsByElement_.get( productID ) ?? [] ]
     const moving = new Set( [ productID, ...openings ] )
@@ -309,7 +320,7 @@ export class IfcPlacementEditor {
       plans.push( await this.planFollow_( opening, placement, reused, delta ) )
     }
 
-    const next = await this.place_( productID, placement, relativeTo, local, reused )
+    const next = await this.place_( productID, placement, relativeTo, local, planar, reused )
 
     for ( const plan of plans ) {
       await this.follow_( plan, next, moving )
@@ -362,13 +373,15 @@ export class IfcPlacementEditor {
 
     const parent = await this.parentOf_( own, relativeTo )
     const absolute = multiply( parent, await this.relativeOf_( ownArgs, own ) )
+    const local = multiply( invertRigid( parent ), multiply( delta, absolute ) )
 
     return {
       kind: 'place',
       opening,
       placement: own,
       relativeTo,
-      local: multiply( invertRigid( parent ), multiply( delta, absolute ) ),
+      local,
+      planar: await this.planarFor_( own, relativeTo, local ),
     }
   }
 
@@ -411,10 +424,52 @@ export class IfcPlacementEditor {
 
       case 'place':
         await this.place_(
-            plan.opening, plan.placement, plan.relativeTo, plan.local,
+            plan.opening, plan.placement, plan.relativeTo, plan.local, plan.planar,
             this.ownedBy_( plan.placement, moving ) )
         return
     }
+  }
+
+  /**
+   * Must a new local placement be written 2D? Yes when its parent's own
+   * RelativePlacement is 2D (IFC's `IfcCorrectLocalPlacement`); then the
+   * placement must stay in the parent's XY plane, or the move is refused.
+   *
+   * @param placement The placement being rewritten, for messages.
+   * @param relativeTo Its PlacementRelTo.
+   * @param local The new local placement.
+   * @return {Promise<boolean>} True to write it 2D.
+   * @throws {StepSpliceError} If it must be 2D and is not planar.
+   */
+  private async planarFor_(
+      placement: number,
+      relativeTo: StepArgumentText | undefined,
+      local: Matrix4 ): Promise< boolean > {
+
+    const parent = referenceOf( relativeTo )
+
+    if ( parent === void 0 ) {
+      return false
+    }
+
+    const parentAxis = referenceOf( ( await this.records_.argumentsOf( parent ) )[
+        field( LAYOUT.localPlacement, 'RelativePlacement' ) ] )
+
+    if ( parentAxis === void 0 || this.records_.typeOf( parentAxis ) !== this.types_.axis2D ) {
+      return false
+    }
+
+    const near = ( value: number, expected: number ) =>
+      Math.abs( value - expected ) <= RIGID_TOLERANCE
+
+    if ( !near( local[ 8 ], 0 ) || !near( local[ 9 ], 0 ) || !near( local[ 10 ], 1 ) ||
+         !near( local[ 14 ], 0 ) ) {
+      throw new StepSpliceError(
+          `#${placement} is relative to #${parent}, a 2D placement: ` +
+          'it can only move within that plane' )
+    }
+
+    return true
   }
 
   /**
@@ -440,6 +495,7 @@ export class IfcPlacementEditor {
    * @param placement Its placement now.
    * @param relativeTo The PlacementRelTo to keep, as text.
    * @param local The new local placement.
+   * @param planar True to write it 2D ({@link planarFor_}).
    * @param inPlace True when `placement` may be rewritten in place
    * ({@link ownedBy_}).
    * @return {Promise<number>} The placement the product has after.
@@ -449,30 +505,42 @@ export class IfcPlacementEditor {
       placement: number,
       relativeTo: StepArgumentText,
       local: Matrix4,
+      planar: boolean,
       inPlace: boolean ): Promise< number > {
 
     const minted = inPlace ? this.minted_.get( placement ) : void 0
-    const location = encodeStepValue( [ local[ 12 ], local[ 13 ], local[ 14 ] ] )
-    const z = encodeStepValue( direction( local, 8 ) )
-    const x = encodeStepValue( direction( local, 0 ) )
+    const xRatios = direction( local, 0 )
+    const location = encodeStepValue( planar ?
+      [ local[ 12 ], local[ 13 ] ] : [ local[ 12 ], local[ 13 ], local[ 14 ] ] )
+    const x = encodeStepValue( planar ? xRatios.slice( 0, 2 ) : xRatios )
+    const z = planar ? void 0 : encodeStepValue( direction( local, 8 ) )
 
+    // A minted placement keeps its parent, so its dimension never changes.
     if ( minted?.axis !== void 0 ) {
 
       this.records_.write( minted.axis.point, [ location ] )
-      this.records_.write( minted.axis.z, [ z ] )
       this.records_.write( minted.axis.x, [ x ] )
+
+      if ( minted.axis.z !== void 0 && z !== void 0 ) {
+        this.records_.write( minted.axis.z, [ z ] )
+      }
 
       return placement
     }
 
     const point = this.records_.append( TYPE_NAME.point, [ location ] )
-    const zRecord = this.records_.append( TYPE_NAME.direction, [ z ] )
+    const zRecord = z === void 0 ? void 0 : this.records_.append( TYPE_NAME.direction, [ z ] )
     const xRecord = this.records_.append( TYPE_NAME.direction, [ x ] )
-    const axis = this.records_.append( TYPE_NAME.axis3D, [
-      encodeStepValue( stepRef( point ) ),
-      encodeStepValue( stepRef( zRecord ) ),
-      encodeStepValue( stepRef( xRecord ) ),
-    ] )
+    const axis = zRecord === void 0 ?
+      this.records_.append( TYPE_NAME.axis2D, [
+        encodeStepValue( stepRef( point ) ),
+        encodeStepValue( stepRef( xRecord ) ),
+      ] ) :
+      this.records_.append( TYPE_NAME.axis3D, [
+        encodeStepValue( stepRef( point ) ),
+        encodeStepValue( stepRef( zRecord ) ),
+        encodeStepValue( stepRef( xRecord ) ),
+      ] )
     const axisRecords = { axis, point, z: zRecord, x: xRecord }
     const placementArgs = [ relativeTo, encodeStepValue( stepRef( axis ) ) ]
 

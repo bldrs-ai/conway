@@ -26,6 +26,7 @@ import IfcStepParser from './ifc_step_parser'
 //  - opening O2 (#210) voids W but is placed relative to the storey,
 //    turned 90° about Z;
 //  - wall W3 (#120) and its opening O4 (#230) share one placement, #121;
+//  - the plate (#800) is placed in 2D, (2,0) from a 2D placement at (1,1);
 //  - #13 is one origin placement every relative placement shares.
 const fixture = (schema: string) => `ISO-10303-21;
 HEADER;
@@ -72,6 +73,13 @@ DATA;
 #121=IFCLOCALPLACEMENT(#20,#102);
 #230=IFCOPENINGELEMENT('2hF0kSTOX3ovkcpuOhkPrD',$,'O4',$,$,#121,$,$,$);
 #503=IFCRELVOIDSELEMENT('5hF0kSTOX3ovkcpuOhkPrD',$,$,$,#120,#230);
+#800=IFCPLATE('8hF0kSTOX3ovkcpuOhkPrP',$,'Plate',$,$,#801,$,$,$);
+#801=IFCLOCALPLACEMENT(#802,#803);
+#802=IFCLOCALPLACEMENT($,#804);
+#803=IFCAXIS2PLACEMENT2D(#806,$);
+#804=IFCAXIS2PLACEMENT2D(#805,$);
+#805=IFCCARTESIANPOINT((1.,1.));
+#806=IFCCARTESIANPOINT((2.,0.));
 #700=IFCWALL('7hF0kSTOX3ovkcpuOhkPrW',$,'Bad opening',$,$,#101,$,$,$);
 #701=IFCOPENINGELEMENT('7hF0kSTOX3ovkcpuOhkPrO',$,'Unplaced opening',$,$,$,$,$,$);
 #702=IFCRELVOIDSELEMENT('7hF0kSTOX3ovkcpuOhkPrR',$,$,$,#700,#701);
@@ -98,7 +106,8 @@ const WINDOW = 300
 const COLUMN = 400
 const W3 = 120
 const O4 = 230
-const PRODUCTS = [W, W2, O1, O2, WINDOW, COLUMN, W3, O4]
+const PLATE = 800
+const PRODUCTS = [W, W2, O1, O2, WINDOW, COLUMN, W3, O4, PLATE]
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -143,6 +152,7 @@ const BEFORE: Record<number, Matrix4> = {
   [COLUMN]: translation([5, 0, 3]),
   [W3]: translation([5, 0, 3]),
   [O4]: translation([5, 0, 3]),
+  [PLATE]: translation([3, 1, 0]),
 }
 
 
@@ -357,6 +367,32 @@ describe('IfcPlacementEditor', () => {
 
     // IfcFirstProjAxis: X = (0,1,0); Y = Z × X = (0,0,1).
     expectNear(found[COLUMN], axes([0, 1, 0], [0, 0, 1], [5, 0, 3]), 'Column')
+  })
+
+  test('under a 2D parent a placement stays 2D, and cannot leave the plane', async () => {
+
+    const {overlay, editor, write} = setUp()
+
+    // A quarter turn about Z, then a step along X: both in the plane.
+    await editor.transformPlacement(PLATE, axes([0, 1, 0], [-1, 0, 0], [0, 0, 0]))
+    await editor.transformPlacement(PLATE, translation([1, 0, 0]))
+
+    const types = overlay.appended.map((record) => record.typeName)
+
+    // IfcCorrectLocalPlacement: no 3D placement under a 2D one.
+    expect(types).toContain('IFCAXIS2PLACEMENT2D')
+    expect(types).not.toContain('IFCAXIS2PLACEMENT3D')
+
+    const found = await placements(await write())
+
+    // (3,1) turned a quarter about the origin is (-1,3); then +1 in X.
+    expectNear(found[PLATE], axes([0, 1, 0], [-1, 0, 0], [0, 3, 0]), 'Plate')
+
+    const lifted = setUp()
+
+    await expect(lifted.editor.transformPlacement(PLATE, translation([0, 0, 1])))
+        .rejects.toThrow(/2D placement: it can only move within that plane/)
+    expect(lifted.overlay.isEmpty).toBe(true)
   })
 
   test('the written placements are where conway\'s extraction puts them', async () => {
