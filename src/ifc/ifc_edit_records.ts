@@ -1,0 +1,374 @@
+import { IIndexSetCursor } from '../core/i_index_set_cursor'
+import { extractOneHotLow } from '../indexing/bit_operations'
+import StepStringParser from '../step/parsing/step_string_parser'
+import { recordBody } from '../step/writing/step_attribute_edit'
+import { StepArgumentText, StepEditOverlay } from '../step/writing/step_edit_overlay'
+import { StepToken, lexStep } from '../step/writing/step_lexer'
+import { splitStepArguments } from '../step/writing/step_record_arguments'
+import { StepSpliceError } from '../step/writing/step_splice_writer'
+import Ifc4x3StepModel from './ifc4x3_step_model'
+import IfcStepModel from './ifc_step_model'
+
+
+/** A model the IFC editors work on (IFC2X3 and IFC4 share the first). */
+export type AnyIfcStepModel = IfcStepModel | Ifc4x3StepModel
+
+/**
+ * The explicit attributes of a record an editor reads and writes, by
+ * position. Editors write these out rather than read them from the schema's
+ * reflection, which lists inverse attributes as positional fields too (see
+ * `reflectedFields`), so it would give an IfcPropertySet seven arguments.
+ */
+export interface Layout {
+  readonly arity: number
+  readonly offsets: Readonly< Record< string, number > >
+}
+
+const utf8 = new TextEncoder()
+const latin = new TextDecoder()
+
+/**
+ * Overlay-aware access to an IFC model's records, shared by the IFC editors
+ * (`ifc_property_edit.ts`, `ifc_placement_edit.ts`): a record's arguments
+ * as the overlay has them now (appended, replaced or the source's), writes
+ * to source or appended records, entity types of appended records, and the
+ * top-level records of some types.
+ *
+ * Reads are raw argument text, never materialised entities, so an edit
+ * never pulls an entity graph into memory.
+ */
+export class IfcEditRecords {
+
+  /**
+   * @param model The source model.
+   * @param overlay The overlay edits are recorded in.
+   * @param appendedTypes Type ID of each entity name the editor appends, so
+   * an appended record has a type like a source one.
+   */
+  constructor(
+      public readonly model: AnyIfcStepModel,
+      public readonly overlay: StepEditOverlay,
+      private readonly appendedTypes: ReadonlyMap< string, number > ) {}
+
+  /**
+   * A record's arguments as the overlay has them now: appended, replaced,
+   * or the source's.
+   *
+   * @param expressID The record.
+   * @return {Promise<StepArgumentText[]>} Its arguments.
+   * @throws {StepSpliceError} If it was removed or is not in the model.
+   */
+  public async argumentsOf( expressID: number ): Promise< readonly StepArgumentText[] > {
+
+    if ( this.overlay.removed.has( expressID ) ) {
+      throw new StepSpliceError( `#${expressID} was removed` )
+    }
+
+    const appended = this.overlay.appendedRecord( expressID )
+
+    if ( appended !== void 0 ) {
+      return appended.args
+    }
+
+    const replaced = this.overlay.replaced.get( expressID )
+
+    if ( replaced !== void 0 ) {
+      return replaced
+    }
+
+    if ( this.typeOf( expressID ) === void 0 ) {
+      throw new StepSpliceError( `#${expressID} is not a record in this model` )
+    }
+
+    return splitStepArguments( await recordBody( this.model, expressID ) )
+  }
+
+  /**
+   * Record new arguments for a source or appended record.
+   *
+   * @param expressID The record.
+   * @param args Its arguments.
+   */
+  public write( expressID: number, args: readonly StepArgumentText[] ): void {
+
+    if ( this.overlay.appendedRecord( expressID ) !== void 0 ) {
+      this.overlay.replaceAppendedArguments( expressID, args )
+    } else {
+      this.overlay.replaceArguments( expressID, args )
+    }
+  }
+
+  /**
+   * Append a record, with a new express ID.
+   *
+   * @param typeName Its entity name, one of the editor's appended types.
+   * @param args Its arguments.
+   * @return {number} Its express ID.
+   */
+  public append( typeName: string, args: readonly StepArgumentText[] ): number {
+
+    const expressID = this.overlay.allocateExpressID()
+
+    this.overlay.appendArgumentsWithID( expressID, typeName, args )
+
+    return expressID
+  }
+
+  /**
+   * A record's entity type, appended records included.
+   *
+   * @param expressID The record.
+   * @return {number | undefined} Its type ID.
+   */
+  public typeOf( expressID: number ): number | undefined {
+
+    const appended = this.overlay.appendedRecord( expressID )
+
+    if ( appended !== void 0 ) {
+      return this.appendedTypes.get( appended.typeName )
+    }
+
+    const localID = this.model.resolveExpressID( expressID )
+
+    return localID === void 0 ? void 0 : this.model.typeIDOf( localID )
+  }
+
+  /**
+   * Express IDs of the model's top-level records of some types, less those
+   * the overlay removed.
+   *
+   * @param query The type IDs (a type's `query`, its subtypes included).
+   * @return {number[]} The express IDs.
+   */
+  public recordsOf( query: readonly number[] ): number[] {
+
+    const ids: number[] = []
+    // The two schemas' models index different type enums; the query comes
+    // from the model's own schema.
+    const typeIndex = this.model.typeIndex as { cursor( ...types: number[] ): IIndexSetCursor }
+    const cursor = typeIndex.cursor( ...query )
+
+    try {
+      while ( cursor.step() ) {
+
+        const high = cursor.high
+        let low = cursor.low
+
+        while ( low !== 0 ) {
+
+          const bit = extractOneHotLow( low )
+
+          low ^= ( 1 << bit )
+
+          const expressID = this.model.getExpressIDByLocalID( high | bit )
+
+          if ( expressID !== void 0 && !this.overlay.removed.has( expressID ) ) {
+            ids.push( expressID )
+          }
+        }
+      }
+    } finally {
+      cursor.free()
+    }
+
+    return ids
+  }
+}
+
+/**
+ * An attribute's offset.
+ *
+ * @param layout The type's layout.
+ * @param name The attribute.
+ * @return {number} Its offset.
+ */
+export function field( layout: Layout, name: string ): number {
+
+  const offset = layout.offsets[ name ]
+
+  if ( offset === void 0 ) {
+    throw new StepSpliceError( `No attribute ${name} here` )
+  }
+
+  return offset
+}
+
+/**
+ * A record with every argument `$`.
+ *
+ * @param layout Its layout.
+ * @return {StepArgumentText[]} The arguments.
+ */
+export function blank( layout: Layout ): StepArgumentText[] {
+  return new Array< StepArgumentText >( layout.arity ).fill( '$' )
+}
+
+/**
+ * Add to a set in a map, creating it.
+ *
+ * @param index The map.
+ * @param key The key.
+ * @param value The value.
+ */
+export function addTo( index: Map< number, Set< number > >, key: number, value: number ): void {
+
+  let set = index.get( key )
+
+  if ( set === void 0 ) {
+    set = new Set()
+    index.set( key, set )
+  }
+
+  set.add( value )
+}
+
+/**
+ * An argument's bytes and tokens.
+ *
+ * @param arg The argument.
+ * @return {Array} Bytes and tokens, or undefined if it does not lex.
+ */
+export function tokensOf( arg: StepArgumentText | undefined ):
+  [ Uint8Array, StepToken[] ] | undefined {
+
+  if ( arg === void 0 ) {
+    return void 0
+  }
+
+  const bytes = typeof arg === 'string' ? utf8.encode( arg ) : arg
+
+  try {
+    return [ bytes, lexStep( bytes ) ]
+  } catch {
+    return void 0
+  }
+}
+
+/**
+ * A token's text.
+ *
+ * @param bytes The bytes it was lexed from.
+ * @param token The token.
+ * @return {string} Its text.
+ */
+export function tokenText( bytes: Uint8Array, token: StepToken ): string {
+  return latin.decode( bytes.subarray( token.start, token.end ) )
+}
+
+/**
+ * The express ID an argument references, if it is exactly `#n`.
+ *
+ * @param arg The argument.
+ * @return {number | undefined} The ID.
+ */
+export function referenceOf( arg: StepArgumentText | undefined ): number | undefined {
+
+  const lexed = tokensOf( arg )
+
+  if ( lexed === void 0 || lexed[ 1 ].length !== 1 || lexed[ 1 ][ 0 ].kind !== 'reference' ) {
+    return
+  }
+
+  const [ bytes, [ token ] ] = lexed
+
+  return Number( tokenText( bytes, token ).slice( 1 ) )
+}
+
+/**
+ * The items of a flat list argument, `(a,b,…)`, each as one token's text.
+ *
+ * @param arg The argument.
+ * @param kind The kind every item must be.
+ * @return {string[] | undefined} The items, or undefined for anything else.
+ */
+function listOf(
+    arg: StepArgumentText | undefined,
+    kind: StepToken[ 'kind' ] ): string[] | undefined {
+
+  const lexed = tokensOf( arg )
+
+  if ( lexed === void 0 ) {
+    return
+  }
+
+  const [ bytes, tokens ] = lexed
+
+  if ( tokens.length < 2 || tokenText( bytes, tokens[ 0 ] ) !== '(' ||
+       tokenText( bytes, tokens[ tokens.length - 1 ] ) !== ')' ) {
+    return
+  }
+
+  if ( tokens.length === 2 ) {
+    return []
+  }
+
+  const items: string[] = []
+
+  for ( let index = 1; index < tokens.length - 1; ++index ) {
+
+    const token = tokens[ index ]
+    const expectItem = ( index % 2 ) === 1
+
+    if ( expectItem ) {
+      if ( token.kind !== kind ) {
+        return
+      }
+
+      items.push( tokenText( bytes, token ) )
+    } else if ( tokenText( bytes, token ) !== ',' ) {
+      return
+    }
+  }
+
+  // `(#1,)` would end on a comma.
+  return ( tokens.length % 2 ) === 1 ? items : void 0
+}
+
+/**
+ * The express IDs a list argument holds, if it is exactly `(#a,#b,…)`.
+ *
+ * @param arg The argument.
+ * @return {number[] | undefined} The IDs.
+ */
+export function referencesOf( arg: StepArgumentText | undefined ): number[] | undefined {
+  return listOf( arg, 'reference' )?.map( ( text ) => Number( text.slice( 1 ) ) )
+}
+
+/**
+ * The numbers a list argument holds, if it is exactly `(x,y,…)` of REALs
+ * or INTEGERs (`0.`, `-1.5E-3`, `2`).
+ *
+ * @param arg The argument.
+ * @return {number[] | undefined} The numbers.
+ */
+export function numbersOf( arg: StepArgumentText | undefined ): number[] | undefined {
+
+  const items = listOf( arg, 'word' )
+
+  if ( items === void 0 ) {
+    return
+  }
+
+  const numbers = items.map( Number )
+
+  return numbers.every( Number.isFinite ) ? numbers : void 0
+}
+
+/**
+ * Decode a STEP string argument; undefined for `$` or anything else.
+ *
+ * @param arg The argument.
+ * @return {string | undefined} The string.
+ */
+export function decodeString( arg: StepArgumentText | undefined ): string | undefined {
+
+  const lexed = tokensOf( arg )
+
+  if ( lexed === void 0 || lexed[ 1 ].length !== 1 || lexed[ 1 ][ 0 ].kind !== 'string' ) {
+    return
+  }
+
+  const [ bytes, [ token ] ] = lexed
+
+  return StepStringParser.Instance.extract( bytes, token.start, token.end )
+}

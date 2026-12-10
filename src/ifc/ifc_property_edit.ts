@@ -1,10 +1,5 @@
-import { IIndexSetCursor } from '../core/i_index_set_cursor'
-import { extractOneHotLow } from '../indexing/bit_operations'
-import StepStringParser from '../step/parsing/step_string_parser'
-import { recordBody } from '../step/writing/step_attribute_edit'
 import { StepArgumentText, StepEditOverlay } from '../step/writing/step_edit_overlay'
-import { StepToken, lexStep } from '../step/writing/step_lexer'
-import { splitStepArguments } from '../step/writing/step_record_arguments'
+import { StepToken } from '../step/writing/step_lexer'
 import { StepSpliceError } from '../step/writing/step_splice_writer'
 import {
   STEP_NULL,
@@ -33,12 +28,23 @@ import {
   IfcTypeObject as Ifc4x3TypeObject,
 } from './ifc4x3_gen'
 import Ifc4x3StepModel from './ifc4x3_step_model'
+import {
+  AnyIfcStepModel,
+  IfcEditRecords,
+  Layout,
+  addTo,
+  blank,
+  decodeString,
+  field,
+  referenceOf,
+  referencesOf,
+  tokenText,
+  tokensOf,
+} from './ifc_edit_records'
 import { mintIfcGlobalId } from './ifc_global_id'
-import IfcStepModel from './ifc_step_model'
 
 
-/** A model the property editor works on. */
-export type AnyIfcStepModel = IfcStepModel | Ifc4x3StepModel
+export type { AnyIfcStepModel } from './ifc_edit_records'
 
 /**
  * What {@link IfcPropertyEditor#setProperty} did, for a caller (an edit log,
@@ -113,8 +119,6 @@ const TYPE_NAME = {
   singleValue: 'IFCPROPERTYSINGLEVALUE',
 } as const
 
-const utf8 = new TextEncoder()
-
 /** IFC4's list form of RelatingPropertyDefinition. */
 const DEFINITION_SET = 'IFCPROPERTYSETDEFINITIONSET'
 
@@ -127,16 +131,10 @@ interface Definition {
 
 /**
  * The explicit attributes of the records the editor reads and writes, by
- * position. They are the same in IFC2X3, IFC4 and IFC4X3 (4X3 renames
- * IfcProperty.Description to Specification, at the same place). Written out
- * rather than read from the schema's reflection, which lists inverse
- * attributes as positional fields too (see `reflectedFields`), so it would
- * give an IfcPropertySet seven arguments.
+ * position (see {@link Layout}). They are the same in IFC2X3, IFC4 and
+ * IFC4X3 (4X3 renames IfcProperty.Description to Specification, at the same
+ * place).
  */
-interface Layout {
-  readonly arity: number
-  readonly offsets: Readonly< Record< string, number > >
-}
 
 const ROOT = { GlobalId: 0, OwnerHistory: 1, Name: 2, Description: 3 }
 
@@ -201,6 +199,7 @@ export class IfcPropertyEditor {
 
   private readonly types_: PropertyTypes
   private readonly random_?: ( bytes: Uint8Array ) => Uint8Array
+  private readonly records_: IfcEditRecords
 
   private indexed_ = false
   /** object → rels whose RelatedObjects hold it. */
@@ -222,12 +221,19 @@ export class IfcPropertyEditor {
    * @param options Options.
    */
   constructor(
-      private readonly model: AnyIfcStepModel,
+      model: AnyIfcStepModel,
       private readonly overlay: StepEditOverlay,
       options: IfcPropertyEditorOptions = {} ) {
 
-    this.types_ = model instanceof Ifc4x3StepModel ? IFC4X3_TYPES : IFC4_TYPES
+    const types = model instanceof Ifc4x3StepModel ? IFC4X3_TYPES : IFC4_TYPES
+
+    this.types_ = types
     this.random_ = options.random
+    this.records_ = new IfcEditRecords( model, overlay, new Map( [
+      [ TYPE_NAME.singleValue, types.singleValue ],
+      [ TYPE_NAME.propertySet, types.propertySet ],
+      [ TYPE_NAME.relation, types.relation ],
+    ] ) )
   }
 
   /**
@@ -259,8 +265,8 @@ export class IfcPropertyEditor {
 
     await this.index_()
 
-    const objectArgs = await this.argumentsOf_( objectID )
-    const objectType = this.typeOf_( objectID )
+    const objectArgs = await this.records_.argumentsOf( objectID )
+    const objectType = this.records_.typeOf( objectID )
 
     if ( objectType === void 0 || !this.types_.objectQuery.includes( objectType ) ) {
       throw new StepSpliceError( `#${objectID} is not an IfcObjectDefinition` )
@@ -273,7 +279,7 @@ export class IfcPropertyEditor {
     }
 
     const setLayout = LAYOUT.propertySet
-    const setArgs = await this.argumentsOf_( binding.propertySet )
+    const setArgs = await this.records_.argumentsOf( binding.propertySet )
     const properties = referencesOf( setArgs[ field( setLayout, 'HasProperties' ) ] )
 
     if ( properties === void 0 ) {
@@ -288,10 +294,10 @@ export class IfcPropertyEditor {
     if ( existing !== void 0 && !setShared &&
          ( this.holdersByProperty_.get( existing )?.size ?? 0 ) <= 1 ) {
 
-      const args = ( await this.argumentsOf_( existing ) ).slice()
+      const args = ( await this.records_.argumentsOf( existing ) ).slice()
 
       args[ valueOffset ] = encodedValue
-      this.write_( existing, args )
+      this.records_.write( existing, args )
 
       return { kind: 'updated', property: existing, ...binding }
     }
@@ -302,7 +308,7 @@ export class IfcPropertyEditor {
     let propertyArgs: StepArgumentText[]
 
     if ( existing !== void 0 ) {
-      propertyArgs = ( await this.argumentsOf_( existing ) ).slice()
+      propertyArgs = ( await this.records_.argumentsOf( existing ) ).slice()
       propertyArgs[ valueOffset ] = encodedValue
     } else {
       propertyArgs = this.newSingleValue_( propertyName, encodedValue )
@@ -319,7 +325,7 @@ export class IfcPropertyEditor {
       const args = setArgs.slice()
 
       args[ field( setLayout, 'HasProperties' ) ] = encodeStepValue( nextProperties.map( stepRef ) )
-      this.write_( binding.propertySet, args )
+      this.records_.write( binding.propertySet, args )
       this.relink_( this.holdersByProperty_, binding.propertySet, properties, nextProperties )
 
       return { kind: existing !== void 0 ? 'replaced' : 'added', property, ...binding }
@@ -358,7 +364,7 @@ export class IfcPropertyEditor {
     this.overlay.appendArgumentsWithID( copy, TYPE_NAME.propertySet, copyArgs )
     this.relink_( this.holdersByProperty_, copy, [], nextProperties )
 
-    const relationArgs = ( await this.argumentsOf_( binding.relation ) ).slice()
+    const relationArgs = ( await this.records_.argumentsOf( binding.relation ) ).slice()
     const related = referencesOf( relationArgs[ relatedOffset ] ) as number[]
     const definition = definitionOf( relationArgs[ definitionOffset ] ) as Definition
     // The rel's definition with the copy in the shared set's place. An
@@ -374,7 +380,7 @@ export class IfcPropertyEditor {
       // The object is the rel's only one; the pset is shared through other
       // rels or a type. Point this rel at the copy.
       relationArgs[ definitionOffset ] = nextDefinition
-      this.write_( binding.relation, relationArgs )
+      this.records_.write( binding.relation, relationArgs )
       this.relationsBySet_.get( binding.propertySet )?.delete( binding.relation )
       addTo( this.relationsBySet_, copy, binding.relation )
 
@@ -386,11 +392,11 @@ export class IfcPropertyEditor {
     // shared rel's OwnerHistory, Name and Description.
     relationArgs[ relatedOffset ] =
       encodeStepValue( related.filter( ( id ) => id !== objectID ).map( stepRef ) )
-    this.write_( binding.relation, relationArgs )
+    this.records_.write( binding.relation, relationArgs )
     this.relationsByObject_.get( objectID )?.delete( binding.relation )
 
     const relation = this.overlay.allocateExpressID()
-    const newRelationArgs = ( await this.argumentsOf_( binding.relation ) ).slice()
+    const newRelationArgs = ( await this.records_.argumentsOf( binding.relation ) ).slice()
 
     newRelationArgs[ field( relationLayout, 'GlobalId' ) ] = this.globalId_()
     newRelationArgs[ relatedOffset ] = encodeStepValue( [ stepRef( objectID ) ] )
@@ -473,16 +479,16 @@ export class IfcPropertyEditor {
     for ( const relation of this.relationsByObject_.get( objectID ) ?? [] ) {
 
       const definition = definitionOf(
-          ( await this.argumentsOf_( relation ) )[ field( relationLayout, 'RelatingPropertyDefinition' ) ] )
+          ( await this.records_.argumentsOf( relation ) )[ field( relationLayout, 'RelatingPropertyDefinition' ) ] )
 
       for ( const member of definition?.members ?? [] ) {
 
-        if ( this.typeOf_( member ) !== this.types_.propertySet ) {
+        if ( this.records_.typeOf( member ) !== this.types_.propertySet ) {
           continue
         }
 
         const setName = decodeString(
-            ( await this.argumentsOf_( member ) )[ field( setLayout, 'Name' ) ] )
+            ( await this.records_.argumentsOf( member ) )[ field( setLayout, 'Name' ) ] )
 
         if ( setName === name ) {
           found.push( { relation, propertySet: member } )
@@ -524,7 +530,7 @@ export class IfcPropertyEditor {
 
     const relationLayout = LAYOUT.relation
     const related = referencesOf(
-        ( await this.argumentsOf_( binding.relation ) )[ field( relationLayout, 'RelatedObjects' ) ] )
+        ( await this.records_.argumentsOf( binding.relation ) )[ field( relationLayout, 'RelatedObjects' ) ] )
 
     return related === void 0 || new Set( related ).size > 1
   }
@@ -547,11 +553,11 @@ export class IfcPropertyEditor {
 
     for ( const property of properties ) {
 
-      if ( decodeString( ( await this.argumentsOf_( property ) )[ 0 ] ) !== name ) {
+      if ( decodeString( ( await this.records_.argumentsOf( property ) )[ 0 ] ) !== name ) {
         continue
       }
 
-      if ( this.typeOf_( property ) !== this.types_.singleValue ) {
+      if ( this.records_.typeOf( property ) !== this.types_.singleValue ) {
         throw new StepSpliceError(
             `#${propertySet}'s ${JSON.stringify( name )} (#${property}) ` +
             'is not an IfcPropertySingleValue; its kind is not changed' )
@@ -582,9 +588,9 @@ export class IfcPropertyEditor {
     const relationLayout = LAYOUT.relation
     const setLayout = LAYOUT.propertySet
 
-    for ( const relation of this.recordsOf_( this.types_.relationQuery ) ) {
+    for ( const relation of this.records_.recordsOf( this.types_.relationQuery ) ) {
 
-      const args = await this.argumentsOf_( relation )
+      const args = await this.records_.argumentsOf( relation )
       for ( const member of definitionOf(
           args[ field( relationLayout, 'RelatingPropertyDefinition' ) ] )?.members ?? [] ) {
         addTo( this.relationsBySet_, member, relation )
@@ -595,9 +601,9 @@ export class IfcPropertyEditor {
       }
     }
 
-    for ( const propertySet of this.recordsOf_( this.types_.propertySetQuery ) ) {
+    for ( const propertySet of this.records_.recordsOf( this.types_.propertySetQuery ) ) {
 
-      const args = await this.argumentsOf_( propertySet )
+      const args = await this.records_.argumentsOf( propertySet )
 
       for ( const property of referencesOf( args[ field( setLayout, 'HasProperties' ) ] ) ?? [] ) {
         addTo( this.holdersByProperty_, property, propertySet )
@@ -611,125 +617,14 @@ export class IfcPropertyEditor {
     ]
 
     for ( const [query, offset, index] of others ) {
-      for ( const holder of this.recordsOf_( query ) ) {
-        for ( const target of referencesOf( ( await this.argumentsOf_( holder ) )[ offset ] ) ?? [] ) {
+      for ( const holder of this.records_.recordsOf( query ) ) {
+        for ( const target of referencesOf( ( await this.records_.argumentsOf( holder ) )[ offset ] ) ?? [] ) {
           addTo( index, target, holder )
         }
       }
     }
 
     this.indexed_ = true
-  }
-
-  /**
-   * Express IDs of the model's top-level records of some types, less those
-   * the overlay removed.
-   *
-   * @param query The type IDs (a type's `query`, its subtypes included).
-   * @return {number[]} The express IDs.
-   */
-  private recordsOf_( query: readonly number[] ): number[] {
-
-    const ids: number[] = []
-    // The two schemas' models index different type enums; the query came from
-    // the model's own schema (see the constructor).
-    const typeIndex = this.model.typeIndex as { cursor( ...types: number[] ): IIndexSetCursor }
-    const cursor = typeIndex.cursor( ...query )
-
-    try {
-      while ( cursor.step() ) {
-
-        const high = cursor.high
-        let low = cursor.low
-
-        while ( low !== 0 ) {
-
-          const bit = extractOneHotLow( low )
-
-          low ^= ( 1 << bit )
-
-          const expressID = this.model.getExpressIDByLocalID( high | bit )
-
-          if ( expressID !== void 0 && !this.overlay.removed.has( expressID ) ) {
-            ids.push( expressID )
-          }
-        }
-      }
-    } finally {
-      cursor.free()
-    }
-
-    return ids
-  }
-
-  /**
-   * A record's arguments as the overlay has them now: appended, replaced,
-   * or the source's.
-   *
-   * @param expressID The record.
-   * @return {Promise<StepArgumentText[]>} Its arguments.
-   */
-  private async argumentsOf_( expressID: number ): Promise< readonly StepArgumentText[] > {
-
-    if ( this.overlay.removed.has( expressID ) ) {
-      throw new StepSpliceError( `#${expressID} was removed` )
-    }
-
-    const appended = this.overlay.appendedRecord( expressID )
-
-    if ( appended !== void 0 ) {
-      return appended.args
-    }
-
-    const replaced = this.overlay.replaced.get( expressID )
-
-    if ( replaced !== void 0 ) {
-      return replaced
-    }
-
-    if ( this.typeOf_( expressID ) === void 0 ) {
-      throw new StepSpliceError( `#${expressID} is not a record in this model` )
-    }
-
-    return splitStepArguments( await recordBody( this.model, expressID ) )
-  }
-
-  /**
-   * Record new arguments for a source or appended record.
-   *
-   * @param expressID The record.
-   * @param args Its arguments.
-   */
-  private write_( expressID: number, args: readonly StepArgumentText[] ): void {
-
-    if ( this.overlay.appendedRecord( expressID ) !== void 0 ) {
-      this.overlay.replaceAppendedArguments( expressID, args )
-    } else {
-      this.overlay.replaceArguments( expressID, args )
-    }
-  }
-
-  /**
-   * A record's entity type, appended records included.
-   *
-   * @param expressID The record.
-   * @return {number | undefined} Its type ID.
-   */
-  private typeOf_( expressID: number ): number | undefined {
-
-    const appended = this.overlay.appendedRecord( expressID )
-
-    if ( appended !== void 0 ) {
-      const name = appended.typeName
-
-      return name === TYPE_NAME.singleValue ? this.types_.singleValue :
-        name === TYPE_NAME.propertySet ? this.types_.propertySet :
-        name === TYPE_NAME.relation ? this.types_.relation : void 0
-    }
-
-    const localID = this.model.resolveExpressID( expressID )
-
-    return localID === void 0 ? void 0 : this.model.typeIDOf( localID )
   }
 
   /**
@@ -796,94 +691,6 @@ export class IfcPropertyEditor {
 }
 
 /**
- * An attribute's offset.
- *
- * @param layout The type's layout.
- * @param name The attribute.
- * @return {number} Its offset.
- */
-function field( layout: Layout, name: string ): number {
-
-  const offset = layout.offsets[ name ]
-
-  if ( offset === void 0 ) {
-    throw new StepSpliceError( `No attribute ${name} here` )
-  }
-
-  return offset
-}
-
-/**
- * A record with every argument `$`.
- *
- * @param layout Its layout.
- * @return {StepArgumentText[]} The arguments.
- */
-function blank( layout: Layout ): StepArgumentText[] {
-  return new Array< StepArgumentText >( layout.arity ).fill( '$' )
-}
-
-/**
- * Add to a set in a map, creating it.
- *
- * @param index The map.
- * @param key The key.
- * @param value The value.
- */
-function addTo( index: Map< number, Set< number > >, key: number, value: number ): void {
-
-  let set = index.get( key )
-
-  if ( set === void 0 ) {
-    set = new Set()
-    index.set( key, set )
-  }
-
-  set.add( value )
-}
-
-/**
- * An argument's bytes and tokens.
- *
- * @param arg The argument.
- * @return {Array} Bytes and tokens, or undefined if it does not lex.
- */
-function tokensOf( arg: StepArgumentText | undefined ):
-  [ Uint8Array, StepToken[] ] | undefined {
-
-  if ( arg === void 0 ) {
-    return
-  }
-
-  const bytes = typeof arg === 'string' ? utf8.encode( arg ) : arg
-
-  try {
-    return [ bytes, lexStep( bytes ) ]
-  } catch {
-    return
-  }
-}
-
-/**
- * The express ID an argument references, if it is exactly `#n`.
- *
- * @param arg The argument.
- * @return {number | undefined} The ID.
- */
-function referenceOf( arg: StepArgumentText | undefined ): number | undefined {
-
-  const lexed = tokensOf( arg )
-
-  if ( lexed === void 0 || lexed[ 1 ].length !== 1 || lexed[ 1 ][ 0 ].kind !== 'reference' ) {
-    return
-  }
-
-  const [ bytes, [ token ] ] = lexed
-
-  return Number( new TextDecoder().decode( bytes.subarray( token.start + 1, token.end ) ) )
-}
-
-/**
  * The psets a rel's RelatingPropertyDefinition names: `#n`, or IFC4's
  * `IFCPROPERTYSETDEFINITIONSET((#a,#b,…))`.
  *
@@ -905,8 +712,7 @@ function definitionOf( arg: StepArgumentText | undefined ): Definition | undefin
   }
 
   const [ bytes, tokens ] = lexed
-  const text = ( token: StepToken ) =>
-    new TextDecoder().decode( bytes.subarray( token.start, token.end ) )
+  const text = ( token: StepToken ) => tokenText( bytes, token )
 
   if ( tokens.length < 4 || tokens[ 0 ].kind !== 'word' ||
        text( tokens[ 0 ] ).toUpperCase() !== DEFINITION_SET ||
@@ -919,72 +725,4 @@ function definitionOf( arg: StepArgumentText | undefined ): Definition | undefin
   const members = referencesOf( inner )
 
   return members === void 0 ? void 0 : { members, isSet: true }
-}
-
-/**
- * The express IDs a list argument holds, if it is exactly `(#a,#b,…)`.
- *
- * @param arg The argument.
- * @return {number[] | undefined} The IDs.
- */
-function referencesOf( arg: StepArgumentText | undefined ): number[] | undefined {
-
-  const lexed = tokensOf( arg )
-
-  if ( lexed === void 0 ) {
-    return
-  }
-
-  const [ bytes, tokens ] = lexed
-  const text = ( token: StepToken ) =>
-    new TextDecoder().decode( bytes.subarray( token.start, token.end ) )
-
-  if ( tokens.length < 2 || text( tokens[ 0 ] ) !== '(' ||
-       text( tokens[ tokens.length - 1 ] ) !== ')' ) {
-    return
-  }
-
-  if ( tokens.length === 2 ) {
-    return []
-  }
-
-  const ids: number[] = []
-
-  for ( let index = 1; index < tokens.length - 1; ++index ) {
-
-    const token = tokens[ index ]
-    const expectReference = ( index % 2 ) === 1
-
-    if ( expectReference ) {
-      if ( token.kind !== 'reference' ) {
-        return
-      }
-
-      ids.push( Number( text( token ).slice( 1 ) ) )
-    } else if ( text( token ) !== ',' ) {
-      return
-    }
-  }
-
-  // `(#1,)` would end on a comma.
-  return ( tokens.length % 2 ) === 1 ? ids : void 0
-}
-
-/**
- * Decode a STEP string argument; undefined for `$` or anything else.
- *
- * @param arg The argument.
- * @return {string | undefined} The string.
- */
-function decodeString( arg: StepArgumentText | undefined ): string | undefined {
-
-  const lexed = tokensOf( arg )
-
-  if ( lexed === void 0 || lexed[ 1 ].length !== 1 || lexed[ 1 ][ 0 ].kind !== 'string' ) {
-    return
-  }
-
-  const [ bytes, [ token ] ] = lexed
-
-  return StepStringParser.Instance.extract( bytes, token.start, token.end )
 }

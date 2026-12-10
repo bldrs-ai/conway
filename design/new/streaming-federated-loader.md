@@ -1504,7 +1504,22 @@ implementation a later arc):
   edits build on earlier ones. The generated reflection lists inverse
   attributes as positional fields, so `reflectedFields` drops them by the
   generator's numbering, and the editor writes its three entities from
-  fixed layouts. Next: placements and new products (Share
+  fixed layouts.
+- **As built (slice 3, 2026-12):** `ifc/ifc_placement_edit.ts`'s
+  `IfcPlacementEditor` moves a product: `setPlacement(product, {location,
+  axis, refDirection})` relative to its unchanged PlacementRelTo, or
+  `transformPlacement(product, delta)` by a rigid world-frame transform
+  (Share's `transform` op, once the op's matrix is in the model's frame).
+  A source placement record is never edited: the element gets a new
+  IfcLocalPlacement, IfcAxis2Placement3D, point and directions, and a later
+  move rewrites those in place. The openings voiding the element follow it
+  (re-related to its new placement when they were relative to its old
+  one, otherwise moved by the same delta), because a viewer draws the
+  element with its holes cut; fillings, parts and anything else placed
+  relative to it stay put, as they do on screen. Only IfcLocalPlacement
+  chains are read; grid placements, cycles and non-rigid deltas are
+  refused before anything is written. Its record access is shared with the
+  property editor in `ifc/ifc_edit_records.ts`. Next: new products (Share
   `design/new/create-engine.md` §B2 slices 3–4).
 
 ## Non-goals
