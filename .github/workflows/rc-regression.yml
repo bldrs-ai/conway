@@ -757,7 +757,15 @@ jobs:
           root = sys.argv[1]
           git = lambda *a: subprocess.run(['git', *a], cwd=root, capture_output=True,
                                           text=True, check=True).stdout
-          changed = git('diff', '--name-only', 'HEAD', '--', 'regression/test_models')
+          # --numstat rather than --name-only: the added+deleted line count
+          # per digest CSV is the churn the models are ordered by below.
+          numstat = git('diff', '--numstat', 'HEAD', '--', 'regression/test_models')
+          churn = {}
+          for l in numstat.splitlines():
+              added, deleted, name = l.split('\t', 2)
+              if added != '-':
+                  churn[os.path.basename(name)[:-4]] = int(added) + int(deleted)
+          changed = '\n'.join(l.split('\t', 2)[2] for l in numstat.splitlines())
           untracked = git('ls-files', '--others', '--exclude-standard', '--',
                           'regression/test_models')
           meta = {'errors.csv', 'failed.csv', 'main.csv', 'changes.csv',
@@ -770,6 +778,7 @@ jobs:
           new_stems = digest_stems(untracked)
           stems = digest_stems(changed) | new_stems
           models, found = [], set()
+          rank = {}
           for top in ('ifc', 'step'):
               for dirpath, _, files in os.walk(os.path.join(root, top)):
                   for f in files:
@@ -778,9 +787,19 @@ jobs:
                               ext.lower() in ('.ifc', '.step', '.stp')):
                           found.add(stem)
                           p = os.path.join(dirpath, f)
-                          models.append(f'{p}\tnew' if stem in new_stems else p)
+                          line = f'{p}\tnew' if stem in new_stems else p
+                          models.append(line)
+                          rank[line] = (stem in new_stems, -churn.get(stem, 0), p)
+          # Render order, since the report renders the list in order and
+          # stops at --max (and the step at its time cap). Models whose
+          # committed digests this baseline changes come first, most churned
+          # rows first: they are what merging the PR changes. New models
+          # follow in path order. Path order alone once spent the whole
+          # 60-model cap on new fixtures under ifc/thatopen/fixtures/ and
+          # left every large real model unrendered (test-models#93).
+          models.sort(key=lambda m: rank[m])
           with open('rc_changed_models.txt', 'w') as fh:
-              fh.write('\n'.join(sorted(models)) + ('\n' if models else ''))
+              fh.write('\n'.join(models) + ('\n' if models else ''))
           print(f'{len(models)} digest-changed/new model(s)')
           missing = sorted(stems - found)
           if missing:
@@ -928,6 +947,61 @@ jobs:
           printf 'conway %s @ %s\n' "${{ github.ref_name }}" "${{ github.sha }}" \
             > models/regression/test_models/engine.txt
 
+      # The re-bless PR's description, composed per run so it says only what
+      # this PR carries. Two parts vary:
+      #
+      #  - The benchmarks paragraph appears only when "Bless perf snapshot and
+      #    delta" wrote a snapshot, i.e. on an rc-* tag that produced a
+      #    perf.csv. A workflow_dispatch from a branch writes none, and a
+      #    description promising `benchmarks/` files the PR does not contain
+      #    sent a reviewer looking for them (test-models#93). Read from the
+      #    checkout's state, not the ref, so the text follows what is there.
+      #
+      #  - A pointer to the "Visual Diff" comment, which the steps after the
+      #    PR opens post once the renders finish. It is posted with the
+      #    re-bless token, so GitHub shows the token's owner as its author and
+      #    it reads as that person's own note; say where the pictures are.
+      - name: Compose the re-bless PR body
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          BENCH=$(git -C models status --porcelain -- benchmarks | wc -l | tr -d ' ')
+          {
+            echo "Full-corpus digest regression for conway **\`${REF_NAME}\`**"
+            echo "([\`${REPO}@${SHA}\`](https://github.com/${REPO}/commit/${SHA}),"
+            echo "run [${RUN_ID}](https://github.com/${REPO}/actions/runs/${RUN_ID}))."
+            echo ""
+            echo "**This diff is the release candidate's regression report.** Every"
+            echo "changed digest is a model whose geometry differs from the last"
+            echo "blessed baseline. No NEW parse/extract failures were detected (the"
+            echo "generating workflow gates on failures added vs the committed"
+            echo "\`failed.csv\`; pre-existing known-failers do not block the rc, and"
+            echo "any that this run resolved drop out of \`failed.csv\` in this diff)."
+            echo "Review the churn and merge to bless — from then on, per-PR smoke"
+            echo "diffs in conway mean \"this PR moved geometry\", not accumulated"
+            echo "drift."
+            echo ""
+            echo "**Before/after renders** of the changed and new models are in the"
+            echo "**Visual Diff** comment below. This workflow posts it a few minutes"
+            echo "after opening the PR, once the renders finish. GitHub shows it as"
+            echo "written by the owner of the re-bless token, but the workflow wrote it."
+            echo "A digest change that renders below the pixel threshold is listed"
+            echo "there by name rather than shown."
+            echo ""
+            if [ "$BENCH" != "0" ]; then
+              echo "\`benchmarks/conway<version>-ci_<repo>/\` carries this run's steady"
+              echo "per-model timings plus a delta against the previous blessed"
+              echo "snapshot. Read that directory's \`README.md\` before differencing it"
+              echo "against an older snapshot — the timing columns are comparable"
+              echo "across harnesses, the memory columns are not."
+              echo ""
+            fi
+            echo "Generated by conway's \`rc-regression\` workflow."
+          } > rebless_pr_body.md
+
       # Open (or update) a PR in the target repo with only the baseline diff.
       # add-paths scopes the commit to regression/test_models so nothing else
       # in the checkout (e.g. LFS smudge artifacts) can leak in.
@@ -952,34 +1026,18 @@ jobs:
 
             conway ${{ github.ref_name }} @ ${{ github.sha }}
           title: "Bless regression baselines: ${{ steps.rebless_label.outputs.label }}"
-          body: |
-            Full-corpus digest regression for conway **`${{ github.ref_name }}`**
-            ([`${{ github.repository }}@${{ github.sha }}`](https://github.com/${{ github.repository }}/commit/${{ github.sha }}),
-            run [${{ github.run_id }}](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})).
-
-            **This diff is the release candidate's regression report.** Every
-            changed digest is a model whose geometry differs from the last
-            blessed baseline. No NEW parse/extract failures were detected (the
-            generating workflow gates on failures added vs the committed
-            `failed.csv`; pre-existing known-failers do not block the rc, and
-            any that this run resolved drop out of `failed.csv` in this diff).
-            Review the churn and merge to bless — from then on, per-PR smoke
-            diffs in conway mean "this PR moved geometry", not accumulated
-            drift.
-
-            `benchmarks/conway<version>-ci_<repo>/` carries this run's steady
-            per-model timings plus a delta against the previous blessed
-            snapshot. Read that directory's `README.md` before differencing it
-            against an older snapshot — the timing columns are comparable
-            across harnesses, the memory columns are not.
-
-            Generated by conway's `rc-regression` workflow.
+          body-path: ${{ github.workspace }}/rebless_pr_body.md
 
       # --- Visual diff for the baseline PR (render, publish, comment) ---
       # Candidate = this workspace: it is the build that just regenerated the
       # digests (compiled/ + Dist + node_modules), so the "after" images are
-      # of exactly the engine being blessed. --max 60 is above any rc churn
-      # seen so far (38 models in test-models#71); the report tallies the rest.
+      # of exactly the engine being blessed. --max 200 is above any rc churn
+      # seen so far (126 models in test-models#93, which the old cap of 60
+      # cut); the report tallies the rest. The public render is cheap (60
+      # models in 1m29s on run 48385938629). The private one is bounded by
+      # the step's 30 min cap rather than the count: 51 models took 29m39s on
+      # the same run, so the collector's churn order decides what a cut
+      # drops.
       #
       # Nothing here can fail the rc: the re-bless PR above is the deliverable
       # and the digest diff stands without pictures. continue-on-error on each
@@ -994,7 +1052,7 @@ jobs:
           node scripts/visual_diff_report.cjs \
             --models rc_changed_models.txt \
             --base engines/base --cand "$GITHUB_WORKSPACE" \
-            --out vdout --max 60 \
+            --out vdout --max 200 \
             --diff-threshold 0.0005 \
             --export-timeout 180 \
             --base-label "last blessed (${BLESSED_SHA:0:8})" \
@@ -1088,6 +1146,11 @@ jobs:
         run: |
           {
             echo "## Visual Diff (digest-changed & new models)"
+            echo ""
+            # Posted with REBLESS_TOKEN, so GitHub credits the token's owner.
+            # Say up front that the workflow wrote it, or it reads as that
+            # person's own note and gets skipped.
+            echo "_Posted by conway's \`rc-regression\` workflow ([run](${RUN_URL})). GitHub shows the owner of the re-bless token as the author._"
             echo ""
             # A collector that errored emits no count; that is "unchecked",
             # not "nothing changed", so test its outcome before the count.

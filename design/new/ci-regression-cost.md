@@ -210,11 +210,19 @@ between its two sides:
 - **after:** the rc's own build, the one whose digests are being blessed.
 
 The same renderer and threshold as the per-PR job (`scripts/visual_diff_report.cjs`,
-up to 60 models), one comment on the baseline PR, images on a
+up to 200 models), one comment on the baseline PR, images on a
 `visual-diff-assets` branch *in the target repo*, so private renders stay in
 the private repo. It overlaps the per-PR diffs on purpose: a second check,
 and one whose rows correspond to the diff being merged. It can't fail the
 rc: every step is `continue-on-error` and the render is capped at 30 min.
+Models render in churn order: those whose committed digests the baseline
+changes come first, most changed rows first, then new models. The private
+render runs close to its 30-minute cap (51 models in 29m39s on run
+48385938629), so the order decides what a cut leaves out. Path order once
+spent the old 60-model cap on new fixtures and left every large real model
+unrendered (test-models#93). The comment is posted with the re-bless token,
+so GitHub shows the token's owner as its author. Its first line, and the
+baseline PR's description, say the workflow wrote it.
 Each model's two exports run side by side, each killed after 3 min (a model
 that loads in about a minute and has not exported in three is hung, as in
 conway#792); measured cost is about 2-3x the model's digest-pass load time.
