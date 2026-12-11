@@ -29,9 +29,8 @@ import {
 } from './ifc4x3_gen'
 import Ifc4x3StepModel from './ifc4x3_step_model'
 import {
-  AnyIfcStepModel,
-  IfcEditRecords,
   Layout,
+  StepEditRecords,
   addTo,
   blank,
   decodeString,
@@ -40,11 +39,12 @@ import {
   referencesOf,
   tokenText,
   tokensOf,
-} from './ifc_edit_records'
+} from '../step/writing/step_edit_records'
+import { AnyIfcStepModel } from './ifc_edit_model'
 import { mintIfcGlobalId } from './ifc_global_id'
 
 
-export type { AnyIfcStepModel } from './ifc_edit_records'
+export type { AnyIfcStepModel } from './ifc_edit_model'
 
 /**
  * What {@link IfcPropertyEditor#setProperty} did, for a caller (an edit log,
@@ -199,7 +199,7 @@ export class IfcPropertyEditor {
 
   private readonly types_: PropertyTypes
   private readonly random_?: ( bytes: Uint8Array ) => Uint8Array
-  private readonly records_: IfcEditRecords
+  private readonly records_: StepEditRecords
 
   private indexed_ = false
   /** object → rels whose RelatedObjects hold it. */
@@ -229,7 +229,7 @@ export class IfcPropertyEditor {
 
     this.types_ = types
     this.random_ = options.random
-    this.records_ = new IfcEditRecords( model, overlay, new Map( [
+    this.records_ = new StepEditRecords( model, overlay, new Map( [
       [ TYPE_NAME.singleValue, types.singleValue ],
       [ TYPE_NAME.propertySet, types.propertySet ],
       [ TYPE_NAME.relation, types.relation ],

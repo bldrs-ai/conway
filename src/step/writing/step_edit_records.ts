@@ -1,35 +1,45 @@
-import { IIndexSetCursor } from '../core/i_index_set_cursor'
-import { extractOneHotLow } from '../indexing/bit_operations'
-import StepStringParser from '../step/parsing/step_string_parser'
-import { recordBody } from '../step/writing/step_attribute_edit'
-import { StepArgumentText, StepEditOverlay } from '../step/writing/step_edit_overlay'
-import { StepToken, lexStep } from '../step/writing/step_lexer'
-import { splitStepArguments } from '../step/writing/step_record_arguments'
-import { StepSpliceError } from '../step/writing/step_splice_writer'
-import Ifc4x3StepModel from './ifc4x3_step_model'
-import IfcStepModel from './ifc_step_model'
+import { IIndexSetCursor } from '../../core/i_index_set_cursor'
+import { extractOneHotLow } from '../../indexing/bit_operations'
+import StepStringParser from '../parsing/step_string_parser'
+import { recordBody } from './step_attribute_edit'
+import { StepArgumentText, StepEditOverlay } from './step_edit_overlay'
+import { StepToken, lexStep } from './step_lexer'
+import { splitStepArguments } from './step_record_arguments'
+import { AnyStepModel, StepSpliceError } from './step_splice_writer'
 
-
-/** A model the IFC editors work on (IFC2X3 and IFC4 share the first). */
-export type AnyIfcStepModel = IfcStepModel | Ifc4x3StepModel
 
 /**
  * The explicit attributes of a record an editor reads and writes, by
  * position. Editors write these out rather than read them from the schema's
  * reflection, which lists inverse attributes as positional fields too (see
  * `reflectedFields`), so it would give an IfcPropertySet seven arguments.
+ *
+ * The layout is where two schemas' versions of one entity differ as data:
+ * IFC's IfcCartesianPoint is `(Coordinates)`, AP214's cartesian_point is
+ * `(name, coordinates)`, and code written against attribute names serves
+ * both (`step_axis_placement.ts`).
  */
 export interface Layout {
   readonly arity: number
   readonly offsets: Readonly< Record< string, number > >
+  /**
+   * What a new record holds in an attribute nothing set, as STEP text, by
+   * attribute name; `$` for any not listed. AP214's names are mandatory
+   * strings, so its layouts give `Name: "''"`.
+   */
+  readonly defaults?: Readonly< Record< string, string > >
 }
+
+/** `$`, the null argument. */
+const DOLLAR = 0x24
 
 const utf8 = new TextEncoder()
 const latin = new TextDecoder()
 
 /**
- * Overlay-aware access to an IFC model's records, shared by the IFC editors
- * (`ifc_property_edit.ts`, `ifc_placement_edit.ts`): a record's arguments
+ * Overlay-aware access to a STEP model's records, IFC or AP214, shared by
+ * the editors built on the splice writer (`ifc_property_edit.ts`,
+ * `ifc_placement_edit.ts`, `step_axis_placement.ts`): a record's arguments
  * as the overlay has them now (appended, replaced or the source's), writes
  * to source or appended records, entity types of appended records, and the
  * top-level records of some types.
@@ -37,7 +47,7 @@ const latin = new TextDecoder()
  * Reads are raw argument text, never materialised entities, so an edit
  * never pulls an entity graph into memory.
  */
-export class IfcEditRecords {
+export class StepEditRecords {
 
   /**
    * @param model The source model.
@@ -46,7 +56,7 @@ export class IfcEditRecords {
    * an appended record has a type like a source one.
    */
   constructor(
-      public readonly model: AnyIfcStepModel,
+      public readonly model: AnyStepModel,
       public readonly overlay: StepEditOverlay,
       private readonly appendedTypes: ReadonlyMap< string, number > ) {}
 
@@ -143,8 +153,8 @@ export class IfcEditRecords {
   public recordsOf( query: readonly number[] ): number[] {
 
     const ids: number[] = []
-    // The two schemas' models index different type enums; the query comes
-    // from the model's own schema.
+    // Each schema's model indexes its own type enum; the query comes from
+    // the model's own schema.
     const typeIndex = this.model.typeIndex as { cursor( ...types: number[] ): IIndexSetCursor }
     const cursor = typeIndex.cursor( ...query )
 
@@ -194,13 +204,60 @@ export function field( layout: Layout, name: string ): number {
 }
 
 /**
- * A record with every argument `$`.
+ * A new record's arguments: each attribute's default (`$` unless the layout
+ * gives one).
  *
  * @param layout Its layout.
  * @return {StepArgumentText[]} The arguments.
  */
 export function blank( layout: Layout ): StepArgumentText[] {
-  return new Array< StepArgumentText >( layout.arity ).fill( '$' )
+
+  const args = new Array< StepArgumentText >( layout.arity ).fill( '$' )
+
+  for ( const [ name, text ] of Object.entries( layout.defaults ?? {} ) ) {
+    args[ field( layout, name ) ] = text
+  }
+
+  return args
+}
+
+/**
+ * A new record's arguments with some attributes set and the rest
+ * defaulted ({@link blank}).
+ *
+ * @param layout Its layout.
+ * @param values Attribute name → STEP text.
+ * @return {StepArgumentText[]} The arguments.
+ */
+export function recordArguments(
+    layout: Layout,
+    values: Readonly< Record< string, StepArgumentText > > ): StepArgumentText[] {
+
+  const args = blank( layout )
+
+  for ( const [ name, text ] of Object.entries( values ) ) {
+    args[ field( layout, name ) ] = text
+  }
+
+  return args
+}
+
+/**
+ * Is an argument `$`?
+ *
+ * @param arg The argument.
+ * @return {boolean} True for `$` (or a missing argument).
+ */
+export function isNullArgument( arg: StepArgumentText | undefined ): boolean {
+
+  if ( arg === void 0 ) {
+    return true
+  }
+
+  const lexed = tokensOf( arg )
+
+  return lexed !== void 0 && lexed[ 1 ].length === 1 &&
+    lexed[ 0 ][ lexed[ 1 ][ 0 ].start ] === DOLLAR
 }
 
 /**
