@@ -1518,9 +1518,24 @@ implementation a later arc):
   element with its holes cut; fillings, parts and anything else placed
   relative to it stay put, as they do on screen. Only IfcLocalPlacement
   chains are read; grid placements, cycles and non-rigid deltas are
-  refused before anything is written. Its record access is shared with the
-  property editor in `ifc/ifc_edit_records.ts`. Next: new products (Share
-  `design/new/create-engine.md` §B2 slices 3–4).
+  refused before anything is written.
+- **As built (shared layer, 2026-12):** what the IFC editors stand on is
+  schema-neutral and lives beside the writer, so AP214 editing uses the same
+  code rather than a copy. `step/writing/step_edit_records.ts`'s
+  `StepEditRecords` is overlay-aware record access over any STEP model.
+  `step/writing/step_axis_placement.ts` holds what an axis placement means
+  in both schemas (Part 42's axes and first_proj_axis, rigid moves) and
+  reads, appends and rewrites one from an `AxisPlacementSchema`: the type
+  IDs, entity names and attribute layout, which are the only difference
+  between IFC's IfcAxis2Placement3D and AP214's named axis2_placement_3d
+  (`ifc/ifc_axis_placement_schema.ts`,
+  `AP214E3_2010/ap214_axis_placement_schema.ts`). Its tests run every
+  operation over an IFC file and an AP214 file and read the result back
+  through each schema's own parser. What stays per schema is the placement
+  structure above the axis (IFC's IfcLocalPlacement chain; AP214's
+  occurrence transform), which is data the editors carry, not a second
+  copy of the math. Next: Share `design/new/create-engine.md` §B2 orders
+  the remaining work for both formats.
 
 ## Non-goals
 

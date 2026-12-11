@@ -1,56 +1,58 @@
+import {
+  AxisPlacementRecords,
+  AxisPlacementSchema,
+  AxisPlacementValues,
+  IDENTITY_MATRIX,
+  Matrix4,
+  RIGID_TOLERANCE,
+  appendAxisPlacement,
+  assertRigid,
+  axisPlacementAppendedTypes,
+  axisPlacementMatrixOfValues,
+  invertRigid,
+  isAxisPlacement2D,
+  multiplyMatrix,
+  readAxisPlacement,
+  rewriteAxisPlacement,
+} from '../step/writing/step_axis_placement'
 import { StepArgumentText, StepEditOverlay } from '../step/writing/step_edit_overlay'
+import {
+  Layout,
+  StepEditRecords,
+  addTo,
+  field,
+  isNullArgument,
+  referenceOf,
+} from '../step/writing/step_edit_records'
 import { StepSpliceError } from '../step/writing/step_splice_writer'
 import { encodeStepValue, stepRef } from '../step/writing/step_value_encoder'
 import {
-  IfcAxis2Placement2D as Ifc4Axis2Placement2D,
-  IfcAxis2Placement3D as Ifc4Axis2Placement3D,
-  IfcCartesianPoint as Ifc4CartesianPoint,
-  IfcDirection as Ifc4Direction,
   IfcLocalPlacement as Ifc4LocalPlacement,
   IfcProduct as Ifc4Product,
   IfcRelVoidsElement as Ifc4RelVoidsElement,
 } from './ifc4_gen'
 import {
-  IfcAxis2Placement2D as Ifc4x3Axis2Placement2D,
-  IfcAxis2Placement3D as Ifc4x3Axis2Placement3D,
-  IfcCartesianPoint as Ifc4x3CartesianPoint,
-  IfcDirection as Ifc4x3Direction,
   IfcLocalPlacement as Ifc4x3LocalPlacement,
   IfcProduct as Ifc4x3Product,
   IfcRelVoidsElement as Ifc4x3RelVoidsElement,
 } from './ifc4x3_gen'
 import Ifc4x3StepModel from './ifc4x3_step_model'
 import {
-  AnyIfcStepModel,
-  IfcEditRecords,
-  Layout,
-  addTo,
-  field,
-  numbersOf,
-  referenceOf,
-  tokensOf,
-} from './ifc_edit_records'
+  IFC4X3_AXIS_PLACEMENT_SCHEMA,
+  IFC4_AXIS_PLACEMENT_SCHEMA,
+} from './ifc_axis_placement_schema'
+import { AnyIfcStepModel } from './ifc_edit_model'
 
 
-/** A 3-vector. */
-export type Vector3 = readonly [ number, number, number ]
+export type { Matrix4, Vector3 } from '../step/writing/step_axis_placement'
 
 /**
  * A placement's values, IFC's own way: an IfcAxis2Placement3D relative to
  * the placement the element's is relative to (its PlacementRelTo), in the
- * model's length unit.
+ * model's length unit. The same values an AP214 axis2_placement_3d holds
+ * (`step_axis_placement.ts`).
  */
-export interface IfcPlacementValues {
-  /** The origin. */
-  readonly location: Vector3
-  /** Local +Z; (0,0,1) when left out. */
-  readonly axis?: Vector3
-  /**
-   * Local +X, made normal to `axis`; IFC's default when left out ((1,0,0),
-   * or (0,1,0) when `axis` is +X: `IfcFirstProjAxis`).
-   */
-  readonly refDirection?: Vector3
-}
+export type IfcPlacementValues = AxisPlacementValues
 
 /**
  * What a placement edit did.
@@ -68,48 +70,6 @@ export interface IfcPlacementEditResult {
   readonly followers: readonly number[]
 }
 
-/** A 4×4 rigid transform, column-major, like three's `Matrix4#elements`. */
-export type Matrix4 = readonly number[]
-
-/** The entity types the editor reads, from the model's own schema. */
-interface PlacementTypes {
-  readonly productQuery: readonly number[]
-  readonly voidsQuery: readonly number[]
-  readonly localPlacement: number
-  readonly axis3D: number
-  readonly axis2D: number
-  readonly point: number
-  readonly direction: number
-}
-
-const IFC4_TYPES: PlacementTypes = {
-  productQuery: Ifc4Product.query,
-  voidsQuery: Ifc4RelVoidsElement.query,
-  localPlacement: Ifc4LocalPlacement.expectedType,
-  axis3D: Ifc4Axis2Placement3D.expectedType,
-  axis2D: Ifc4Axis2Placement2D.expectedType,
-  point: Ifc4CartesianPoint.expectedType,
-  direction: Ifc4Direction.expectedType,
-}
-
-const IFC4X3_TYPES: PlacementTypes = {
-  productQuery: Ifc4x3Product.query,
-  voidsQuery: Ifc4x3RelVoidsElement.query,
-  localPlacement: Ifc4x3LocalPlacement.expectedType,
-  axis3D: Ifc4x3Axis2Placement3D.expectedType,
-  axis2D: Ifc4x3Axis2Placement2D.expectedType,
-  point: Ifc4x3CartesianPoint.expectedType,
-  direction: Ifc4x3Direction.expectedType,
-}
-
-const TYPE_NAME = {
-  localPlacement: 'IFCLOCALPLACEMENT',
-  axis3D: 'IFCAXIS2PLACEMENT3D',
-  axis2D: 'IFCAXIS2PLACEMENT2D',
-  point: 'IFCCARTESIANPOINT',
-  direction: 'IFCDIRECTION',
-} as const
-
 /**
  * The explicit attributes the editor reads and writes, by position (see
  * {@link Layout}); the same in IFC2X3, IFC4 and IFC4X3 (4X3 moves
@@ -118,24 +78,32 @@ const TYPE_NAME = {
 const LAYOUT = {
   product: { arity: 7, offsets: { ObjectPlacement: 5 } },
   localPlacement: { arity: 2, offsets: { PlacementRelTo: 0, RelativePlacement: 1 } },
-  axis3D: { arity: 3, offsets: { Location: 0, Axis: 1, RefDirection: 2 } },
-  axis2D: { arity: 2, offsets: { Location: 0, RefDirection: 1 } },
   voids: { arity: 6, offsets: { RelatingBuildingElement: 4, RelatedOpeningElement: 5 } },
 } as const satisfies Record< string, Layout >
 
-const IDENTITY: Matrix4 = [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ]
+const LOCAL_PLACEMENT_NAME = 'IFCLOCALPLACEMENT'
 
-/** How far from rigid a delta may be: float noise from a caller's math. */
-const RIGID_TOLERANCE = 1e-6
+/** The entity types the editor reads, from the model's own schema. */
+interface PlacementTypes {
+  readonly productQuery: readonly number[]
+  readonly voidsQuery: readonly number[]
+  readonly localPlacement: number
+  readonly axes: AxisPlacementSchema
+}
 
-/** A 4×4 transform's element count. */
-const MATRIX_SIZE = 16
+const IFC4_TYPES: PlacementTypes = {
+  productQuery: Ifc4Product.query,
+  voidsQuery: Ifc4RelVoidsElement.query,
+  localPlacement: Ifc4LocalPlacement.expectedType,
+  axes: IFC4_AXIS_PLACEMENT_SCHEMA,
+}
 
-/** `$`, the null argument. */
-const DOLLAR = 0x24
-
-/** Below this a direction component is written as 0, not float noise. */
-const DIRECTION_NOISE = 1e-12
+const IFC4X3_TYPES: PlacementTypes = {
+  productQuery: Ifc4x3Product.query,
+  voidsQuery: Ifc4x3RelVoidsElement.query,
+  localPlacement: Ifc4x3LocalPlacement.expectedType,
+  axes: IFC4X3_AXIS_PLACEMENT_SCHEMA,
+}
 
 /** The records behind a placement this editor made. */
 interface Minted {
@@ -143,7 +111,7 @@ interface Minted {
    * Its own IfcAxis2Placement and the point and directions in it: 3D, or
    * 2D (no `z`) under a 2D parent.
    */
-  axis?: { readonly axis: number, readonly point: number, readonly z?: number, readonly x: number }
+  axis?: AxisPlacementRecords
   /**
    * The products whose ObjectPlacement it is. An opening that shared its
    * element's placement shares the element's new one, so a placement this
@@ -210,7 +178,7 @@ type FollowPlan =
 export class IfcPlacementEditor {
 
   private readonly types_: PlacementTypes
-  private readonly records_: IfcEditRecords
+  private readonly records_: StepEditRecords
   private readonly minted_ = new Map< number, Minted >()
 
   private indexed_ = false
@@ -226,12 +194,9 @@ export class IfcPlacementEditor {
     const types = model instanceof Ifc4x3StepModel ? IFC4X3_TYPES : IFC4_TYPES
 
     this.types_ = types
-    this.records_ = new IfcEditRecords( model, overlay, new Map( [
-      [ TYPE_NAME.localPlacement, types.localPlacement ],
-      [ TYPE_NAME.axis3D, types.axis3D ],
-      [ TYPE_NAME.axis2D, types.axis2D ],
-      [ TYPE_NAME.point, types.point ],
-      [ TYPE_NAME.direction, types.direction ],
+    this.records_ = new StepEditRecords( model, overlay, new Map( [
+      [ LOCAL_PLACEMENT_NAME, types.localPlacement ],
+      ...axisPlacementAppendedTypes( types.axes ),
     ] ) )
   }
 
@@ -248,7 +213,7 @@ export class IfcPlacementEditor {
       productID: number,
       values: IfcPlacementValues ): Promise< IfcPlacementEditResult > {
 
-    const local = matrixOfValues( values )
+    const local = axisPlacementMatrixOfValues( values )
 
     return this.move_( productID, () => local )
   }
@@ -270,7 +235,7 @@ export class IfcPlacementEditor {
     assertRigid( delta )
 
     return this.move_( productID, ( parent, absolute ) =>
-      multiply( invertRigid( parent ), multiply( delta, absolute ) ) )
+      multiplyMatrix( invertRigid( parent ), multiplyMatrix( delta, absolute ) ) )
   }
 
   /**
@@ -304,10 +269,10 @@ export class IfcPlacementEditor {
     const placementArgs = await this.records_.argumentsOf( placement )
     const relativeTo = placementArgs[ field( LAYOUT.localPlacement, 'PlacementRelTo' ) ]
     const parent = await this.parentOf_( placement, relativeTo )
-    const absolute = multiply( parent, await this.relativeOf_( placementArgs, placement ) )
+    const absolute = multiplyMatrix( parent, await this.relativeOf_( placementArgs, placement ) )
     const local = localFor( parent, absolute )
     const planar = await this.planarFor_( placement, relativeTo, local )
-    const delta = multiply( multiply( parent, local ), invertRigid( absolute ) )
+    const delta = multiplyMatrix( multiplyMatrix( parent, local ), invertRigid( absolute ) )
     const openings = [ ...this.openingsByElement_.get( productID ) ?? [] ]
     const moving = new Set( [ productID, ...openings ] )
     const reused = this.ownedBy_( placement, moving )
@@ -372,8 +337,8 @@ export class IfcPlacementEditor {
     }
 
     const parent = await this.parentOf_( own, relativeTo )
-    const absolute = multiply( parent, await this.relativeOf_( ownArgs, own ) )
-    const local = multiply( invertRigid( parent ), multiply( delta, absolute ) )
+    const absolute = multiplyMatrix( parent, await this.relativeOf_( ownArgs, own ) )
+    const local = multiplyMatrix( invertRigid( parent ), multiplyMatrix( delta, absolute ) )
 
     return {
       kind: 'place',
@@ -415,7 +380,7 @@ export class IfcPlacementEditor {
           return
         }
 
-        const placement = this.records_.append( TYPE_NAME.localPlacement, args )
+        const placement = this.records_.append( LOCAL_PLACEMENT_NAME, args )
 
         this.minted_.set( placement, { users: new Set() } )
         await this.setObjectPlacement_( plan.opening, placement )
@@ -455,7 +420,7 @@ export class IfcPlacementEditor {
     const parentAxis = referenceOf( ( await this.records_.argumentsOf( parent ) )[
         field( LAYOUT.localPlacement, 'RelativePlacement' ) ] )
 
-    if ( parentAxis === void 0 || this.records_.typeOf( parentAxis ) !== this.types_.axis2D ) {
+    if ( parentAxis === void 0 || !isAxisPlacement2D( this.records_, this.types_.axes, parentAxis ) ) {
       return false
     }
 
@@ -509,11 +474,7 @@ export class IfcPlacementEditor {
       inPlace: boolean ): Promise< number > {
 
     const minted = inPlace ? this.minted_.get( placement ) : void 0
-    const xRatios = direction( local, 0 )
-    const location = encodeStepValue( planar ?
-      [ local[ 12 ], local[ 13 ] ] : [ local[ 12 ], local[ 13 ], local[ 14 ] ] )
-    const x = encodeStepValue( planar ? xRatios.slice( 0, 2 ) : xRatios )
-    const z = planar ? void 0 : encodeStepValue( direction( local, 8 ) )
+    const axes = this.types_.axes
 
     // An opening's minted placement can be re-related to its element's new
     // one (follow_'s 'repoint'), so its parent, and with it the dimension
@@ -521,30 +482,13 @@ export class IfcPlacementEditor {
     // while they have the dimension this write needs.
     if ( minted?.axis !== void 0 && ( minted.axis.z === void 0 ) === planar ) {
 
-      this.records_.write( minted.axis.point, [ location ] )
-      this.records_.write( minted.axis.x, [ x ] )
-
-      if ( minted.axis.z !== void 0 && z !== void 0 ) {
-        this.records_.write( minted.axis.z, [ z ] )
-      }
+      rewriteAxisPlacement( this.records_, axes, minted.axis, local )
 
       return placement
     }
 
-    const point = this.records_.append( TYPE_NAME.point, [ location ] )
-    const zRecord = z === void 0 ? void 0 : this.records_.append( TYPE_NAME.direction, [ z ] )
-    const xRecord = this.records_.append( TYPE_NAME.direction, [ x ] )
-    const axis = zRecord === void 0 ?
-      this.records_.append( TYPE_NAME.axis2D, [
-        encodeStepValue( stepRef( point ) ),
-        encodeStepValue( stepRef( xRecord ) ),
-      ] ) :
-      this.records_.append( TYPE_NAME.axis3D, [
-        encodeStepValue( stepRef( point ) ),
-        encodeStepValue( stepRef( zRecord ) ),
-        encodeStepValue( stepRef( xRecord ) ),
-      ] )
-    const axisRecords = { axis, point, z: zRecord, x: xRecord }
+    const axisRecords = appendAxisPlacement( this.records_, axes, local, planar )
+    const axis = axisRecords.axis
     const placementArgs = [ relativeTo, encodeStepValue( stepRef( axis ) ) ]
 
     if ( minted !== void 0 ) {
@@ -557,7 +501,7 @@ export class IfcPlacementEditor {
       return placement
     }
 
-    const next = this.records_.append( TYPE_NAME.localPlacement, placementArgs )
+    const next = this.records_.append( LOCAL_PLACEMENT_NAME, placementArgs )
 
     this.minted_.set( next, { axis: axisRecords, users: new Set() } )
     await this.setObjectPlacement_( productID, next )
@@ -643,11 +587,11 @@ export class IfcPlacementEditor {
 
     if ( parent === void 0 ) {
 
-      if ( !isNull( relativeTo ) ) {
+      if ( !isNullArgument( relativeTo ) ) {
         throw new StepSpliceError( `#${placement}.PlacementRelTo is not a reference` )
       }
 
-      return IDENTITY
+      return IDENTITY_MATRIX
     }
 
     return this.absoluteOf_( parent, seen )
@@ -675,7 +619,7 @@ export class IfcPlacementEditor {
     const parent = await this.parentOf_(
         placement, args[ field( LAYOUT.localPlacement, 'PlacementRelTo' ) ], seen )
 
-    return multiply( parent, await this.relativeOf_( args, placement ) )
+    return multiplyMatrix( parent, await this.relativeOf_( args, placement ) )
   }
 
   /**
@@ -722,65 +666,7 @@ export class IfcPlacementEditor {
       throw new StepSpliceError( `#${placement}.RelativePlacement is not a reference` )
     }
 
-    const type = this.records_.typeOf( axis )
-    const axisArgs = await this.records_.argumentsOf( axis )
-
-    if ( type === this.types_.axis3D ) {
-
-      const layout = LAYOUT.axis3D
-
-      return matrixOf(
-          await this.vectorOf_( axisArgs[ field( layout, 'Location' ) ], this.types_.point, axis ),
-          await this.vectorOf_( axisArgs[ field( layout, 'Axis' ) ], this.types_.direction, axis ),
-          await this.vectorOf_( axisArgs[ field( layout, 'RefDirection' ) ], this.types_.direction, axis ),
-          axis )
-    }
-
-    if ( type === this.types_.axis2D ) {
-
-      const layout = LAYOUT.axis2D
-
-      return matrixOf(
-          await this.vectorOf_( axisArgs[ field( layout, 'Location' ) ], this.types_.point, axis ),
-          void 0,
-          await this.vectorOf_( axisArgs[ field( layout, 'RefDirection' ) ], this.types_.direction, axis ),
-          axis )
-    }
-
-    throw new StepSpliceError( `#${axis} is not an IfcAxis2Placement` )
-  }
-
-  /**
-   * The coordinates or ratios of a point or direction an argument
-   * references, padded to 3D; undefined for `$`.
-   *
-   * @param arg The argument.
-   * @param type The type it must be (IfcCartesianPoint or IfcDirection).
-   * @param holder The record holding it, for messages.
-   * @return {Promise<Vector3 | undefined>} The vector.
-   */
-  private async vectorOf_(
-      arg: StepArgumentText | undefined,
-      type: number,
-      holder: number ): Promise< Vector3 | undefined > {
-
-    if ( isNull( arg ) ) {
-      return
-    }
-
-    const id = referenceOf( arg )
-
-    if ( id === void 0 || this.records_.typeOf( id ) !== type ) {
-      throw new StepSpliceError( `#${holder} references something that is not a point or direction` )
-    }
-
-    const values = numbersOf( ( await this.records_.argumentsOf( id ) )[ 0 ] )
-
-    if ( values === void 0 || values.length < 2 || values.length > 3 ) {
-      throw new StepSpliceError( `#${id} is not a 2D or 3D list of numbers` )
-    }
-
-    return [ values[ 0 ], values[ 1 ], values[ 2 ] ?? 0 ]
+    return readAxisPlacement( this.records_, this.types_.axes, axis )
   }
 
   /**
@@ -809,247 +695,4 @@ export class IfcPlacementEditor {
 
     this.indexed_ = true
   }
-}
-
-/**
- * Is an argument `$`?
- *
- * @param arg The argument.
- * @return {boolean} True for `$` (or a missing argument).
- */
-function isNull( arg: StepArgumentText | undefined ): boolean {
-
-  if ( arg === void 0 ) {
-    return true
-  }
-
-  const lexed = tokensOf( arg )
-
-  return lexed !== void 0 && lexed[ 1 ].length === 1 &&
-    lexed[ 0 ][ lexed[ 1 ][ 0 ].start ] === DOLLAR
-}
-
-/**
- * A 3D placement as a transform, the way IFC builds its axes: Z normalised,
- * X the reference direction made normal to Z, Y = Z × X.
- *
- * @param location The origin.
- * @param axis Z, or undefined for +Z.
- * @param refDirection The reference direction, or undefined for IFC's
- * default.
- * @param holder The record, for messages.
- * @return {Matrix4} The transform.
- */
-function matrixOf(
-    location: Vector3 | undefined,
-    axis: Vector3 | undefined,
-    refDirection: Vector3 | undefined,
-    holder: number | string ): Matrix4 {
-
-  if ( location === void 0 ) {
-    throw new StepSpliceError( `#${holder} has no Location` )
-  }
-
-  const z = normalize( axis ?? [ 0, 0, 1 ], holder )
-  // IfcFirstProjAxis: (1,0,0) unless Z is +X, then (0,1,0).
-  const reference = refDirection ?? ( z[ 0 ] === 1 ? [ 0, 1, 0 ] : [ 1, 0, 0 ] )
-  const along = dot( reference, z )
-  const x = normalize( [
-    reference[ 0 ] - ( along * z[ 0 ] ),
-    reference[ 1 ] - ( along * z[ 1 ] ),
-    reference[ 2 ] - ( along * z[ 2 ] ),
-  ], holder )
-  const y = cross( z, x )
-
-  return [
-    x[ 0 ], x[ 1 ], x[ 2 ], 0,
-    y[ 0 ], y[ 1 ], y[ 2 ], 0,
-    z[ 0 ], z[ 1 ], z[ 2 ], 0,
-    location[ 0 ], location[ 1 ], location[ 2 ], 1,
-  ]
-}
-
-/**
- * A caller's placement values as a transform, checked.
- *
- * @param values The values.
- * @return {Matrix4} The transform.
- */
-function matrixOfValues( values: IfcPlacementValues ): Matrix4 {
-
-  const checked = ( vector: Vector3 | undefined, name: string ) => {
-
-    if ( vector !== void 0 &&
-         ( vector.length !== 3 || !vector.every( Number.isFinite ) ) ) {
-      throw new StepSpliceError( `${name} must be three finite numbers` )
-    }
-
-    return vector
-  }
-
-  const location = checked( values.location, 'location' )
-  const axis = checked( values.axis, 'axis' )
-  const refDirection = checked( values.refDirection, 'refDirection' )
-
-  if ( location === void 0 ) {
-    throw new StepSpliceError( 'location must be three finite numbers' )
-  }
-
-  if ( axis !== void 0 && refDirection !== void 0 ) {
-
-    const sine = length( cross( axis, refDirection ) ) / ( length( axis ) * length( refDirection ) )
-
-    // A zero-length vector makes this NaN; normalize() refuses those below.
-    if ( sine < RIGID_TOLERANCE ) {
-      throw new StepSpliceError( 'axis and refDirection are parallel' )
-    }
-  }
-
-  return matrixOf( location, axis, refDirection, 'the placement' )
-}
-
-/**
- * Refuse a transform that is not rigid: a rotation and a translation.
- *
- * @param matrix The transform.
- */
-function assertRigid( matrix: Matrix4 ): void {
-
-  if ( matrix.length !== MATRIX_SIZE || !matrix.every( Number.isFinite ) ) {
-    throw new StepSpliceError( 'A transform is 16 finite numbers, column-major' )
-  }
-
-  const columns = [ 0, 4, 8 ].map(
-      ( at ): Vector3 => [ matrix[ at ], matrix[ at + 1 ], matrix[ at + 2 ] ] )
-  const near = ( value: number, expected: number ) => Math.abs( value - expected ) <= RIGID_TOLERANCE
-  const orthonormal = columns.every( ( column, i ) =>
-    columns.every( ( other, j ) => near( dot( column, other ), i === j ? 1 : 0 ) ) )
-
-  if ( !near( matrix[ 3 ], 0 ) || !near( matrix[ 7 ], 0 ) || !near( matrix[ 11 ], 0 ) ||
-       !near( matrix[ 15 ], 1 ) || !orthonormal ||
-       dot( cross( columns[ 0 ], columns[ 1 ] ), columns[ 2 ] ) <= 0 ) {
-    throw new StepSpliceError(
-        'A placement moves rigidly: the transform must be a rotation and a translation' )
-  }
-}
-
-/**
- * a × b.
- *
- * @param a A column-major transform.
- * @param b Another.
- * @return {Matrix4} The product.
- */
-function multiply( a: Matrix4, b: Matrix4 ): Matrix4 {
-
-  const out = new Array< number >( MATRIX_SIZE )
-
-  for ( let column = 0; column < 4; ++column ) {
-    for ( let row = 0; row < 4; ++row ) {
-
-      let sum = 0
-
-      for ( let k = 0; k < 4; ++k ) {
-        sum += a[ ( k * 4 ) + row ] * b[ ( column * 4 ) + k ]
-      }
-
-      out[ ( column * 4 ) + row ] = sum
-    }
-  }
-
-  return out
-}
-
-/**
- * The inverse of a rigid transform: transpose the rotation, and undo the
- * translation.
- *
- * @param m The transform.
- * @return {Matrix4} Its inverse.
- */
-function invertRigid( m: Matrix4 ): Matrix4 {
-
-  const t: Vector3 = [ m[ 12 ], m[ 13 ], m[ 14 ] ]
-  const column = ( at: number ): Vector3 => [ m[ at ], m[ at + 1 ], m[ at + 2 ] ]
-  const x = column( 0 )
-  const y = column( 4 )
-  const z = column( 8 )
-
-  return [
-    x[ 0 ], y[ 0 ], z[ 0 ], 0,
-    x[ 1 ], y[ 1 ], z[ 1 ], 0,
-    x[ 2 ], y[ 2 ], z[ 2 ], 0,
-    -dot( x, t ), -dot( y, t ), -dot( z, t ), 1,
-  ]
-}
-
-/**
- * A transform's column as a direction to write, unit length, with float
- * noise written as 0.
- *
- * @param m The transform.
- * @param at The column's first index.
- * @return {number[]} The ratios.
- */
-function direction( m: Matrix4, at: number ): number[] {
-
-  const unit = normalize( [ m[ at ], m[ at + 1 ], m[ at + 2 ] ], 'a transform' )
-
-  return unit.map( ( value ) => Math.abs( value ) < DIRECTION_NOISE ? 0 : value )
-}
-
-/**
- * a · b.
- *
- * @param a A vector.
- * @param b Another.
- * @return {number} The dot product.
- */
-function dot( a: Vector3, b: Vector3 ): number {
-  return ( a[ 0 ] * b[ 0 ] ) + ( a[ 1 ] * b[ 1 ] ) + ( a[ 2 ] * b[ 2 ] )
-}
-
-/**
- * a × b.
- *
- * @param a A vector.
- * @param b Another.
- * @return {Vector3} The cross product.
- */
-function cross( a: Vector3, b: Vector3 ): Vector3 {
-  return [
-    ( a[ 1 ] * b[ 2 ] ) - ( a[ 2 ] * b[ 1 ] ),
-    ( a[ 2 ] * b[ 0 ] ) - ( a[ 0 ] * b[ 2 ] ),
-    ( a[ 0 ] * b[ 1 ] ) - ( a[ 1 ] * b[ 0 ] ),
-  ]
-}
-
-/**
- * A vector's length.
- *
- * @param a The vector.
- * @return {number} Its length.
- */
-function length( a: Vector3 ): number {
-  return Math.sqrt( dot( a, a ) )
-}
-
-/**
- * A vector scaled to unit length.
- *
- * @param a The vector.
- * @param holder What it came from, for messages.
- * @return {Vector3} The unit vector.
- * @throws {StepSpliceError} If it has no direction.
- */
-function normalize( a: Vector3, holder: number | string ): Vector3 {
-
-  const size = length( a )
-
-  if ( !( size > 0 ) || !Number.isFinite( size ) ) {
-    throw new StepSpliceError(
-        `${typeof holder === 'number' ? `#${holder}` : holder} has a zero-length direction` )
-  }
-
-  return [ a[ 0 ] / size, a[ 1 ] / size, a[ 2 ] / size ]
 }
