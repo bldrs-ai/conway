@@ -25,7 +25,9 @@ import { encodeStepValue, stepRef } from '../step/writing/step_value_encoder'
 import EntityTypesAP214 from './AP214E3_2010_gen/entity_types_ap214.gen'
 import {
   context_dependent_shape_representation,
+  global_unit_assigned_context,
   item_defined_transformation,
+  length_unit,
   next_assembly_usage_occurrence,
   product_definition,
   product_definition_shape,
@@ -36,6 +38,7 @@ import {
 import { AP214_AXIS_PLACEMENT_SCHEMA } from './ap214_axis_placement_schema'
 import AP214StepModel from './ap214_step_model'
 import { ap214TypeName } from './ap214_tessellated_types'
+import { ap214MetresPerUnit } from './ap214_units'
 
 
 /**
@@ -81,7 +84,7 @@ const LAYOUT = {
   representationRelationship: { arity: 4, offsets: { Rep1: 2, Rep2: 3 } },
   withTransformation: { arity: 1, offsets: { TransformationOperator: 0 } },
   itemDefinedTransformation: { arity: 4, offsets: { TransformItem1: 2, TransformItem2: 3 } },
-  representation: { arity: 3, offsets: { Items: 1 } },
+  representation: { arity: 3, offsets: { Items: 1, ContextOfItems: 2 } },
   representationMap: { arity: 2, offsets: { MappedRepresentation: 1 } },
 } as const satisfies Record< string, Layout >
 
@@ -127,6 +130,7 @@ interface OccurrencePlacement {
   /** True when the parent's representation is rep_1 (and so transform_item_1). */
   readonly parentFirst: boolean
   readonly parentRepresentation: number
+  readonly childRepresentation: number | undefined
   readonly parentItem: number
   readonly childItem: number
 }
@@ -174,15 +178,16 @@ interface OccurrencePlacement {
  * item_defined_transformation (a cartesian_transformation_operator, a
  * mapped item), a representation shared by two products, or one other
  * relationships or representation maps point at (copying the assembly
- * would leave them on the original only), and a non-rigid delta.
+ * would leave them on the original only), a placement on the path between
+ * representations in different length units (the reader scales such a
+ * placement's axes, which no rigid placement reproduces), and a non-rigid
+ * delta.
  *
  * Not carried to copies: records that point at a copied occurrence or
  * product definition other than its shape and placement (properties,
  * presentation layers, styled items on the occurrence). The copy is drawn
  * and placed; its metadata beyond the product's own is the original's
- * only. Lengths are read as written, so an assembly whose parts are in
- * other length units than it is moves them in its own (as conway's reader
- * scales only their axes).
+ * only.
  */
 export class AP214OccurrenceEditor {
 
@@ -220,12 +225,12 @@ export class AP214OccurrenceEditor {
   private readonly minted_ = new Map< number, AxisPlacementRecords >()
 
   /**
-   * @param model The source model.
+   * @param model_ The source model.
    * @param overlay The overlay the edits are recorded in.
    */
-  constructor( model: AP214StepModel, overlay: StepEditOverlay ) {
+  constructor( private readonly model_: AP214StepModel, overlay: StepEditOverlay ) {
 
-    this.records_ = new StepEditRecords( model, overlay, new Map( [
+    this.records_ = new StepEditRecords( model_, overlay, new Map( [
       ...axisPlacementAppendedTypes( this.axes_ ),
       [ 'ITEM_DEFINED_TRANSFORMATION', item_defined_transformation.expectedType ],
       [ 'NEXT_ASSEMBLY_USAGE_OCCURRENCE', next_assembly_usage_occurrence.expectedType ],
@@ -334,6 +339,10 @@ export class AP214OccurrenceEditor {
     // Everything that can refuse is read before anything is written: the
     // leaf's placement, and every assembly the copies would duplicate.
     const placement = await this.placementOf_( leaf )
+
+    for ( const occurrence of resolved ) {
+      await this.checkUnits_( occurrence === leaf ? placement : await this.placementOf_( occurrence ) )
+    }
 
     // Below a copied assembly every assembly on the path is copied too: the
     // copy's occurrences are new uses of it.
@@ -802,9 +811,60 @@ export class AP214OccurrenceEditor {
       transformation,
       parentFirst,
       parentRepresentation,
+      childRepresentation: parentFirst ? rep2 : rep1,
       parentItem: parentFirst ? item1 : item2,
       childItem: parentFirst ? item2 : item1,
     }
+  }
+
+  /**
+   * Refuse a placement whose two representations are in different length
+   * units. The reader scales such a relationship's basis by the ratio of
+   * the two (`AP214GeometryExtraction#doTransforms`, conway#308), so it
+   * draws something no rigid placement written here would give: a move
+   * through it would land somewhere else than asked (codex on conway#869).
+   * A representation with no length unit is taken as agreeing, as the
+   * reader takes it.
+   *
+   * @param placement The occurrence's placement.
+   * @throws {StepSpliceError} When the units differ.
+   */
+  private async checkUnits_( placement: OccurrencePlacement ): Promise< void > {
+
+    if ( placement.childRepresentation === void 0 ) {
+      return
+    }
+
+    const parent = await this.metresPerUnitOf_( placement.parentRepresentation )
+    const child = await this.metresPerUnitOf_( placement.childRepresentation )
+
+    if ( parent !== void 0 && child !== void 0 && parent !== child ) {
+      throw new StepSpliceError(
+          `#${placement.relation} relates representations in different length units ` +
+          `(${child} m and ${parent} m per unit); placements across them are not edited` )
+    }
+  }
+
+  /**
+   * The size of a representation's length unit. A copy made by this editor
+   * keeps its source's context, so it is read through the record's own
+   * reference and the context is always a source entity.
+   *
+   * @param representation The representation, source or appended.
+   * @return {Promise<number | undefined>} Metres per unit, or undefined when
+   * its context assigns none the reader would use.
+   */
+  private async metresPerUnitOf_( representation: number ): Promise< number | undefined > {
+
+    const context = referenceOf(
+        ( await this.records_.argumentsOf( representation ) )[
+          field( LAYOUT.representation, 'ContextOfItems' ) ] )
+    const entity = context === void 0 ? void 0 : this.model_.getElementByExpressID( context )
+    const unit = entity?.findVariant( global_unit_assigned_context )?.units?.
+      find( ( candidate ) => candidate.findVariant( length_unit ) )?.findVariant( length_unit ) as
+        length_unit | undefined
+
+    return unit === void 0 ? void 0 : ap214MetresPerUnit( unit )
   }
 
   /**
@@ -1039,7 +1099,11 @@ export class AP214OccurrenceEditor {
         continue
       }
 
-      const args = await records.argumentsOf( relation )
+      // Complex as often as not (a multibody part's binding can carry a
+      // transformation): read through its parts, as a placing one is.
+      const held = await this.relationOfRecord_( relation )
+      const args = held.complex ?
+        held.parts.find( ( part ) => part.typeName === RELATIONSHIP_PART )?.args ?? [] : held.args
 
       for ( const name of [ 'Rep1', 'Rep2' ] ) {
 

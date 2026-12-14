@@ -1571,7 +1571,11 @@ implementation a later arc):
   product, a body of a multibody part, a placement that is not one CDSR
   with an item_defined_transformation, an assembly to copy whose
   representation is shared or that other relationships or representation
-  maps use, and a non-rigid delta.
+  maps use, a placement on the path between representations in different
+  length units (the reader scales such a placement's axes by the ratio,
+  conway#308, so no rigid placement written there lands where asked; the
+  two read units through one module, `ap214_units.ts`), and a non-rigid
+  delta.
 
 ## Non-goals
 

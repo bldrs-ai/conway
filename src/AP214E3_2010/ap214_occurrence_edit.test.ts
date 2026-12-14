@@ -365,4 +365,36 @@ describe( 'AP214OccurrenceEditor', () => {
 
     expect( overlay.isEmpty ).toBe( true )
   } )
+
+  test( 'refuses a move across representations in different length units', async () => {
+
+    // The rod assembly's context (#57) in metres, the rest of AS1 in
+    // millimetres. The reader scales the relationship's basis by the ratio
+    // (conway#308), which no rigid placement written here reproduces.
+    const metre = '#58 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.) );'
+    const mixed = SOURCE.replace( '#58 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );', metre )
+
+    expect( mixed ).toContain( metre )
+
+    const { editor, overlay } = editorFor( parse( mixed ) )
+
+    await expect( editor.transformOccurrence( [ 1137, 751 ], DELTA ) ).rejects.toThrow( /different length units/ )
+    expect( overlay.isEmpty ).toBe( true )
+
+    // An occurrence whose path stays in one unit still moves.
+    expect( ( await editor.transformOccurrence( ONE_NUT, DELTA ) ).kind ).toBe( 'placed' )
+  } )
+
+  test( 'reads a complex relationship no placement holds without failing', async () => {
+
+    // A multibody part's binding is often complex, with a transformation
+    // (data/ap214-multibody-part.step #471). The editor only notes the
+    // representations it names, and the move it was asked for goes ahead.
+    const binding = '#9001 = ( REPRESENTATION_RELATIONSHIP(\'\',\'\',#1146,#1175) ' +
+      'REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#1129) SHAPE_REPRESENTATION_RELATIONSHIP() );\n'
+    const end = SOURCE.lastIndexOf( 'ENDSEC;' )
+    const { editor } = editorFor( parse( SOURCE.slice( 0, end ) + binding + SOURCE.slice( end ) ) )
+
+    expect( ( await editor.transformOccurrence( [ 1137 ], DELTA ) ).kind ).toBe( 'placed' )
+  } )
 } )
