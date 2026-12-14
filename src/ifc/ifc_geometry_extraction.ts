@@ -157,6 +157,7 @@ import {
   IfcFacetedBrep,
   IfcRelAssociatesMaterial,
   IfcShapeRepresentation,
+  IfcRepresentation,
   IfcMaterialList,
   IfcMaterialDefinitionRepresentation,
   IfcMaterialLayerSetUsage,
@@ -671,6 +672,12 @@ export class IfcGeometryExtraction {
    * extraction's walks.
    */
   public temporariesReleasedCount: number = 0
+
+  // Boolean results {@link releaseTemporariesPerProduct} keeps because more
+  // than one place references them (see prepareTemporaryRelease_), for the
+  // length of one walk. Undefined outside a walk, or when the scan could not
+  // resolve every reference (then every boolean result is kept).
+  private sharedBooleanLocalIDs_?: Set< number >
 
   /**
    * Geometries {@link releaseCanonicalTopology} released in this extraction.
@@ -10874,6 +10881,7 @@ export class IfcGeometryExtraction {
       // whole, so nothing reads its canonical form afterwards either way.
       if ( this.releaseTemporariesPerProduct &&
           RegressionCaptureState.memoization !== MemoizationCapture.FULL ) {
+        this.prepareTemporaryRelease_()
         this.model.geometry.trackTemporaries( true )
         this.model.voidGeometry.trackTemporaries( true )
       }
@@ -11002,6 +11010,7 @@ export class IfcGeometryExtraction {
       this.booleanOperandLocalIDs_ = void 0
       this.model.geometry.trackTemporaries( false )
       this.model.voidGeometry.trackTemporaries( false )
+      this.sharedBooleanLocalIDs_ = void 0
     }
   }
 
@@ -11113,6 +11122,118 @@ export class IfcGeometryExtraction {
   }
 
   /**
+   * Is this local ID an IfcBooleanResult (or a subtype), read off the type
+   * column without building the entity?
+   *
+   * @param localID The record's local ID.
+   * @return {boolean} True for a boolean result.
+   */
+  private isBooleanResultLocalID_( localID: number ): boolean {
+
+    const typeID = this.model.typeIDOf( localID )
+
+    return typeID !== void 0 && this.model.typeIDIsA( typeID, IfcBooleanResult )
+  }
+
+  /**
+   * Find the boolean results {@link releaseTemporariesPerProduct} must keep:
+   * those referenced from more than one place, as a boolean operand
+   * (IfcBooleanResult fields 1 and 2), a CSG tree root (IfcCsgSolid field
+   * 0) or a representation item (IfcRepresentation.Items).
+   *
+   * **Why booleans, and why only shared ones.** A boolean's result depends
+   * on the CSG depth it is evaluated at: past the budget it is passed
+   * through as its first operand ({@link isBeyondCsgDepthLimit}). With
+   * the memo, a boolean reached from two places keeps whatever its first
+   * evaluation made; released and rebuilt at the second place's depth, it
+   * could come out different, e.g. a subtraction evaluated shallow for one
+   * product and passed through deep for another (conway#871 review). A
+   * boolean referenced from one place only is rebuilt only when that one
+   * parent is, so at the same depth as before, up to a representation item,
+   * where the depth starts at 0. Leaves (extrusions, breps, half-spaces,
+   * primitives) do not read the depth, so any of them may be rebuilt.
+   *
+   * The references are read off the record bytes where they can be, as
+   * {@link prepareTopologyRelease_} reads operands. If any cannot be
+   * resolved, the set is left undefined and every boolean result is kept.
+   */
+  private prepareTemporaryRelease_(): void {
+
+    this.sharedBooleanLocalIDs_ = void 0
+
+    const model = this.model
+    const counts = new Uint8Array( model.size )
+    const shared = new Set< number >()
+    let unresolved = false
+
+    const count = ( localID: number | null | undefined ) => {
+
+      if ( localID === null || localID === void 0 || localID >= counts.length ) {
+        return
+      }
+
+      if ( counts[ localID ] < 2 && ++counts[ localID ] === 2 &&
+          this.isBooleanResultLocalID_( localID ) ) {
+        shared.add( localID )
+      }
+    }
+
+    const referenceFields: [ typeof IfcBooleanResult | typeof IfcCsgSolid, number ][] =
+      [ [ IfcBooleanResult, 1 ], [ IfcBooleanResult, 2 ], [ IfcCsgSolid, 0 ] ]
+
+    model.withBoundedMemoization( () => {
+
+      for ( const [ type, field ] of referenceFields ) {
+
+        model.forEachReferenceInFieldOfTypes(
+            [ type ],
+            field,
+            ( _fromLocalID, toLocalID ) => {
+              count( toLocalID )
+            },
+            ( fromLocalID ) => {
+
+              const from = model.getElementByLocalID( fromLocalID )
+
+              if ( from === void 0 ) {
+                return
+              }
+
+              try {
+                count( from.extractReferenceLocalID( field, 0, type === IfcCsgSolid ? 3 : 2, false ) )
+              } catch {
+                unresolved = true
+              }
+            } )
+      }
+
+      for ( const representation of model.types( IfcRepresentation ) ) {
+
+        try {
+
+          // Items is field 3 of IfcRepresentation (the generated getter's
+          // getOffsetCursor( 3, 0, 0 )). An inline item cannot be
+          // referenced from anywhere else, so it is not counted.
+          representation.forEachReferenceInField( 3, 0, 0, ( expressID ) => {
+
+            if ( expressID !== void 0 ) {
+              count( model.resolveExpressID( expressID ) )
+            }
+
+            return true
+          } )
+        } catch {
+          unresolved = true
+        }
+      }
+    } )
+
+    if ( !unresolved ) {
+      this.sharedBooleanLocalIDs_ = shared
+    }
+  }
+
+  /**
    * Free the temporaries both stores took since the last call (see
    * {@link releaseTemporariesPerProduct}). A no-op unless the walk is
    * tracking them.
@@ -11142,11 +11263,22 @@ export class IfcGeometryExtraction {
     const sharedWithVoid = sharedWith( voidStore )
     const sharedWithBody = sharedWith( store )
 
+    const sharedBooleans = this.sharedBooleanLocalIDs_
+
+    // Unknown (the scan could not resolve every reference): keep every
+    // boolean result, release only the depth-independent rest.
+    const isSharedBoolean = ( mesh: CanonicalMesh ): boolean =>
+      sharedBooleans === void 0 ?
+        this.isBooleanResultLocalID_( mesh.localID ) :
+        sharedBooleans.has( mesh.localID )
+
     this.temporariesReleasedCount +=
       store.releaseTrackedTemporaries( ( mesh ) =>
-        this.scene.hasGeometry( mesh.localID ) || sharedWithVoid( mesh ) ) +
+        this.scene.hasGeometry( mesh.localID ) || sharedWithVoid( mesh ) ||
+        isSharedBoolean( mesh ) ) +
       voidStore.releaseTrackedTemporaries( ( mesh ) =>
-        this.voidScene.hasGeometry( mesh.localID ) || sharedWithBody( mesh ) )
+        this.voidScene.hasGeometry( mesh.localID ) || sharedWithBody( mesh ) ||
+        isSharedBoolean( mesh ) )
   }
 
   /**

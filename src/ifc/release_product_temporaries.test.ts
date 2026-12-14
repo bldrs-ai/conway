@@ -114,6 +114,77 @@ ENDSEC;
 END-ISO-10303-21;
 `
 
+/*
+ * A non-clip boolean shared by two products at different CSG depths
+ * (conway#871 review). #30 = box #20 minus cutter #21. Product #42 uses it
+ * one level down (its clip's depth is 1, #30's is 2); product #58 uses it
+ * three levels down, under a depth limit of 3, so there #30 sits past the
+ * budget (depth 4) and #52 (depth 3) is passed through as its first operand.
+ *
+ * With the memo, #58 reuses #30 as #42 evaluated it, cut. Freed after #42
+ * and rebuilt at depth 4, #30 would be passed through as the uncut box, and
+ * #58 would come out different. #30 is referenced from two booleans, so the
+ * release must keep it.
+ */
+const DEPTH_FIXTURE = `ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('release-temporaries-depth.ifc','2026-12-14T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+#1= IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+#2= IFCUNITASSIGNMENT((#1));
+#3= IFCCARTESIANPOINT((0.,0.,0.));
+#4= IFCDIRECTION((0.,0.,1.));
+#5= IFCDIRECTION((1.,0.,0.));
+#6= IFCAXIS2PLACEMENT3D(#3,#4,#5);
+#7= IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#6,$);
+#8= IFCPROJECT('0000000000000000000008',$,'P',$,$,$,$,(#7),#2);
+#9= IFCLOCALPLACEMENT($,#6);
+/* #20: a 4 x 4 x 2 box; #21..#25: 1 x 1 x 4 cutters along it. */
+#10= IFCCARTESIANPOINT((2.,2.));
+#11= IFCAXIS2PLACEMENT2D(#10,$);
+#12= IFCRECTANGLEPROFILEDEF(.AREA.,$,#11,4.,4.);
+#20= IFCEXTRUDEDAREASOLID(#12,#6,#4,2.);
+#13= IFCRECTANGLEPROFILEDEF(.AREA.,$,#14,1.,1.);
+#14= IFCAXIS2PLACEMENT2D(#15,$);
+#15= IFCCARTESIANPOINT((0.5,0.5));
+#16= IFCCARTESIANPOINT((0.,0.,-1.));
+#17= IFCAXIS2PLACEMENT3D(#16,#4,#5);
+#18= IFCCARTESIANPOINT((1.,0.,-1.));
+#19= IFCAXIS2PLACEMENT3D(#18,#4,#5);
+#26= IFCCARTESIANPOINT((2.,0.,-1.));
+#27= IFCAXIS2PLACEMENT3D(#26,#4,#5);
+#28= IFCCARTESIANPOINT((3.,0.,-1.));
+#29= IFCAXIS2PLACEMENT3D(#28,#4,#5);
+#31= IFCCARTESIANPOINT((0.,3.,-1.));
+#32= IFCAXIS2PLACEMENT3D(#31,#4,#5);
+#21= IFCEXTRUDEDAREASOLID(#13,#17,#4,4.);
+#22= IFCEXTRUDEDAREASOLID(#13,#19,#4,4.);
+#23= IFCEXTRUDEDAREASOLID(#13,#27,#4,4.);
+#24= IFCEXTRUDEDAREASOLID(#13,#29,#4,4.);
+#25= IFCEXTRUDEDAREASOLID(#13,#32,#4,4.);
+/* The shared boolean. */
+#30= IFCBOOLEANRESULT(.DIFFERENCE.,#20,#21);
+/* Shallow: one cut on top of #30. */
+#40= IFCBOOLEANRESULT(.DIFFERENCE.,#30,#22);
+#41= IFCSHAPEREPRESENTATION(#7,'Body','CSG',(#40));
+#43= IFCPRODUCTDEFINITIONSHAPE($,$,(#41));
+#42= IFCBUILDINGELEMENTPROXY('0000000000000000000042',$,'Shallow',$,$,#9,#43,$,.NOTDEFINED.);
+/* Deep: three cuts on top of #30. */
+#50= IFCBOOLEANRESULT(.DIFFERENCE.,#30,#23);
+#52= IFCBOOLEANRESULT(.DIFFERENCE.,#50,#24);
+#54= IFCBOOLEANRESULT(.DIFFERENCE.,#52,#25);
+#55= IFCSHAPEREPRESENTATION(#7,'Body','CSG',(#54));
+#56= IFCPRODUCTDEFINITIONSHAPE($,$,(#55));
+#58= IFCBUILDINGELEMENTPROXY('0000000000000000000058',$,'Deep',$,$,#9,#56,$,.NOTDEFINED.);
+ENDSEC;
+END-ISO-10303-21;
+`
+
+const DEPTH_LIMIT = 3
+
 let conwayGeometry: ConwayGeometry
 
 
@@ -159,12 +230,17 @@ function temporaries( model: IfcStepModel ): number {
  * Parse the fixture and run the full walk once.
  *
  * @param release Whether to set releaseTemporariesPerProduct.
+ * @param fixture The IFC text.
+ * @param csgDepthLimit The CSG depth limit, if not the default.
  * @return {Walked} The walk's outputs.
  */
-function walk( release: boolean ): Walked {
+function walk(
+    release: boolean,
+    fixture: string = FIXTURE,
+    csgDepthLimit?: number ): Walked {
 
   const parser = IfcStepParser.Instance
-  const input = new ParsingBuffer( Buffer.from( FIXTURE, 'utf8' ) )
+  const input = new ParsingBuffer( Buffer.from( fixture, 'utf8' ) )
 
   expect( parser.parseHeader( input )[ 1 ] ).toBe( ParseResult.COMPLETE )
 
@@ -172,7 +248,9 @@ function walk( release: boolean ): Walked {
 
   expect( model ).toBeDefined()
 
-  const extraction = new IfcGeometryExtraction( conwayGeometry, model! )
+  const extraction = csgDepthLimit === void 0 ?
+    new IfcGeometryExtraction( conwayGeometry, model! ) :
+    new IfcGeometryExtraction( conwayGeometry, model!, true, csgDepthLimit )
 
   extraction.releaseTemporariesPerProduct = release
 
@@ -291,5 +369,27 @@ describe( 'releaseTemporariesPerProduct', () => {
     } finally {
       RegressionCaptureState.memoization = previous
     }
+  })
+})
+
+describe( 'releaseTemporariesPerProduct and the CSG depth limit', () => {
+
+  test( 'a boolean shared shallow and deep keeps the result its first evaluation made', () => {
+
+    const keptDepth = walk( false, DEPTH_FIXTURE, DEPTH_LIMIT )
+    const releasedDepth = walk( true, DEPTH_FIXTURE, DEPTH_LIMIT )
+
+    expect( keptDepth.errors ).toEqual( [] )
+    expect( releasedDepth.errors ).toEqual( [] )
+    expect( keptDepth.scene.length ).toBe( 2 )
+
+    // Non-vacuous: the release ran (the cutters and the deep chain's own
+    // intermediates are freed), and rebuilding #30 at the deep product's
+    // depth would change the deep product (checked by hand against a build
+    // without the shared-boolean guard).
+    expect( releasedDepth.extraction.temporariesReleasedCount ).toBeGreaterThan( 0 )
+
+    expect( releasedDepth.scene ).toEqual( keptDepth.scene )
+    expect( releasedDepth.hashes ).toEqual( keptDepth.hashes )
   })
 })
