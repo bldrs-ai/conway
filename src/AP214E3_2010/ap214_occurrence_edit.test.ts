@@ -397,4 +397,21 @@ describe( 'AP214OccurrenceEditor', () => {
 
     expect( ( await editor.transformOccurrence( [ 1137 ], DELTA ) ).kind ).toBe( 'placed' )
   } )
+
+  test( 'copies a transformation a relationship no placement holds also uses', async () => {
+
+    // #1135 places the rod assembly (#1134), and here a multibody binding
+    // uses it too. The reader applies it to both, so moving the occurrence
+    // must not rewrite it.
+    const binding = '#9001 = ( REPRESENTATION_RELATIONSHIP(\'\',\'\',#1146,#1175) ' +
+      'REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#1135) SHAPE_REPRESENTATION_RELATIONSHIP() );\n'
+    const end = SOURCE.lastIndexOf( 'ENDSEC;' )
+    const { editor, overlay } = editorFor( parse( SOURCE.slice( 0, end ) + binding + SOURCE.slice( end ) ) )
+
+    expect( ( await editor.transformOccurrence( [ 1137 ], DELTA ) ).kind ).toBe( 'placed' )
+    expect( overlay.replaced.has( 1135 ) ).toBe( false )
+    expect( overlay.replaced.has( 9001 ) ).toBe( false )
+    // The copy path: the CDSR (#1133) now holds a relationship of its own.
+    expect( overlay.replaced.has( 1133 ) ).toBe( true )
+  } )
 } )

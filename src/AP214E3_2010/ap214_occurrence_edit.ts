@@ -1102,6 +1102,16 @@ export class AP214OccurrenceEditor {
       // Complex as often as not (a multibody part's binding can carry a
       // transformation): read through its parts, as a placing one is.
       const held = await this.relationOfRecord_( relation )
+
+      // A transformation it shares with a placement is not the placement's
+      // own: the reader applies it here too (doTransforms), so a move must
+      // copy it rather than rewrite it in place.
+      const transformation = this.transformationOf_( held )
+
+      if ( transformation !== void 0 ) {
+        addTo( this.transformationUsers_, transformation, relation )
+      }
+
       const args = held.complex ?
         held.parts.find( ( part ) => part.typeName === RELATIONSHIP_PART )?.args ?? [] : held.args
 
