@@ -21,6 +21,7 @@ import {
 } from '../core/alignment/alignment_curves'
 import { LoftSection, sectionRotation } from '../core/alignment/sectioned_solid'
 import { Point2 } from '../core/polygon_triangulation'
+import Logger from '../logging/logger'
 import {
   IfcAxis2Placement2D,
   IfcAxis2Placement3D,
@@ -198,9 +199,14 @@ export class AlignmentCurves {
         return `#${curve.expressID}: BaseCurve is not a curve`
       }
 
-      this.warnings.set( curve.localID,
+      const warning =
           `IfcSegmentedReferenceCurve #${curve.expressID}: cant is not applied yet ` +
-          '(ifc-111); its base curve is used as is' )
+          '(ifc-111); its base curve is used as is'
+
+      // build_ runs once per curve (curve() caches), so this logs once per
+      // curve however many products are placed on it.
+      this.warnings.set( curve.localID, warning )
+      Logger.warning( warning )
 
       return this.curve( base )
     }
