@@ -61,6 +61,7 @@ import {
 import { DanglingPlacementError } from './dangling_placement_error'
 import { CanonicalMaterial, ColorRGBA, exponentToRoughness } from '../core/canonical_material'
 import { CanonicalMesh, CanonicalMeshType } from '../core/canonical_mesh'
+import type { IfcModelGeometry } from './ifc_model_geometry'
 import { freeBSplineSurfaceVectors } from '../core/free_bspline_surface'
 import { CanonicalProfile } from '../core/canonical_profile'
 import {
@@ -634,6 +635,42 @@ export class IfcGeometryExtraction {
    * than a digest change.
    */
   public releaseCanonicalTopology: boolean = false
+
+  /**
+   * When true (the default), the full-model walk frees each product's
+   * temporary geometry — CSG operands and intermediate boolean results,
+   * stored `temporary` in `model.geometry` and `model.voidGeometry` — at
+   * the next product boundary, instead of keeping all of it to the walk's
+   * end for {@link IfcModelGeometry.deleteTemporaries}.
+   *
+   * **Why.** The wasm heap is grow-only, so what the walk keeps sets its
+   * high-water, and the walk kept every operand it ever built. On ILNA250
+   * that was 217 MB of vertex and index data (82 K meshes) late in the
+   * walk, against 136 MB of scene geometry: a wasm heap of 440 MB at the
+   * end, most of it temporaries the end-of-walk delete then freed after
+   * the high-water had counted them (conway#870).
+   *
+   * **Why it is safe.** A temporary is read again only through the CSG
+   * memo: `extractBooleanOperand` / `getOperandGeometry` look an operand up
+   * by local ID and build it when absent. A released one is absent, so a
+   * later product that shares the operand builds it again, from the same
+   * records, and gets the same geometry; only the time to build it is
+   * repeated. Within a product nothing changes, since the release runs at
+   * the boundary. A temporary a representation item has claimed is no
+   * longer temporary (`extractRepresentationItem` clears the flag) and is
+   * kept, and so is any native the other store, or either scene, still
+   * holds under that local ID.
+   *
+   * Off under `MemoizationCapture.FULL`, which keeps temporaries for the
+   * regression digest, as the end-of-walk delete is.
+   */
+  public releaseTemporariesPerProduct: boolean = true
+
+  /**
+   * Temporaries {@link releaseTemporariesPerProduct} freed in this
+   * extraction's walks.
+   */
+  public temporariesReleasedCount: number = 0
 
   /**
    * Geometries {@link releaseCanonicalTopology} released in this extraction.
@@ -10482,6 +10519,11 @@ export class IfcGeometryExtraction {
     // catch: a throw here belongs to the previous product, not this one.
     this.releaseAddedTopologyGuarded_()
 
+    // And for the previous product's CSG temporaries (conway#870). No-op
+    // unless the walk is tracking them. After the topology release, which
+    // skips any recorded mesh no longer stored under its key.
+    this.releaseProductTemporaries_()
+
     this.scene.clearParentStack()
 
     // Hidden-by-default products: spaces, and every subtraction feature —
@@ -10828,6 +10870,14 @@ export class IfcGeometryExtraction {
         this.prepareTopologyRelease_()
       }
 
+      // Deliberately not tied to the topology release: a temporary is freed
+      // whole, so nothing reads its canonical form afterwards either way.
+      if ( this.releaseTemporariesPerProduct &&
+          RegressionCaptureState.memoization !== MemoizationCapture.FULL ) {
+        this.model.geometry.trackTemporaries( true )
+        this.model.voidGeometry.trackTemporaries( true )
+      }
+
       const products = this.model.types(IfcProduct)
 
       // Products the aggregates pass re-extracts are SKIPPED here and
@@ -10914,6 +10964,7 @@ export class IfcGeometryExtraction {
 
       // The last product's additions: no further boundary will take them.
       this.releaseAddedTopologyGuarded_()
+      this.releaseProductTemporaries_()
 
       if ( RegressionCaptureState.memoization !== MemoizationCapture.FULL ) {
         this.model.geometry.deleteTemporaries()
@@ -10949,6 +11000,8 @@ export class IfcGeometryExtraction {
       // neither pays for nor acts on the walk's bookkeeping.
       this.model.geometry.recordAdditions( false )
       this.booleanOperandLocalIDs_ = void 0
+      this.model.geometry.trackTemporaries( false )
+      this.model.voidGeometry.trackTemporaries( false )
     }
   }
 
@@ -11057,6 +11110,43 @@ export class IfcGeometryExtraction {
           `Canonical topology release failed (conway#818): ${
             error instanceof Error ? error.message : 'native exception'}` )
     }
+  }
+
+  /**
+   * Free the temporaries both stores took since the last call (see
+   * {@link releaseTemporariesPerProduct}). A no-op unless the walk is
+   * tracking them.
+   *
+   * Each store keeps a temporary whose native the other store holds under
+   * the same local ID (the one sharing there is between them, see
+   * {@link releaseCanonicalTopology}), or whose local ID a scene places.
+   * Neither is expected of a temporary; the checks make the release depend
+   * on nothing but the flag being accurate.
+   */
+  private releaseProductTemporaries_(): void {
+
+    const store     = this.model.geometry
+    const voidStore = this.model.voidGeometry
+
+    const sharedWith = ( other: IfcModelGeometry ) =>
+      ( mesh: CanonicalMesh ): boolean => {
+
+        const held = other.peekByLocalID( mesh.localID )
+
+        return held !== void 0 &&
+          held.type === CanonicalMeshType.BUFFER_GEOMETRY &&
+          mesh.type === CanonicalMeshType.BUFFER_GEOMETRY &&
+          held.geometry === mesh.geometry
+      }
+
+    const sharedWithVoid = sharedWith( voidStore )
+    const sharedWithBody = sharedWith( store )
+
+    this.temporariesReleasedCount +=
+      store.releaseTrackedTemporaries( ( mesh ) =>
+        this.scene.hasGeometry( mesh.localID ) || sharedWithVoid( mesh ) ) +
+      voidStore.releaseTrackedTemporaries( ( mesh ) =>
+        this.voidScene.hasGeometry( mesh.localID ) || sharedWithBody( mesh ) )
   }
 
   /**

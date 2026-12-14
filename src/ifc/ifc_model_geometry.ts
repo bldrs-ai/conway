@@ -19,6 +19,13 @@ export class IfcModelGeometry implements ModelGeometry {
    * and add() pays one optional-chain, when nobody is recording. */
   private additions_?: CanonicalMesh[]
 
+  /* Temporary meshes (CSG operands and intermediate boolean results) added
+   * since the last releaseTrackedTemporaries(), while tracking is on — how
+   * the full-model walk frees them at a product boundary instead of at the
+   * walk's end (see IfcGeometryExtraction.releaseTemporariesPerProduct).
+   * Undefined, and add() pays one test, when nobody is tracking. */
+  private temporaryAdditions_?: CanonicalMesh[]
+
   /**
    * Construct this with an IFC step model.
    *
@@ -103,6 +110,63 @@ export class IfcModelGeometry implements ModelGeometry {
     this.meshes_.set(mesh.localID, mesh)
     this.model.geometryResidency.noteAdded( this, mesh )
     this.additions_?.push( mesh )
+
+    if ( mesh.temporary === true ) {
+      this.temporaryAdditions_?.push( mesh )
+    }
+  }
+
+  /**
+   * Start or stop tracking the temporary meshes {@link add} stores, for
+   * {@link releaseTrackedTemporaries}. Stopping forgets anything not yet
+   * released; it stays in the store, as before, for
+   * {@link deleteTemporaries}.
+   *
+   * @param on Whether to track.
+   */
+  public trackTemporaries( on: boolean ): void {
+    this.temporaryAdditions_ = on ? ( this.temporaryAdditions_ ?? [] ) : void 0
+  }
+
+  /**
+   * Delete the temporary meshes added since the last call (or since
+   * tracking started), as {@link deleteTemporaries} would at the end of a
+   * walk, but only those that are still what the store holds under their
+   * local ID and are still temporary — a temporary that a representation
+   * item has since claimed (`extractRepresentationItem` clears the flag) is
+   * scene geometry now and stays.
+   *
+   * @param keep Called for each candidate; return true to leave it in the
+   * store (the caller knows of a reference this store cannot see).
+   * @return {number} How many meshes were deleted.
+   */
+  public releaseTrackedTemporaries( keep?: ( mesh: CanonicalMesh ) => boolean ): number {
+
+    const tracked = this.temporaryAdditions_
+
+    if ( tracked === void 0 || tracked.length === 0 ) {
+      return 0
+    }
+
+    this.temporaryAdditions_ = []
+
+    let released = 0
+
+    for ( const mesh of tracked ) {
+
+      if ( mesh.temporary !== true || this.meshes_.get( mesh.localID ) !== mesh ) {
+        continue
+      }
+
+      if ( keep?.( mesh ) === true ) {
+        continue
+      }
+
+      this.delete( mesh.localID )
+      ++released
+    }
+
+    return released
   }
 
   /**
