@@ -185,6 +185,77 @@ END-ISO-10303-21;
 
 const DEPTH_LIMIT = 3
 
+/*
+ * Sharing two hops above the boolean the depth limit bites (conway#871
+ * review, round 2). #60, an IfcCsgSolid, is shared by two products. Its tree
+ * root #61 and #61's first operand #62 are each referenced once, so only the
+ * propagation from #60 says they are shared. With a depth limit of 4, the
+ * shallow product #72 evaluates all of #60 (#70 at depth 1, #61 at 2, #62
+ * at 3); the deep product #88 reaches #61 at depth 4, past the budget.
+ */
+const CSG_SOLID_FIXTURE = `ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('release-temporaries-csg-solid.ifc','2026-12-14T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+#1= IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+#2= IFCUNITASSIGNMENT((#1));
+#3= IFCCARTESIANPOINT((0.,0.,0.));
+#4= IFCDIRECTION((0.,0.,1.));
+#5= IFCDIRECTION((1.,0.,0.));
+#6= IFCAXIS2PLACEMENT3D(#3,#4,#5);
+#7= IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#6,$);
+#8= IFCPROJECT('0000000000000000000008',$,'P',$,$,$,$,(#7),#2);
+#9= IFCLOCALPLACEMENT($,#6);
+#10= IFCCARTESIANPOINT((2.,2.));
+#11= IFCAXIS2PLACEMENT2D(#10,$);
+#12= IFCRECTANGLEPROFILEDEF(.AREA.,$,#11,4.,4.);
+#20= IFCEXTRUDEDAREASOLID(#12,#6,#4,2.);
+#13= IFCRECTANGLEPROFILEDEF(.AREA.,$,#14,1.,1.);
+#14= IFCAXIS2PLACEMENT2D(#15,$);
+#15= IFCCARTESIANPOINT((0.5,0.5));
+#16= IFCCARTESIANPOINT((0.,0.,-1.));
+#17= IFCAXIS2PLACEMENT3D(#16,#4,#5);
+#18= IFCCARTESIANPOINT((1.,0.,-1.));
+#19= IFCAXIS2PLACEMENT3D(#18,#4,#5);
+#26= IFCCARTESIANPOINT((2.,0.,-1.));
+#27= IFCAXIS2PLACEMENT3D(#26,#4,#5);
+#28= IFCCARTESIANPOINT((3.,0.,-1.));
+#29= IFCAXIS2PLACEMENT3D(#28,#4,#5);
+#31= IFCCARTESIANPOINT((0.,3.,-1.));
+#32= IFCAXIS2PLACEMENT3D(#31,#4,#5);
+#33= IFCCARTESIANPOINT((3.,3.,-1.));
+#34= IFCAXIS2PLACEMENT3D(#33,#4,#5);
+#21= IFCEXTRUDEDAREASOLID(#13,#17,#4,4.);
+#22= IFCEXTRUDEDAREASOLID(#13,#19,#4,4.);
+#23= IFCEXTRUDEDAREASOLID(#13,#27,#4,4.);
+#24= IFCEXTRUDEDAREASOLID(#13,#29,#4,4.);
+#25= IFCEXTRUDEDAREASOLID(#13,#32,#4,4.);
+#35= IFCEXTRUDEDAREASOLID(#13,#34,#4,4.);
+/* The shared solid #60 and the two booleans under it. */
+#62= IFCBOOLEANRESULT(.DIFFERENCE.,#20,#21);
+#61= IFCBOOLEANRESULT(.DIFFERENCE.,#62,#22);
+#60= IFCCSGSOLID(#61);
+/* Shallow: one cut on top of #60. */
+#70= IFCBOOLEANRESULT(.DIFFERENCE.,#60,#23);
+#71= IFCSHAPEREPRESENTATION(#7,'Body','CSG',(#70));
+#73= IFCPRODUCTDEFINITIONSHAPE($,$,(#71));
+#72= IFCBUILDINGELEMENTPROXY('0000000000000000000072',$,'Shallow',$,$,#9,#73,$,.NOTDEFINED.);
+/* Deep: three cuts on top of #60. */
+#80= IFCBOOLEANRESULT(.DIFFERENCE.,#60,#24);
+#82= IFCBOOLEANRESULT(.DIFFERENCE.,#80,#25);
+#84= IFCBOOLEANRESULT(.DIFFERENCE.,#82,#35);
+#85= IFCSHAPEREPRESENTATION(#7,'Body','CSG',(#84));
+#86= IFCPRODUCTDEFINITIONSHAPE($,$,(#85));
+#88= IFCBUILDINGELEMENTPROXY('0000000000000000000088',$,'Deep',$,$,#9,#86,$,.NOTDEFINED.);
+ENDSEC;
+END-ISO-10303-21;
+`
+
+const CSG_SOLID_DEPTH_LIMIT = 4
+
 let conwayGeometry: ConwayGeometry
 
 
@@ -391,5 +462,59 @@ describe( 'releaseTemporariesPerProduct and the CSG depth limit', () => {
 
     expect( releasedDepth.scene ).toEqual( keptDepth.scene )
     expect( releasedDepth.hashes ).toEqual( keptDepth.hashes )
+  })
+
+  test( 'a CSG solid shared shallow and deep keeps the result its first evaluation made', () => {
+
+    const keptSolid = walk( false, CSG_SOLID_FIXTURE, CSG_SOLID_DEPTH_LIMIT )
+    const releasedSolid = walk( true, CSG_SOLID_FIXTURE, CSG_SOLID_DEPTH_LIMIT )
+
+    expect( keptSolid.errors ).toEqual( [] )
+    expect( releasedSolid.errors ).toEqual( [] )
+    expect( keptSolid.scene.length ).toBe( 2 )
+    expect( releasedSolid.extraction.temporariesReleasedCount ).toBeGreaterThan( 0 )
+
+    expect( releasedSolid.scene ).toEqual( keptSolid.scene )
+    expect( releasedSolid.hashes ).toEqual( keptSolid.hashes )
+  })
+
+  /**
+   * The express IDs prepareTemporaryRelease_ marks shared in a fixture.
+   *
+   * @param fixture The IFC text.
+   * @return {number[]} The shared express IDs, ascending.
+   */
+  function sharedExpressIDs( fixture: string ): number[] {
+
+    const parser = IfcStepParser.Instance
+    const input = new ParsingBuffer( Buffer.from( fixture, 'utf8' ) )
+
+    parser.parseHeader( input )
+
+    const [, model] = parser.parseDataToModel( input )
+    const extraction = new IfcGeometryExtraction( conwayGeometry, model! )
+
+    const seams = extraction as unknown as {
+      prepareTemporaryRelease_(): void
+      sharedDepthDependentLocalIDs_?: Set< number >
+    }
+
+    seams.prepareTemporaryRelease_()
+
+    return [ ...seams.sharedDepthDependentLocalIDs_! ]
+        .map( ( localID ) => model!.getElementByLocalID( localID )!.expressID! )
+        .sort( ( a, b ) => a - b )
+  }
+
+  test( 'sharing propagates down the CSG graph, to depth-dependent records only', () => {
+
+    // #60 is referenced twice; #61 and #62 once each, one and two hops
+    // below it. The products' own chains (#70, #80, #82, #84) and every
+    // leaf are not shared.
+    expect( sharedExpressIDs( CSG_SOLID_FIXTURE ) ).toEqual( [ 60, 61, 62 ] )
+
+    // A shared boolean over leaves: only the boolean. Its extruded operands
+    // are below a shared record too, but read no depth, so they still go.
+    expect( sharedExpressIDs( DEPTH_FIXTURE ) ).toEqual( [ 30 ] )
   })
 })

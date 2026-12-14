@@ -673,11 +673,12 @@ export class IfcGeometryExtraction {
    */
   public temporariesReleasedCount: number = 0
 
-  // Boolean results {@link releaseTemporariesPerProduct} keeps because more
-  // than one place references them (see prepareTemporaryRelease_), for the
-  // length of one walk. Undefined outside a walk, or when the scan could not
-  // resolve every reference (then every boolean result is kept).
-  private sharedBooleanLocalIDs_?: Set< number >
+  // Depth-dependent records {@link releaseTemporariesPerProduct} keeps
+  // because more than one path reaches them (see prepareTemporaryRelease_),
+  // for the length of one walk. Undefined outside a walk, or when the scan
+  // could not resolve every reference (then every depth-dependent record is
+  // kept).
+  private sharedDepthDependentLocalIDs_?: Set< number >
 
   /**
    * Geometries {@link releaseCanonicalTopology} released in this extraction.
@@ -11010,7 +11011,7 @@ export class IfcGeometryExtraction {
       this.booleanOperandLocalIDs_ = void 0
       this.model.geometry.trackTemporaries( false )
       this.model.voidGeometry.trackTemporaries( false )
-      this.sharedBooleanLocalIDs_ = void 0
+      this.sharedDepthDependentLocalIDs_ = void 0
     }
   }
 
@@ -11122,74 +11123,99 @@ export class IfcGeometryExtraction {
   }
 
   /**
-   * Is this local ID an IfcBooleanResult (or a subtype), read off the type
-   * column without building the entity?
+   * Does this record's geometry depend on the CSG depth it is built at? An
+   * IfcBooleanResult (or a subtype) does, since past the budget it is
+   * passed through as its first operand ({@link isBeyondCsgDepthLimit}),
+   * and so does an IfcCsgSolid, which builds its tree root at the caller's
+   * depth and clones the result. Read off the type column, without
+   * building the entity.
    *
    * @param localID The record's local ID.
-   * @return {boolean} True for a boolean result.
+   * @return {boolean} True if a rebuild at another depth could differ.
    */
-  private isBooleanResultLocalID_( localID: number ): boolean {
+  private isDepthDependentLocalID_( localID: number ): boolean {
 
     const typeID = this.model.typeIDOf( localID )
 
-    return typeID !== void 0 && this.model.typeIDIsA( typeID, IfcBooleanResult )
+    return typeID !== void 0 && (
+      this.model.typeIDIsA( typeID, IfcBooleanResult ) ||
+      this.model.typeIDIsA( typeID, IfcCsgSolid ) )
   }
 
   /**
-   * Find the boolean results {@link releaseTemporariesPerProduct} must keep:
-   * those referenced from more than one place, as a boolean operand
-   * (IfcBooleanResult fields 1 and 2), a CSG tree root (IfcCsgSolid field
-   * 0) or a representation item (IfcRepresentation.Items).
+   * Find the depth-dependent records {@link releaseTemporariesPerProduct}
+   * must keep: every boolean result and CSG solid that more than one path
+   * reaches.
    *
-   * **Why booleans, and why only shared ones.** A boolean's result depends
-   * on the CSG depth it is evaluated at: past the budget it is passed
-   * through as its first operand ({@link isBeyondCsgDepthLimit}). With
-   * the memo, a boolean reached from two places keeps whatever its first
-   * evaluation made; released and rebuilt at the second place's depth, it
+   * **Why.** With the memo, a record reached along two paths keeps what its
+   * first build made. Freed and rebuilt along another path, at another CSG
+   * depth, a depth-dependent record ({@link isDepthDependentLocalID_})
    * could come out different, e.g. a subtraction evaluated shallow for one
-   * product and passed through deep for another (conway#871 review). A
-   * boolean referenced from one place only is rebuilt only when that one
-   * parent is, so at the same depth as before, up to a representation item,
-   * where the depth starts at 0. Leaves (extrusions, breps, half-spaces,
-   * primitives) do not read the depth, so any of them may be rebuilt.
+   * product and passed through deep for another (conway#871 review).
    *
-   * The references are read off the record bytes where they can be, as
-   * {@link prepareTopologyRelease_} reads operands. If any cannot be
-   * resolved, the set is left undefined and every boolean result is kept.
+   * **The rule, structurally.** The CSG graph's edges run from a boolean
+   * to its operands (IfcBooleanResult fields 1 and 2) and from a CSG solid
+   * to its tree root (IfcCsgSolid field 0). Its roots are representation
+   * items (IfcRepresentation.Items), where every path starts at depth 0: a
+   * mapped item and a rel-void opening extract their items at depth 0 too,
+   * so sharing a representation, or a representation map, does not change
+   * the depth. A record is *shared* if it has more than one referencer
+   * among those edges and item lists together, or if any record above it on
+   * a path is shared; that is propagated down from every multiply
+   * referenced record. A record that is not shared has one path from one
+   * item, so it is only ever rebuilt through that path, at the same depth
+   * as before. Leaves (extrusions, breps, half-spaces, primitives) do not
+   * read the depth, so they are released even when shared.
+   *
+   * References are read off the record bytes where they can be, as
+   * {@link prepareTopologyRelease_} reads operands. If one cannot be
+   * resolved, or a depth-dependent record is reached whose own edges were
+   * not read, the set is left undefined and every depth-dependent record is
+   * kept.
    */
   private prepareTemporaryRelease_(): void {
 
-    this.sharedBooleanLocalIDs_ = void 0
+    this.sharedDepthDependentLocalIDs_ = void 0
 
     const model = this.model
     const counts = new Uint8Array( model.size )
-    const shared = new Set< number >()
+    const children = new Map< number, number[] >()
     let unresolved = false
 
-    const count = ( localID: number | null | undefined ) => {
+    const reference = ( fromLocalID: number | undefined, toLocalID: number | null | undefined ) => {
 
-      if ( localID === null || localID === void 0 || localID >= counts.length ) {
+      if ( toLocalID === null || toLocalID === void 0 || toLocalID >= counts.length ) {
         return
       }
 
-      if ( counts[ localID ] < 2 && ++counts[ localID ] === 2 &&
-          this.isBooleanResultLocalID_( localID ) ) {
-        shared.add( localID )
+      if ( counts[ toLocalID ] < 2 ) {
+        ++counts[ toLocalID ]
+      }
+
+      if ( fromLocalID !== void 0 ) {
+
+        const edges = children.get( fromLocalID )
+
+        if ( edges === void 0 ) {
+          children.set( fromLocalID, [ toLocalID ] )
+        } else {
+          edges.push( toLocalID )
+        }
       }
     }
 
-    const referenceFields: [ typeof IfcBooleanResult | typeof IfcCsgSolid, number ][] =
+    const edgeFields: [ typeof IfcBooleanResult | typeof IfcCsgSolid, number ][] =
       [ [ IfcBooleanResult, 1 ], [ IfcBooleanResult, 2 ], [ IfcCsgSolid, 0 ] ]
 
     model.withBoundedMemoization( () => {
 
-      for ( const [ type, field ] of referenceFields ) {
+      for ( const [ type, field ] of edgeFields ) {
 
         model.forEachReferenceInFieldOfTypes(
             [ type ],
             field,
-            ( _fromLocalID, toLocalID ) => {
-              count( toLocalID )
+            ( fromLocalID, toLocalID ) => {
+              reference( fromLocalID, toLocalID )
             },
             ( fromLocalID ) => {
 
@@ -11200,7 +11226,8 @@ export class IfcGeometryExtraction {
               }
 
               try {
-                count( from.extractReferenceLocalID( field, 0, type === IfcCsgSolid ? 3 : 2, false ) )
+                reference( fromLocalID,
+                    from.extractReferenceLocalID( field, 0, type === IfcCsgSolid ? 3 : 2, false ) )
               } catch {
                 unresolved = true
               }
@@ -11217,7 +11244,7 @@ export class IfcGeometryExtraction {
           representation.forEachReferenceInField( 3, 0, 0, ( expressID ) => {
 
             if ( expressID !== void 0 ) {
-              count( model.resolveExpressID( expressID ) )
+              reference( void 0, model.resolveExpressID( expressID ) )
             }
 
             return true
@@ -11228,9 +11255,54 @@ export class IfcGeometryExtraction {
       }
     } )
 
-    if ( !unresolved ) {
-      this.sharedBooleanLocalIDs_ = shared
+    if ( unresolved ) {
+      return
     }
+
+    // Propagate down from every multiply referenced record. Each record is
+    // visited once, so this is linear in the CSG graph.
+    const shared = new Set< number >()
+    const visited = new Uint8Array( counts.length )
+    const stack: number[] = []
+
+    for ( let localID = 0; localID < counts.length; ++localID ) {
+
+      if ( counts[ localID ] < 2 || visited[ localID ] !== 0 ) {
+        continue
+      }
+
+      stack.push( localID )
+      visited[ localID ] = 1
+
+      while ( stack.length > 0 ) {
+
+        const current = stack.pop()!
+        const edges = children.get( current )
+
+        if ( this.isDepthDependentLocalID_( current ) ) {
+
+          shared.add( current )
+
+          // A boolean or CSG solid whose operands were not read: what is
+          // under it is unknown, so keep everything depth-dependent.
+          if ( edges === void 0 ) {
+            return
+          }
+        }
+
+        // Down every edge, whatever the record's type: sharing is a property
+        // of the path, not of the record that carries it.
+        for ( const child of edges ?? [] ) {
+
+          if ( visited[ child ] === 0 ) {
+            visited[ child ] = 1
+            stack.push( child )
+          }
+        }
+      }
+    }
+
+    this.sharedDepthDependentLocalIDs_ = shared
   }
 
   /**
@@ -11263,14 +11335,14 @@ export class IfcGeometryExtraction {
     const sharedWithVoid = sharedWith( voidStore )
     const sharedWithBody = sharedWith( store )
 
-    const sharedBooleans = this.sharedBooleanLocalIDs_
+    const sharedRecords = this.sharedDepthDependentLocalIDs_
 
     // Unknown (the scan could not resolve every reference): keep every
-    // boolean result, release only the depth-independent rest.
+    // depth-dependent record, release only the leaves.
     const isSharedBoolean = ( mesh: CanonicalMesh ): boolean =>
-      sharedBooleans === void 0 ?
-        this.isBooleanResultLocalID_( mesh.localID ) :
-        sharedBooleans.has( mesh.localID )
+      sharedRecords === void 0 ?
+        this.isDepthDependentLocalID_( mesh.localID ) :
+        sharedRecords.has( mesh.localID )
 
     this.temporariesReleasedCount +=
       store.releaseTrackedTemporaries( ( mesh ) =>
