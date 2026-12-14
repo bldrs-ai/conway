@@ -61,6 +61,7 @@ import {
 import { DanglingPlacementError } from './dangling_placement_error'
 import { CanonicalMaterial, ColorRGBA, exponentToRoughness } from '../core/canonical_material'
 import { CanonicalMesh, CanonicalMeshType } from '../core/canonical_mesh'
+import type { IfcModelGeometry } from './ifc_model_geometry'
 import { freeBSplineSurfaceVectors } from '../core/free_bspline_surface'
 import { CanonicalProfile } from '../core/canonical_profile'
 import {
@@ -646,6 +647,49 @@ export class IfcGeometryExtraction {
    * than a digest change.
    */
   public releaseCanonicalTopology: boolean = false
+
+  /**
+   * When true (the default), the full-model walk frees each product's
+   * temporary geometry — CSG operands and intermediate boolean results,
+   * stored `temporary` in `model.geometry` and `model.voidGeometry` — at
+   * the next product boundary, instead of keeping all of it to the walk's
+   * end for {@link IfcModelGeometry.deleteTemporaries}.
+   *
+   * **Why.** The wasm heap is grow-only, so what the walk keeps sets its
+   * high-water, and the walk kept every operand it ever built. On ILNA250
+   * that was 217 MB of vertex and index data (82 K meshes) late in the
+   * walk, against 136 MB of scene geometry: a wasm heap of 440 MB at the
+   * end, most of it temporaries the end-of-walk delete then freed after
+   * the high-water had counted them (conway#870).
+   *
+   * **Why it is safe.** A temporary is read again only through the CSG
+   * memo: `extractBooleanOperand` / `getOperandGeometry` look an operand up
+   * by local ID and build it when absent. A released one is absent, so a
+   * later product that shares the operand builds it again, from the same
+   * records, and gets the same geometry; only the time to build it is
+   * repeated. Within a product nothing changes, since the release runs at
+   * the boundary. A temporary a representation item has claimed is no
+   * longer temporary (`extractRepresentationItem` clears the flag) and is
+   * kept, and so is any native the other store, or either scene, still
+   * holds under that local ID.
+   *
+   * Off under `MemoizationCapture.FULL`, which keeps temporaries for the
+   * regression digest, as the end-of-walk delete is.
+   */
+  public releaseTemporariesPerProduct: boolean = true
+
+  /**
+   * Temporaries {@link releaseTemporariesPerProduct} freed in this
+   * extraction's walks.
+   */
+  public temporariesReleasedCount: number = 0
+
+  // Depth-dependent records {@link releaseTemporariesPerProduct} keeps
+  // because more than one path reaches them (see prepareTemporaryRelease_),
+  // for the length of one walk. Undefined outside a walk, or when the scan
+  // could not resolve every reference (then every depth-dependent record is
+  // kept).
+  private sharedDepthDependentLocalIDs_?: Set< number >
 
   /**
    * Geometries {@link releaseCanonicalTopology} released in this extraction.
@@ -10882,6 +10926,11 @@ export class IfcGeometryExtraction {
     // catch: a throw here belongs to the previous product, not this one.
     this.releaseAddedTopologyGuarded_()
 
+    // And for the previous product's CSG temporaries (conway#870). No-op
+    // unless the walk is tracking them. After the topology release, which
+    // skips any recorded mesh no longer stored under its key.
+    this.releaseProductTemporaries_()
+
     this.scene.clearParentStack()
 
     // Hidden-by-default products: spaces, and every subtraction feature —
@@ -11244,6 +11293,15 @@ export class IfcGeometryExtraction {
         this.prepareTopologyRelease_()
       }
 
+      // Deliberately not tied to the topology release: a temporary is freed
+      // whole, so nothing reads its canonical form afterwards either way.
+      if ( this.releaseTemporariesPerProduct &&
+          RegressionCaptureState.memoization !== MemoizationCapture.FULL ) {
+        this.prepareTemporaryRelease_()
+        this.model.geometry.trackTemporaries( true )
+        this.model.voidGeometry.trackTemporaries( true )
+      }
+
       const products = this.model.types(IfcProduct)
 
       // Products the aggregates pass re-extracts are SKIPPED here and
@@ -11330,6 +11388,7 @@ export class IfcGeometryExtraction {
 
       // The last product's additions: no further boundary will take them.
       this.releaseAddedTopologyGuarded_()
+      this.releaseProductTemporaries_()
 
       if ( RegressionCaptureState.memoization !== MemoizationCapture.FULL ) {
         this.model.geometry.deleteTemporaries()
@@ -11365,6 +11424,9 @@ export class IfcGeometryExtraction {
       // neither pays for nor acts on the walk's bookkeeping.
       this.model.geometry.recordAdditions( false )
       this.booleanOperandLocalIDs_ = void 0
+      this.model.geometry.trackTemporaries( false )
+      this.model.voidGeometry.trackTemporaries( false )
+      this.sharedDepthDependentLocalIDs_ = void 0
     }
   }
 
@@ -11473,6 +11535,237 @@ export class IfcGeometryExtraction {
           `Canonical topology release failed (conway#818): ${
             error instanceof Error ? error.message : 'native exception'}` )
     }
+  }
+
+  /**
+   * Does this record's geometry depend on the CSG depth it is built at? An
+   * IfcBooleanResult (or a subtype) does, since past the budget it is
+   * passed through as its first operand ({@link isBeyondCsgDepthLimit}),
+   * and so does an IfcCsgSolid, which builds its tree root at the caller's
+   * depth and clones the result. Read off the type column, without
+   * building the entity.
+   *
+   * @param localID The record's local ID.
+   * @return {boolean} True if a rebuild at another depth could differ.
+   */
+  private isDepthDependentLocalID_( localID: number ): boolean {
+
+    const typeID = this.model.typeIDOf( localID )
+
+    return typeID !== void 0 && (
+      this.model.typeIDIsA( typeID, IfcBooleanResult ) ||
+      this.model.typeIDIsA( typeID, IfcCsgSolid ) )
+  }
+
+  /**
+   * Find the depth-dependent records {@link releaseTemporariesPerProduct}
+   * must keep: every boolean result and CSG solid that more than one path
+   * reaches.
+   *
+   * **Why.** With the memo, a record reached along two paths keeps what its
+   * first build made. Freed and rebuilt along another path, at another CSG
+   * depth, a depth-dependent record ({@link isDepthDependentLocalID_})
+   * could come out different, e.g. a subtraction evaluated shallow for one
+   * product and passed through deep for another (conway#871 review).
+   *
+   * **The rule, structurally.** The CSG graph's edges run from a boolean
+   * to its operands (IfcBooleanResult fields 1 and 2) and from a CSG solid
+   * to its tree root (IfcCsgSolid field 0). Its roots are representation
+   * items (IfcRepresentation.Items), where every path starts at depth 0: a
+   * mapped item and a rel-void opening extract their items at depth 0 too,
+   * so sharing a representation, or a representation map, does not change
+   * the depth. A record is *shared* if it has more than one referencer
+   * among those edges and item lists together, or if any record above it on
+   * a path is shared; that is propagated down from every multiply
+   * referenced record. A record that is not shared has one path from one
+   * item, so it is only ever rebuilt through that path, at the same depth
+   * as before. Leaves (extrusions, breps, half-spaces, primitives) do not
+   * read the depth, so they are released even when shared.
+   *
+   * References are read off the record bytes where they can be, as
+   * {@link prepareTopologyRelease_} reads operands. If one cannot be
+   * resolved, or a depth-dependent record is reached whose own edges were
+   * not read, the set is left undefined and every depth-dependent record is
+   * kept.
+   */
+  private prepareTemporaryRelease_(): void {
+
+    this.sharedDepthDependentLocalIDs_ = void 0
+
+    const model = this.model
+    const counts = new Uint8Array( model.size )
+    const children = new Map< number, number[] >()
+    let unresolved = false
+
+    const reference = ( fromLocalID: number | undefined, toLocalID: number | null | undefined ) => {
+
+      if ( toLocalID === null || toLocalID === void 0 || toLocalID >= counts.length ) {
+        return
+      }
+
+      if ( counts[ toLocalID ] < 2 ) {
+        ++counts[ toLocalID ]
+      }
+
+      if ( fromLocalID !== void 0 ) {
+
+        const edges = children.get( fromLocalID )
+
+        if ( edges === void 0 ) {
+          children.set( fromLocalID, [ toLocalID ] )
+        } else {
+          edges.push( toLocalID )
+        }
+      }
+    }
+
+    const edgeFields: [ typeof IfcBooleanResult | typeof IfcCsgSolid, number ][] =
+      [ [ IfcBooleanResult, 1 ], [ IfcBooleanResult, 2 ], [ IfcCsgSolid, 0 ] ]
+
+    model.withBoundedMemoization( () => {
+
+      for ( const [ type, field ] of edgeFields ) {
+
+        model.forEachReferenceInFieldOfTypes(
+            [ type ],
+            field,
+            ( fromLocalID, toLocalID ) => {
+              reference( fromLocalID, toLocalID )
+            },
+            ( fromLocalID ) => {
+
+              const from = model.getElementByLocalID( fromLocalID )
+
+              if ( from === void 0 ) {
+                return
+              }
+
+              try {
+                reference( fromLocalID,
+                    from.extractReferenceLocalID( field, 0, type === IfcCsgSolid ? 3 : 2, false ) )
+              } catch {
+                unresolved = true
+              }
+            } )
+      }
+
+      for ( const representation of model.types( IfcRepresentation ) ) {
+
+        try {
+
+          // Items is field 3 of IfcRepresentation (the generated getter's
+          // getOffsetCursor( 3, 0, 0 )). An inline item cannot be
+          // referenced from anywhere else, so it is not counted.
+          representation.forEachReferenceInField( 3, 0, 0, ( expressID ) => {
+
+            if ( expressID !== void 0 ) {
+              reference( void 0, model.resolveExpressID( expressID ) )
+            }
+
+            return true
+          } )
+        } catch {
+          unresolved = true
+        }
+      }
+    } )
+
+    if ( unresolved ) {
+      return
+    }
+
+    // Propagate down from every multiply referenced record. Each record is
+    // visited once, so this is linear in the CSG graph.
+    const shared = new Set< number >()
+    const visited = new Uint8Array( counts.length )
+    const stack: number[] = []
+
+    for ( let localID = 0; localID < counts.length; ++localID ) {
+
+      if ( counts[ localID ] < 2 || visited[ localID ] !== 0 ) {
+        continue
+      }
+
+      stack.push( localID )
+      visited[ localID ] = 1
+
+      while ( stack.length > 0 ) {
+
+        const current = stack.pop()!
+        const edges = children.get( current )
+
+        if ( this.isDepthDependentLocalID_( current ) ) {
+
+          shared.add( current )
+
+          // A boolean or CSG solid whose operands were not read: what is
+          // under it is unknown, so keep everything depth-dependent.
+          if ( edges === void 0 ) {
+            return
+          }
+        }
+
+        // Down every edge, whatever the record's type: sharing is a property
+        // of the path, not of the record that carries it.
+        for ( const child of edges ?? [] ) {
+
+          if ( visited[ child ] === 0 ) {
+            visited[ child ] = 1
+            stack.push( child )
+          }
+        }
+      }
+    }
+
+    this.sharedDepthDependentLocalIDs_ = shared
+  }
+
+  /**
+   * Free the temporaries both stores took since the last call (see
+   * {@link releaseTemporariesPerProduct}). A no-op unless the walk is
+   * tracking them.
+   *
+   * Each store keeps a temporary whose native the other store holds under
+   * the same local ID (the one sharing there is between them, see
+   * {@link releaseCanonicalTopology}), or whose local ID a scene places.
+   * Neither is expected of a temporary; the checks make the release depend
+   * on nothing but the flag being accurate.
+   */
+  private releaseProductTemporaries_(): void {
+
+    const store     = this.model.geometry
+    const voidStore = this.model.voidGeometry
+
+    const sharedWith = ( other: IfcModelGeometry ) =>
+      ( mesh: CanonicalMesh ): boolean => {
+
+        const held = other.peekByLocalID( mesh.localID )
+
+        return held !== void 0 &&
+          held.type === CanonicalMeshType.BUFFER_GEOMETRY &&
+          mesh.type === CanonicalMeshType.BUFFER_GEOMETRY &&
+          held.geometry === mesh.geometry
+      }
+
+    const sharedWithVoid = sharedWith( voidStore )
+    const sharedWithBody = sharedWith( store )
+
+    const sharedRecords = this.sharedDepthDependentLocalIDs_
+
+    // Unknown (the scan could not resolve every reference): keep every
+    // depth-dependent record, release only the leaves.
+    const isSharedBoolean = ( mesh: CanonicalMesh ): boolean =>
+      sharedRecords === void 0 ?
+        this.isDepthDependentLocalID_( mesh.localID ) :
+        sharedRecords.has( mesh.localID )
+
+    this.temporariesReleasedCount +=
+      store.releaseTrackedTemporaries( ( mesh ) =>
+        this.scene.hasGeometry( mesh.localID ) || sharedWithVoid( mesh ) ||
+        isSharedBoolean( mesh ) ) +
+      voidStore.releaseTrackedTemporaries( ( mesh ) =>
+        this.voidScene.hasGeometry( mesh.localID ) || sharedWithBody( mesh ) ||
+        isSharedBoolean( mesh ) )
   }
 
   /**
