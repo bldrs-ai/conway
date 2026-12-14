@@ -266,6 +266,30 @@ Order, with what each step proves:
 6. **`IfcTriangulatedIrregularNetwork`** through the shared tessellation reader. This is
    the step that brings AP242's tessellated shells along.
 
+*Steps 2–5, first slice (ifc-111, conway PR "IFC4X3 alignment geometry"):*
+
+- **Step 2** is `src/core/alignment/alignment_curves.ts`, with its closed-form tests
+  (Fresnel series for the clothoid and the R1000→R500 ovoid of web-ifc #2463, the parabolic
+  vertical curve on a straight of #2464, circle chords, the spirals' θ against the ADD2
+  formulas). It evaluates by arc length; the chord tolerance is the sampler's (1° of turn
+  between rings), not the context precision yet. Cant is not in it.
+- **Step 3** reads the curves through an *IFC4X3 overlay* (`src/ifc/ifc4x3_overlay.ts`)
+  rather than a native 4X3 adapter. The compat route admits the alignment family as
+  FOREIGN records (`IFC4X3_FOREIGN_KEYWORDS`): indexed with no IFC4 type, their 4X3 type
+  recorded by express ID. The overlay is a lazily built `Ifc4x3StepModel` over the same
+  index rows with the types mapped, so a record has one local ID in both models and nothing
+  is parsed twice. `src/ifc/ifc4x3_alignment.ts` reads 4X3 entities into the core curves.
+  `IfcSegmentedReferenceCurve` is read as its base curve, without cant, and says so.
+- **Step 4** is `IfcLinearPlacement` in `extractProductGeometry`, through the product's
+  overlay twin; a curve that can't be read falls back to the record's `CartesianPosition`.
+- **Step 5** does not use conway-geom's `SweepWithReference`. A sectioned solid's profile
+  moves with the curve's (lateral, up, tangent) frame and is interpolated point by point
+  between stations, which is a loft, not a sweep of one profile. It is
+  `src/core/alignment/sectioned_solid.ts` (rings in curve-relative coordinates, ear-clipped
+  caps from `src/core/polygon_triangulation.ts`), handed to conway-geom as a triangulated
+  face set. Profiles come from the IFC4 profile pipeline, so every profile kind it reads is
+  available. Tag-matched profiles (`TagList`) and `IfcSectionedSurface` are not done.
+
 Steps 1, 5 and 6 use shared code from the start. Steps 2–4 are IFC-only by content but sit
 in core, so a later schema with linear referencing (a future AP or IFCX's alignment layer)
 reuses them.

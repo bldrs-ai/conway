@@ -1,8 +1,8 @@
 # Conway vs web-ifc
 
-Run 2026-12-09: Conway 1.0.0 (this checkout's build), web-ifc 0.0.81, 89 files.
+Run 2026-12-14: Conway 1.0.0 (this checkout's build), web-ifc 0.0.81, 89 files.
 
-ok: 82, extent: 1, conway-none: 3, both-none: 3
+ok: 85, extent: 1, both-none: 3
 
 | file | verdict | meshes C / W | tris C / W | open C / W | extent Conway (scaled) | extent web-ifc |
 |---|---|---|---|---|---|---|
@@ -15,14 +15,14 @@ ok: 82, extent: 1, conway-none: 3, both-none: 3
 | `boolean-robustness/misaligned-opening-extruded.ifc` | ok | 1 / 1 | 82 / 48 | 0 / 0 | 2.927 x 5.67 x 8.926 | 2.927 x 5.67 x 8.926 |
 | `boolean-robustness/misaligned-opening-skin.ifc` | ok | 1 / 1 | 120 / 84 | 0 / 0 | 2.927 x 5.67 x 8.926 | 2.927 x 5.67 x 8.926 |
 | `boolean-robustness/noisy-face-opening.ifc` | ok | 1 / 1 | 170 / 128 | 1 / 0 | 0.0125 x 3.3 x 10.08 | 0.0125 x 3.3 x 10.08 |
-| `boolean-robustness/wall-openings-1170.ifc` | ok | 1 / 1 | 207 / 68 | 0 / 0 | 0.013 x 2.8 x 4 | 0.013 x 2.8 x 4 |
+| `boolean-robustness/wall-openings-1170.ifc` | ok | 1 / 1 | 178 / 68 | 0 / 0 | 0.013 x 2.8 x 4 | 0.013 x 2.8 x 4 |
 | `boolean-robustness/wall-openings-2374.ifc` | ok | 1 / 1 | 188 / 112 | 0 / 1 | 3.3 x 4.528 x 6.61 | 3.3 x 4.528 x 6.61 |
 | `boolean-robustness/wall-openings-2675.ifc` | ok | 1 / 1 | 192 / 68 | 0 / 0 | 2.8 x 5.532 x 10.74 | 2.8 x 5.532 x 10.74 |
 | `boolean-robustness/wall-openings-2825.ifc` | ok | 1 / 1 | 96 / 32 | 0 / 0 | 1.859 x 2.8 x 3.588 | 1.859 x 2.8 x 3.588 |
-| `boolean-robustness/wall-openings-2892.ifc` | ok | 1 / 1 | 163 / 40 | 0 / 0 | 2.706 x 3.3 x 11.7 | 2.706 x 3.3 x 11.7 |
+| `boolean-robustness/wall-openings-2892.ifc` | ok | 1 / 1 | 150 / 40 | 0 / 0 | 2.706 x 3.3 x 11.7 | 2.706 x 3.3 x 11.7 |
 | `boolean-robustness/wall-openings-3154.ifc` | ok | 1 / 1 | 176 / 74 | 0 / 0 | 1.189 x 2.8 x 3.827 | 1.189 x 2.8 x 3.827 |
-| `boolean-robustness/wall-openings-3396.ifc` | ok | 1 / 1 | 122 / 32 | 1 / 0 | 3.3 x 5.118 x 10.94 | 3.3 x 5.118 x 10.94 |
-| `boolean-robustness/wall-openings-3926.ifc` | ok | 1 / 1 | 191 / 60 | 0 / 0 | 2.8 x 5.479 x 6.099 | 2.8 x 5.479 x 6.099 |
+| `boolean-robustness/wall-openings-3396.ifc` | ok | 1 / 1 | 118 / 32 | 0 / 0 | 3.3 x 5.118 x 10.94 | 3.3 x 5.118 x 10.94 |
+| `boolean-robustness/wall-openings-3926.ifc` | ok | 1 / 1 | 194 / 60 | 0 / 0 | 2.8 x 5.479 x 6.099 | 2.8 x 5.479 x 6.099 |
 | `boolean-robustness/wall-openings-655.ifc` | ok | 1 / 1 | 26 / 28 | 0 / 0 | 0.05 x 2.8 x 4 | 0.05 x 2.8 x 4 |
 | `boolean-robustness/wall-openings-895.ifc` | ok | 1 / 1 | 402 / 146 | 0 / 0 | 0.1 x 2.8 x 12 | 0.1 x 2.8 x 12 |
 | `circular-seams-and-sphere/ifc2x3-circle-curve.ifc` | ok | 1 / 1 | 88 / 42 | 0 / 0 | 3.981 x 3.991 x 4 | 3.919 x 3.959 x 4 |
@@ -66,9 +66,9 @@ ok: 82, extent: 1, conway-none: 3, both-none: 3
 | `integers/strings-base.ifc` | ok | 1 / 1 | 12 / 12 | 0 / 0 | 2 x 3 x 4 | 2 x 3 x 4 |
 | `intersection/ifc4-boolean-intersection.ifc` | ok | 1 / 1 | 24 / 12 | 0 / 0 | 1 x 3 x 4 | 1 x 3 x 4 |
 | `issue65/test_energieausweis_abstractBIM.ifc` | ok | 32 / 32 | 1172 / 724 | 0 / 0 | 5.849 x 7.3 x 7.74 | 5.849 x 7.3 x 7.74 |
-| `malformed-input/cyclic-placement.ifc` | conway-none | 0 / 1 | 0 / 12 | 0 / 0 | - | 2 x 3 x 4 |
+| `malformed-input/cyclic-placement.ifc` | ok | 1 / 1 | 12 / 12 | 0 / 0 | 2 x 3 x 4 | 2 x 3 x 4 |
 | `malformed-input/invalid-index.ifc` | both-none | 1 / 0 | 0 / 0 | 0 / 0 | - | - |
-| `malformed-input/missing-placement.ifc` | conway-none | 0 / 1 | 0 / 12 | 0 / 0 | - | 2 x 3 x 4 |
+| `malformed-input/missing-placement.ifc` | ok | 1 / 1 | 12 / 12 | 0 / 0 | 2 x 3 x 4 | 2 x 3 x 4 |
 | `malformed-input/unterminated-comment.ifc` | both-none | 0 / 0 | 0 / 0 | 0 / 0 | - (open refused) | - (open refused) |
 | `malformed-input/unterminated-string.ifc` | both-none | 0 / 0 | 0 / 0 | 0 / 0 | - (open refused) | - (open refused) |
 | `primitives-and-voids/ifc2x3-block.ifc` | ok | 1 / 1 | 12 / 12 | 0 / 0 | 2 x 3 x 4 | 2 x 3 x 4 |
@@ -87,7 +87,7 @@ ok: 82, extent: 1, conway-none: 3, both-none: 3
 | `revolved-solids/ifc4-revolve-1.57.ifc` | ok | 1 / 1 | 28 / 28 | 0 / 0 | 1 x 4 x 4 | 1 x 4 x 4 |
 | `revolved-solids/ifc4-revolve-6.28.ifc` | ok | 1 / 1 | 96 / 96 | 0 / 0 | 1 x 8 x 8 | 1 x 8 x 8 |
 | `schema-aliases/strings-base.ifc` | ok | 1 / 1 | 12 / 12 | 0 / 0 | 2 x 3 x 4 | 2 x 3 x 4 |
-| `sectioned-solid/ifc4x3_add2-sectioned-horizontal.ifc` | conway-none | 0 / 1 | 0 / 12 | 0 / 0 | - (open refused) | 2 x 3 x 10 |
+| `sectioned-solid/ifc4x3_add2-sectioned-horizontal.ifc` | ok | 1 / 1 | 12 / 12 | 0 / 0 | 2 x 3 x 10 | 2 x 3 x 10 |
 | `step-text/strings-base.ifc` | ok | 1 / 1 | 12 / 12 | 0 / 0 | 2 x 3 x 4 | 2 x 3 x 4 |
 | `surface-curve-swept/surface_curve_swept_ifc4.ifc` | ok | 1 / 1 | 188 / 92 | 0 / 0 | 0.1 x 2.103 x 2.103 | 0.1 x 2.107 x 2.107 |
 | `surface-curve-swept/surface_curve_swept_ifc4x3.ifc` | ok | 1 / 1 | 188 / 92 | 0 / 0 | 0.1 x 2.103 x 2.103 | 0.1 x 2.107 x 2.107 |

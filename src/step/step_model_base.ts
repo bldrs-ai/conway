@@ -2050,6 +2050,28 @@ implements Iterable<BaseEntity>, Model {
   }
 
   /**
+   * The resident source buffer, or undefined once the source is windowed.
+   * For a second model over this one's index (ifc4x3_overlay.ts), which
+   * must read the same bytes the same way.
+   *
+   * @return {Uint8Array | undefined} The buffer, while resident.
+   */
+  public get residentSourceBuffer(): Uint8Array | undefined {
+    return this.buffer_
+  }
+
+  /**
+   * The provider this model currently reads its source through. It is
+   * replaced by {@link spillSourceToExternalStore}, so a holder must ask
+   * again rather than keep it (ifc4x3_overlay.ts delegates per call).
+   *
+   * @return {StepBufferProvider} The current provider.
+   */
+  public get sourceBufferProvider(): StepBufferProvider {
+    return this.bufferProvider_
+  }
+
+  /**
    * Can a synchronous read of this model's source page a missing window in
    * itself — a windowed source over a store with `readSync`
    * (`StepExternalByteStore.readSync`)? Always true while the source is

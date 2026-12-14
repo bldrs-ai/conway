@@ -1,0 +1,139 @@
+/* eslint-disable no-magic-numbers */
+// ifc-111: alignment geometry through the IFC4-compatible IFC4X3 route.
+// A product placed by IfcLinearPlacement on an IfcGradientCurve and an
+// IfcSectionedSolidHorizontal along it, checked against closed-form
+// positions (the curve maths itself is checked in core/alignment).
+import { describe, expect, test } from '@jest/globals'
+
+import { ExtractResult } from '../core/shared_constants'
+import { BufferByteSource } from '../step/parsing/byte_source'
+import { buildIfc4x3CompatIndex, Ifc4x3IneligibleError } from './ifc4x3_ifc4_compat'
+import { ProductBounds, bounds, extractFixture } from './product_bounds_fixture'
+
+
+const QUARTER_ARC = 50 * Math.PI
+const GRADE = 0.02
+
+/**
+ * @param schema The FILE_SCHEMA identifier.
+ * @return {string} The fixture: a 100 m straight then a left quarter arc
+ * of R 100, at a constant 2% grade from elevation 10, with a 0.5 m sphere
+ * linearly placed half way round the arc ('Marker') and a 2 × 3 rectangle
+ * lofted along the straight ('Deck').
+ */
+function fixture( schema: string ): string {
+  return `ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('${schema}'));
+ENDSEC;
+DATA;
+#1=IFCCARTESIANPOINT((0.,0.,0.));
+#2=IFCAXIS2PLACEMENT3D(#1,$,$);
+#3=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#2,$);
+#4=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+#5=IFCUNITASSIGNMENT((#4));
+#6=IFCPROJECT('0000000000000000000001',$,'Alignment',$,$,$,$,(#3),#5);
+#10=IFCCARTESIANPOINT((0.,0.));
+#11=IFCDIRECTION((1.,0.));
+#12=IFCAXIS2PLACEMENT2D(#10,#11);
+#13=IFCLINE(#10,IFCVECTOR(#11,1.));
+#14=IFCCURVESEGMENT(.CONTINUOUS.,#12,IFCLENGTHMEASURE(0.),IFCLENGTHMEASURE(100.),#13);
+#15=IFCCARTESIANPOINT((100.,0.));
+#16=IFCAXIS2PLACEMENT2D(#15,#11);
+#17=IFCCIRCLE(IFCAXIS2PLACEMENT2D(#10,$),100.);
+#18=IFCCURVESEGMENT(.CONTINUOUS.,#16,IFCLENGTHMEASURE(0.),IFCLENGTHMEASURE(${QUARTER_ARC}),#17);
+#19=IFCCOMPOSITECURVE((#14,#18),.F.);
+#20=IFCCARTESIANPOINT((0.,10.));
+#21=IFCDIRECTION((1.,${GRADE}));
+#22=IFCAXIS2PLACEMENT2D(#20,#21);
+#23=IFCCURVESEGMENT(.CONTINUOUS.,#22,IFCLENGTHMEASURE(0.),IFCLENGTHMEASURE(300.),#13);
+#24=IFCGRADIENTCURVE((#23),.F.,#19,$);
+#30=IFCPOINTBYDISTANCEEXPRESSION(IFCLENGTHMEASURE(${100 + ( QUARTER_ARC / 2 )}),$,$,$,#24);
+#31=IFCAXIS2PLACEMENTLINEAR(#30,$,$);
+#32=IFCLINEARPLACEMENT($,#31,$);
+#33=IFCSPHERE(#2,0.5);
+#34=IFCSHAPEREPRESENTATION(#3,'Body','CSG',(#33));
+#35=IFCPRODUCTDEFINITIONSHAPE($,$,(#34));
+#36=IFCBUILTELEMENT('0000000000000000000002',$,'Marker',$,$,#32,#35,$);
+#40=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,2.,3.);
+#41=IFCPOINTBYDISTANCEEXPRESSION(IFCLENGTHMEASURE(0.),$,$,$,#24);
+#42=IFCAXIS2PLACEMENTLINEAR(#41,$,$);
+#43=IFCPOINTBYDISTANCEEXPRESSION(IFCLENGTHMEASURE(100.),$,$,$,#24);
+#44=IFCAXIS2PLACEMENTLINEAR(#43,$,$);
+#45=IFCSECTIONEDSOLIDHORIZONTAL(#24,(#40,#40),(#42,#44));
+#46=IFCSHAPEREPRESENTATION(#3,'Body','AdvancedSweptSolid',(#45));
+#47=IFCPRODUCTDEFINITIONSHAPE($,$,(#46));
+#48=IFCLOCALPLACEMENT($,#2);
+#49=IFCBUILTELEMENT('0000000000000000000003',$,'Deck',$,$,#48,#47,$);
+#50=IFCALIGNMENT('0000000000000000000004',$,'Axis',$,$,$,$,$);
+#51=IFCRELAGGREGATES('0000000000000000000005',$,$,$,#6,(#50));
+ENDSEC;
+END-ISO-10303-21;
+`
+}
+
+
+describe( 'IFC4X3 alignment geometry (ifc-111)', () => {
+
+  test( 'a sphere placed half way round the arc sits on the gradient curve', async () => {
+
+    const products = new Map< string, ProductBounds >()
+
+    expect( await extractFixture( fixture( 'IFC4X3_ADD2' ), products ) )
+        .toBe( ExtractResult.COMPLETE )
+
+    // Arc centre (100, 100), 45° round from (100, 0); the grade applies to
+    // the horizontal distance along, 100 + 25π.
+    const marker = bounds( products, 'Marker' )
+    const centre = [
+      100 + ( 100 * Math.SQRT1_2 ),
+      100 - ( 100 * Math.SQRT1_2 ),
+      10 + ( GRADE * ( 100 + ( QUARTER_ARC / 2 ) ) ),
+    ]
+
+    for ( let axis = 0; axis < 3; ++axis ) {
+      expect( ( marker.min[ axis ] + marker.max[ axis ] ) / 2 ).toBeCloseTo( centre[ axis ], 3 )
+    }
+  } )
+
+  test( 'a rectangle lofted along the straight has its closed-form extent', async () => {
+
+    const products = new Map< string, ProductBounds >()
+
+    expect( await extractFixture( fixture( 'IFC4X3_ADD2' ), products ) )
+        .toBe( ExtractResult.COMPLETE )
+
+    // Profile X is the curve's left (±1 in y), profile Y its up (±1.5),
+    // which leans back by the grade: up = (−g, 0, 1) / √(1 + g²).
+    const deck = bounds( products, 'Deck' )
+    const norm = Math.sqrt( 1 + ( GRADE * GRADE ) )
+
+    expect( deck.min[ 0 ] ).toBeCloseTo( -1.5 * GRADE / norm, 4 )
+    expect( deck.max[ 0 ] ).toBeCloseTo( 100 + ( 1.5 * GRADE / norm ), 4 )
+    expect( deck.min[ 1 ] ).toBeCloseTo( -1, 4 )
+    expect( deck.max[ 1 ] ).toBeCloseTo( 1, 4 )
+    expect( deck.min[ 2 ] ).toBeCloseTo( 10 - ( 1.5 / norm ), 4 )
+    expect( deck.max[ 2 ] ).toBeCloseTo( 10 + ( 100 * GRADE ) + ( 1.5 / norm ), 4 )
+  } )
+
+  test( 'foreign records are refused under an IFC4X3_RC2 header', () => {
+
+    const build = () => buildIfc4x3CompatIndex(
+        new BufferByteSource( Buffer.from( fixture( 'IFC4X3_RC2' ), 'utf8' ) ), 1 << 20 )
+
+    expect( build ).toThrow( Ifc4x3IneligibleError )
+    expect( build )
+        .toThrow( /IFCGRADIENTCURVE is read with its IFC4X3_ADD2 layout/ )
+  } )
+
+  test( 'an ADD2 header admits them, typed for the overlay', () => {
+
+    const index = buildIfc4x3CompatIndex(
+        new BufferByteSource( Buffer.from( fixture( 'IFC4X3_ADD2' ), 'utf8' ) ), 1 << 20 )
+
+    expect( [ ...index.foreignTypes.keys() ].sort( ( a, b ) => a - b ) )
+        .toEqual( [ 14, 18, 23, 24, 30, 31, 32, 41, 42, 43, 44, 45, 50 ] )
+  } )
+} )

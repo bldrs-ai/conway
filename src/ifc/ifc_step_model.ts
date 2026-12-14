@@ -14,6 +14,7 @@ import { CsgMemoization } from '../core/csg_operations'
 import { IfcMaterialCache } from './ifc_material_cache'
 import { IfcProduct } from './ifc4_gen'
 import { StepBufferProvider } from '../step/step_buffer_provider'
+import type { Ifc4x3Overlay } from './ifc4x3_overlay'
 
 
 const indexerInstance = new StepTypeIndexer< EntityTypesIfc >( EntityTypesIfcCount )
@@ -44,6 +45,15 @@ export default class IfcStepModel extends StepModelBase< EntityTypesIfc > {
   public readonly materials = new IfcMaterialCache( this )
   public readonly voidMaterials = new IfcMaterialCache( this, true )
   public readonly elementTypeIDs = EntityTypesIfc
+
+  /**
+   * The IFC4X3 view of an IFC4-compatible IFC4X3 model whose file has
+   * foreign records (the alignment family, ifc-111); set by
+   * `applyIfc4x3CompatDecoding`, undefined for every other model. The
+   * geometry extractor reads alignment placements and sectioned solids
+   * through it.
+   */
+  public ifc4x3Overlay?: Ifc4x3Overlay
 
   /**
    * Construct this model given a buffer containing the data and the parsed data index on that,
