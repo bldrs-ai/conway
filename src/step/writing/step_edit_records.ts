@@ -2,9 +2,13 @@ import { IIndexSetCursor } from '../../core/i_index_set_cursor'
 import { extractOneHotLow } from '../../indexing/bit_operations'
 import StepStringParser from '../parsing/step_string_parser'
 import { recordBody } from './step_attribute_edit'
-import { StepArgumentText, StepEditOverlay } from './step_edit_overlay'
+import { StepArgumentText, StepEditOverlay, StepRecordPart } from './step_edit_overlay'
 import { StepToken, lexStep } from './step_lexer'
-import { splitStepArguments } from './step_record_arguments'
+import {
+  StepRecordShapeError,
+  splitComplexRecordParts,
+  splitStepArguments,
+} from './step_record_arguments'
 import { AnyStepModel, StepSpliceError } from './step_splice_writer'
 
 
@@ -29,6 +33,13 @@ export interface Layout {
    */
   readonly defaults?: Readonly< Record< string, string > >
 }
+
+/**
+ * The type ID the parser gives every complex (external-mapping) record,
+ * in every schema (`StepParser`, "external mapping special case"); `typeOf`
+ * gives appended complex records the same.
+ */
+export const COMPLEX_TYPE_ID = 0
 
 /** `$`, the null argument. */
 const DOLLAR = 0x24
@@ -94,6 +105,86 @@ export class StepEditRecords {
   }
 
   /**
+   * A complex record's entities and their arguments, as the overlay has
+   * them now (source complex records cannot be replaced, so appended or the
+   * source's).
+   *
+   * @param expressID The record.
+   * @return {Promise<StepRecordPart[]>} Its entities, in the order written.
+   * @throws {StepSpliceError} If it was removed, is not in the model, or is
+   * not a complex record.
+   */
+  public async partsOf( expressID: number ): Promise< readonly StepRecordPart[] > {
+
+    if ( this.overlay.removed.has( expressID ) ) {
+      throw new StepSpliceError( `#${expressID} was removed` )
+    }
+
+    const appended = this.overlay.appendedRecord( expressID )
+
+    if ( appended !== void 0 ) {
+
+      if ( appended.parts === void 0 ) {
+        throw new StepSpliceError( `#${expressID} is not a complex record` )
+      }
+
+      return appended.parts
+    }
+
+    const localID = this.model.resolveExpressID( expressID )
+
+    if ( localID === void 0 ) {
+      throw new StepSpliceError( `#${expressID} is not a record in this model` )
+    }
+
+    if ( this.model.typeIDOf( localID ) !== COMPLEX_TYPE_ID ) {
+      throw new StepSpliceError( `#${expressID} is not a complex record` )
+    }
+
+    const address = this.model.recordAddress( localID ) as number
+    const length = this.model.recordLength( localID ) as number
+
+    try {
+      return splitComplexRecordParts( await this.model.readSourceSpan( address, length ) )
+    } catch ( error ) {
+      throw error instanceof StepRecordShapeError ?
+        new StepSpliceError( `#${expressID}: ${error.message}` ) : error
+    }
+  }
+
+  /**
+   * Append a complex record, with a new express ID.
+   *
+   * @param parts Its entities, in the order to write them.
+   * @return {number} Its express ID.
+   */
+  public appendComplex( parts: readonly StepRecordPart[] ): number {
+
+    const expressID = this.overlay.allocateExpressID()
+
+    this.overlay.appendComplexWithID( expressID, parts )
+
+    return expressID
+  }
+
+  /**
+   * Record new entities for an appended complex record.
+   *
+   * @param expressID The record.
+   * @param parts Its entities.
+   * @throws {StepSpliceError} For a source record: a source complex record
+   * can be removed but not replaced.
+   */
+  public writeParts( expressID: number, parts: readonly StepRecordPart[] ): void {
+
+    if ( this.overlay.appendedRecord( expressID )?.parts === void 0 ) {
+      throw new StepSpliceError( `#${expressID} is not an appended complex record; it is not replaced` )
+    }
+
+    this.overlay.replaceAppendedParts( expressID, parts )
+  }
+
+  /**
    * Record new arguments for a source or appended record.
    *
    * @param expressID The record.
@@ -125,7 +216,8 @@ export class StepEditRecords {
   }
 
   /**
-   * A record's entity type, appended records included.
+   * A record's entity type, appended records included; {@link COMPLEX_TYPE_ID}
+   * for a complex record.
    *
    * @param expressID The record.
    * @return {number | undefined} Its type ID.
@@ -135,7 +227,8 @@ export class StepEditRecords {
     const appended = this.overlay.appendedRecord( expressID )
 
     if ( appended !== void 0 ) {
-      return this.appendedTypes.get( appended.typeName )
+      return appended.parts !== void 0 ?
+        COMPLEX_TYPE_ID : this.appendedTypes.get( appended.typeName )
     }
 
     const localID = this.model.resolveExpressID( expressID )

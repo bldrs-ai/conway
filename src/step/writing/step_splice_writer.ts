@@ -20,7 +20,8 @@ import { StepRecordShapeError, joinStepArguments } from './step_record_arguments
  * without a second full copy of it in memory.
  *
  * Schema-agnostic: it works on IFC and AP214 models alike. Complex
- * (multi-entity) records can be copied but not replaced or removed.
+ * (multi-entity) source records can be copied or removed but not replaced;
+ * an overlay can append new ones (`StepEditOverlay#appendComplexWithID`).
  */
 
 /**
@@ -102,7 +103,8 @@ export async function writeStepWithOverlay(
 
   for ( const expressID of overlay.removed ) {
 
-    const span = await recordSpan( model, expressID )
+    // A complex record can be removed whole; only replacing one is refused.
+    const span = await recordSpan( model, expressID, true )
     const after = await lineBreakAfter( model, span.end )
 
     patches.push( { from: span.prefixStart, to: after, bytes: new Uint8Array( 0 ) } )
@@ -171,12 +173,26 @@ function appendedBytes( records: readonly StepAppendedRecord[] ): Uint8Array {
 
   const parts = records.map( ( record ) => {
 
-    const head = utf8.encode( `#${record.expressID}=${record.typeName}(` )
-    const body = joinStepArguments( record.args )
-    const line = new Uint8Array( head.length + body.length + 1 )
+    // `#id=NAME(args);`, or for a complex record `#id=(A(args)B(args));`:
+    // each part is its arguments' `…);` less the `;`.
+    const pieces = record.parts === void 0 ?
+      [ utf8.encode( `#${record.expressID}=${record.typeName}(` ), joinStepArguments( record.args ) ] :
+      [
+        utf8.encode( `#${record.expressID}=(` ),
+        ...record.parts.flatMap( ( part ) => [
+          utf8.encode( `${part.typeName}(` ),
+          joinStepArguments( part.args ).subarray( 0, -1 ),
+        ] ),
+        utf8.encode( ');' ),
+      ]
+    const line = new Uint8Array( pieces.reduce( ( sum, piece ) => sum + piece.length, 0 ) + 1 )
+    let at = 0
 
-    line.set( head, 0 )
-    line.set( body, head.length )
+    for ( const piece of pieces ) {
+      line.set( piece, at )
+      at += piece.length
+    }
+
     line[ line.length - 1 ] = LINE_FEED
 
     return line
@@ -227,25 +243,31 @@ export async function writeStepWithOverlayToBuffer(
 interface RecordSpan {
   /** The `#` of `#id=NAME(`. */
   readonly prefixStart: number
-  /** The indexed span's start: the first argument, after `NAME(`. */
+  /**
+   * The indexed span's start: the first argument, after `NAME(`; for a
+   * complex record its first part, after `#id=(`.
+   */
   readonly address: number
   /** Just after the record's `;`. */
   readonly end: number
-  /** The entity name as the source spells it. */
+  /** The entity name as the source spells it; `''` for a complex record. */
   readonly typeName: string
 }
 
 /**
- * Find a simple record's span, checking that the source before its indexed
- * span really is `#<expressID>=NAME(`.
+ * Find a record's span, checking that the source before its indexed span
+ * really is `#<expressID>=NAME(`, or with `complexToo` also `#<expressID>=(`.
  *
  * @param model The model.
  * @param expressID The record.
+ * @param complexToo True to accept a complex record (a removal: its span is
+ * cut whole, so nothing reads its parts).
  * @return {Promise<RecordSpan>} Where it is.
  */
 export async function recordSpan(
     model: AnyStepModel,
-    expressID: number ): Promise< RecordSpan > {
+    expressID: number,
+    complexToo: boolean = false ): Promise< RecordSpan > {
 
   const localID = model.resolveExpressID( expressID )
   const address = localID === void 0 ? void 0 : model.recordAddress( localID )
@@ -277,9 +299,31 @@ export async function recordSpan(
     ( before === void 0 || tokenText( tokens.bytes, before ) === ';' )
 
   // A complex record (`#9=(A(…)B(…));`) has `(` after `=`, and its parts have
-  // no `#id=` of their own; both fail the shape above.
+  // no `#id=` of their own; both fail the shape above. Its indexed span
+  // starts at its first part, so `#9`, `=`, `(` come just before it.
   if ( !isSimple ) {
-    throw new StepSpliceError( `#${expressID} is not a simple record (e.g. a complex record)` )
+
+    const complexPrefix = tokens.tokens.slice( count - 3 )
+    const beforeComplex = count > 3 ? tokens.tokens[ count - 4 ] : void 0
+    const isComplex =
+      complexToo &&
+      count >= 3 &&
+      complexPrefix[ 0 ].kind === 'reference' &&
+      Number( tokenText( tokens.bytes, complexPrefix[ 0 ] ).slice( 1 ) ) === expressID &&
+      tokenText( tokens.bytes, complexPrefix[ 1 ] ) === '=' &&
+      tokenText( tokens.bytes, complexPrefix[ 2 ] ) === '(' &&
+      ( beforeComplex === void 0 || tokenText( tokens.bytes, beforeComplex ) === ';' )
+
+    if ( !isComplex ) {
+      throw new StepSpliceError( `#${expressID} is not a simple record (e.g. a complex record)` )
+    }
+
+    return {
+      prefixStart: gapStart + complexPrefix[ 0 ].start,
+      address,
+      end: address + length,
+      typeName: '',
+    }
   }
 
   return {

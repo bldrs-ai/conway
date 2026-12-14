@@ -1487,7 +1487,9 @@ implementation a later arc):
   through `;`); a removal cuts `#` through `;` and its line; appends go before
   the last DATA section's `ENDSEC`. `setStepAttributes` re-encodes only the
   named attributes and copies the other arguments as their source bytes.
-  Schema-agnostic (IFC and AP214); complex records are copied, never edited.
+  Schema-agnostic (IFC and AP214); complex records are copied, never
+  replaced (removing and appending them came with AP214's occurrence
+  editor, below).
   `ifc/ifc_global_id.ts` mints GlobalIds.
 - **As built (slice 2, 2026-12):** `ifc/ifc_property_edit.ts`'s
   `IfcPropertyEditor#setProperty(object, pset, property, value)` sets an
@@ -1536,6 +1538,40 @@ implementation a later arc):
   occurrence transform), which is data the editors carry, not a second
   copy of the math. Next: Share `design/new/create-engine.md` §B2 orders
   the remaining work for both formats.
+- **As built (AP214 move, 2026-12):** `AP214E3_2010/ap214_occurrence_edit.ts`'s
+  `AP214OccurrenceEditor` is the STEP half of slice 3's move.
+  `transformOccurrence(path, delta)` moves an occurrence, named by its
+  occurrence path (NAUO ids, root to leaf, as the product structure and the
+  scene name it), by a rigid transform in the top-level product's frame;
+  `setOccurrencePlacement(path, local)` sets its placement in its parent.
+  The occurrence's sub-tree moves with it, since it is placed relative to
+  the occurrence; nothing else moves. Its placement is the
+  item_defined_transformation on its CDSR's relationship: the part-side
+  axis placement is kept (other uses share it) and the assembly-side one
+  replaced by a new one, listed in the assembly representation's items.
+  The rep_1/rep_2 order is read by the reader's own rule, so (part,
+  assembly) and SolidWorks' (assembly, part) files both move what is drawn.
+  An assembly on the path that is used more than once is copied for this
+  path first, top down: a new product_definition, its shape with a copy of
+  its representation (same items), and a copy of each of its occurrences
+  and their placements, so the other uses keep theirs; later edits resolve
+  the path through the copies (`resolvePath`). Placements are complex
+  records (`( REPRESENTATION_RELATIONSHIP(…) …_WITH_TRANSFORMATION(…)
+  SHAPE_REPRESENTATION_RELATIONSHIP() )`), so the shared layer learned to
+  read their parts (`StepEditRecords#partsOf`), append new ones
+  (`StepEditOverlay#appendComplexWithID`) and remove source ones (the writer
+  cuts them whole; replacing one is still refused). A relationship nothing
+  holds any more is removed rather than left behind, because the reader
+  takes a relationship no CDSR holds for a plain binding of two
+  representations (conway#597) and would draw its part again. The tests
+  move parts of NIST's AS1 in both write orders, write, re-parse and
+  re-extract, and compare every body's transform with the source's: the
+  moved sub-tree by the delta, every other body unchanged. Refused before
+  writing: a path that is not a chain of occurrences from a top-level
+  product, a body of a multibody part, a placement that is not one CDSR
+  with an item_defined_transformation, an assembly to copy whose
+  representation is shared or that other relationships or representation
+  maps use, and a non-rigid delta.
 
 ## Non-goals
 
