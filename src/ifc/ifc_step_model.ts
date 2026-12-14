@@ -13,7 +13,7 @@ import IfcModelCurves from './ifc_model_curves'
 import { CsgMemoization } from '../core/csg_operations'
 import { IfcMaterialCache } from './ifc_material_cache'
 import { IfcProduct } from './ifc4_gen'
-import { StepBufferProvider } from '../step/step_buffer_provider'
+import { StepBufferProvider, StepExternalByteStore } from '../step/step_buffer_provider'
 import type { Ifc4x3Overlay } from './ifc4x3_overlay'
 
 
@@ -78,5 +78,22 @@ export default class IfcStepModel extends StepModelBase< EntityTypesIfc > {
     // the model's life (conway#824). IFC's generated `query` is the full
     // subtype closure.
     this.memoizationPinExemptTypeIDs = PRODUCT_TYPE_IDS ??= new Set( IfcProduct.query )
+  }
+
+  /**
+   * Spill as the base model does, and release the IFC4X3 overlay with the
+   * buffer, so it doesn't keep the released source alive (ifc-111).
+   *
+   * @param store The external store holding the source bytes.
+   * @param chunkBytes Optional window size in bytes.
+   * @param maxResidentChunks Optional residency cap in windows.
+   */
+  public override spillSourceToExternalStore(
+      store: StepExternalByteStore,
+      chunkBytes?: number,
+      maxResidentChunks?: number ): void {
+
+    super.spillSourceToExternalStore( store, chunkBytes, maxResidentChunks )
+    this.ifc4x3Overlay?.release()
   }
 }

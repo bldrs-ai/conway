@@ -7,7 +7,12 @@ import { describe, expect, test } from '@jest/globals'
 
 import { ExtractResult } from '../core/shared_constants'
 import { BufferByteSource } from '../step/parsing/byte_source'
-import { buildIfc4x3CompatIndex, Ifc4x3IneligibleError } from './ifc4x3_ifc4_compat'
+import { InMemoryStepByteStore } from '../step/step_buffer_provider'
+import {
+  buildIfc4x3CompatIndex,
+  ifc4x3CompatModel,
+  Ifc4x3IneligibleError,
+} from './ifc4x3_ifc4_compat'
 import { ProductBounds, bounds, extractFixture } from './product_bounds_fixture'
 
 
@@ -21,7 +26,9 @@ const GRADE = 0.02
  * linearly placed half way round the arc ('Marker'), the same sphere 2 m
  * up from it by a local placement relative to that linear placement
  * ('Lamp'), a 2 × 3 rectangle lofted along the straight ('Deck'), and the
- * deck's representation mapped 50 m up ('Pier').
+ * deck's representation mapped 50 m up ('Pier'), and a copy of the deck
+ * ('Slab') whose top half over its last 10 m is cut away by an opening
+ * placed linearly at its end ('Notch').
  */
 function fixture( schema: string ): string {
   return `ISO-10303-21;
@@ -82,6 +89,18 @@ DATA;
 #74=IFCSHAPEREPRESENTATION(#3,'Body','MappedRepresentation',(#73));
 #75=IFCPRODUCTDEFINITIONSHAPE($,$,(#74));
 #76=IFCBUILTELEMENT('0000000000000000000007',$,'Pier',$,$,#48,#75,$);
+#80=IFCSECTIONEDSOLIDHORIZONTAL(#24,(#40,#40),(#42,#44));
+#81=IFCSHAPEREPRESENTATION(#3,'Body','AdvancedSweptSolid',(#80));
+#82=IFCPRODUCTDEFINITIONSHAPE($,$,(#81));
+#83=IFCBUILTELEMENT('0000000000000000000008',$,'Slab',$,$,#48,#82,$);
+#85=IFCLINEARPLACEMENT($,#44,$);
+#86=IFCCARTESIANPOINT((-10.,-2.,0.));
+#87=IFCAXIS2PLACEMENT3D(#86,$,$);
+#88=IFCBLOCK(#87,11.,4.,2.);
+#89=IFCSHAPEREPRESENTATION(#3,'Body','CSG',(#88));
+#90=IFCPRODUCTDEFINITIONSHAPE($,$,(#89));
+#91=IFCOPENINGELEMENT('0000000000000000000009',$,'Notch',$,$,#85,#90,$,.OPENING.);
+#92=IFCRELVOIDSELEMENT('000000000000000000000A',$,$,$,#83,#91);
 ENDSEC;
 END-ISO-10303-21;
 `
@@ -172,6 +191,47 @@ describe( 'IFC4X3 alignment geometry (ifc-111)', () => {
     }
   } )
 
+  test( 'an opening placed on the alignment cuts a sectioned-solid host', async () => {
+
+    const products = new Map< string, ProductBounds >()
+
+    expect( await extractFixture( fixture( 'IFC4X3_ADD2' ), products ) )
+        .toBe( ExtractResult.COMPLETE )
+
+    // The notch is a block in the frame at d = 100: 10 m back along the
+    // graded tangent to 1 m past the end, ±2 m across (wider than the
+    // slab), and from the curve up 2 m (past the slab's top). The slab's
+    // top is a plane, so its highest point is now the top edge at the cut,
+    // 10 m back along the tangent: z = 12 + (1.5 − 10g) / √(1 + g²), not
+    // the uncut 12 + 1.5 / √(1 + g²). Everything else is the deck's.
+    const deck = bounds( products, 'Deck' )
+    const slab = bounds( products, 'Slab' )
+    const norm = Math.sqrt( 1 + ( GRADE * GRADE ) )
+
+    expect( slab.max[ 2 ] ).toBeCloseTo( 12 + ( ( 1.5 - ( 10 * GRADE ) ) / norm ), 4 )
+    expect( slab.min[ 2 ] ).toBeCloseTo( deck.min[ 2 ], 4 )
+    expect( slab.min[ 1 ] ).toBeCloseTo( -1, 4 )
+    expect( slab.max[ 1 ] ).toBeCloseTo( 1, 4 )
+    expect( slab.min[ 0 ] ).toBeCloseTo( deck.min[ 0 ], 4 )
+  } )
+
+  test( 'spilling the source releases the overlay built over it', () => {
+
+    const buffer = Buffer.from( fixture( 'IFC4X3_ADD2' ), 'utf8' )
+    const index = buildIfc4x3CompatIndex( new BufferByteSource( buffer ), 1 << 20 )
+    const model = ifc4x3CompatModel( buffer, index )
+    const overlay = model.ifc4x3Overlay!
+
+    expect( overlay.model.getElementByExpressID( 32 ) ).toBeDefined()
+    expect( overlay.isBuilt ).toBe( true )
+
+    model.spillSourceToExternalStore( new InMemoryStepByteStore( buffer ) )
+
+    // Nothing in the overlay may still reach the released buffer.
+    expect( overlay.isBuilt ).toBe( false )
+    expect( ( overlay as unknown as { builtOver_?: Uint8Array } ).builtOver_ ).toBeUndefined()
+  } )
+
   test( 'foreign records are refused under an IFC4X3_RC2 header', () => {
 
     const build = () => buildIfc4x3CompatIndex(
@@ -188,6 +248,6 @@ describe( 'IFC4X3 alignment geometry (ifc-111)', () => {
         new BufferByteSource( Buffer.from( fixture( 'IFC4X3_ADD2' ), 'utf8' ) ), 1 << 20 )
 
     expect( [ ...index.foreignTypes.keys() ].sort( ( a, b ) => a - b ) )
-        .toEqual( [ 14, 18, 23, 24, 30, 31, 32, 41, 42, 43, 44, 45, 50 ] )
+        .toEqual( [ 14, 18, 23, 24, 30, 31, 32, 41, 42, 43, 44, 45, 50, 80, 85 ] )
   } )
 } )

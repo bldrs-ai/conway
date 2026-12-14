@@ -5513,7 +5513,9 @@ export class IfcGeometryExtraction {
       this.representationItems_(representationMap.MappedRepresentation)
 
     for (const item of foreignItems) {
-      this.extractForeignItem_(item, owningElement.localID, isSpace, void 0)
+      this.extractForeignItem_(item, owningElement.localID, isSpace, void 0,
+          relVoidsMeshVector !== void 0 && relVoidLocalIDs !== void 0 ?
+            [relVoidsMeshVector, relVoidLocalIDs] : void 0)
     }
 
     for (const representationItem of mappedItems) {
@@ -7631,7 +7633,9 @@ export class IfcGeometryExtraction {
    * @return {void}
    */
   applyRelVoidToRepresentation(
-      from: IfcRepresentationItem,
+      // Only the item's local ID is read, so a foreign (IFC4X3 overlay)
+      // item can be cut too; the two models share local IDs (ifc-111).
+      from: { readonly localID: number },
       relVoidMeshVector: NativeVectorGeometry,
       owningElementLocalID: number,
       relVoidLocalIDs:number[],
@@ -7801,7 +7805,13 @@ export class IfcGeometryExtraction {
           const relVoidObjectPlacement = relVoid.ObjectPlacement
           let relVoidPlacementTransform: IfcSceneTransform | undefined
 
-          if (relVoidObjectPlacement !== null) {
+          // IFC4 reads an opening's IfcLinearPlacement (a foreign record,
+          // ifc-111) as absent, so the overlay is asked first.
+          const linearPlacementID = this.extractLinearPlacementOf_(relVoid, true)
+
+          if (linearPlacementID !== void 0) {
+            relVoidPlacementTransform = this.voidScene.getTransform(linearPlacementID)
+          } else if (relVoidObjectPlacement !== null) {
             this.extractPlacement(relVoidObjectPlacement, true)
             relVoidPlacementTransform = this.voidScene.getTransform(relVoidObjectPlacement.localID)
           }
@@ -10522,32 +10532,40 @@ export class IfcGeometryExtraction {
    * left to the IFC4 path, which has not touched the product's memoized
    * ObjectPlacement yet.
    *
+   * Openings use this too, into the void scene (`extractRelVoids`), so an
+   * opening placed on an alignment cuts its host where it sits (codex on
+   * conway#872).
+   *
    * @param product The product.
-   * @return {boolean} True if the placement was linear and is now pushed.
+   * @param isRelVoid True to build into the void scene.
+   * @return {number | undefined} The linear placement's local ID if the
+   * placement was linear and is now pushed; its transform is in the scene
+   * under that ID.
    */
-  private extractLinearPlacementOf_(product: IfcProduct): boolean {
+  private extractLinearPlacementOf_(
+      product: IfcProduct, isRelVoid: boolean = false): number | undefined {
 
     const overlay = this.model.ifc4x3Overlay
 
     if (overlay === void 0) {
-      return false
+      return void 0
     }
 
     const twin = overlay.model.getElementByExpressID(product.expressID!)
 
     if (!(twin instanceof Ifc4x3.IfcProduct)) {
-      return false
+      return void 0
     }
 
     const placement = twin.ObjectPlacement
 
     if (!(placement instanceof Ifc4x3.IfcLinearPlacement)) {
-      return false
+      return void 0
     }
 
-    this.extractLinearPlacement_(placement)
+    this.extractLinearPlacement_(placement, isRelVoid)
 
-    return true
+    return placement.localID
   }
 
   /**
@@ -10723,17 +10741,30 @@ export class IfcGeometryExtraction {
    * @param item The item, read through the overlay.
    * @param owningElementLocalID The product.
    * @param isSpace Whether the product is hidden by default.
+   * When the product has openings (`voids`), the solid goes through the
+   * same subtraction as an ordinary item's: built into the void geometry
+   * store, then cut by `applyRelVoidToRepresentation`, which stores the
+   * result and adds it to the scene (codex on conway#872: added straight
+   * to the scene, a sectioned-solid host kept its openings filled).
+   *
+   * @param item The item, read through the overlay.
+   * @param owningElementLocalID The product.
+   * @param isSpace Whether the product is hidden by default.
    * @param productStyleID The product's own styled item, if any.
+   * @param voids The product's opening meshes and their local IDs, from
+   * `extractRelVoids`, when it has any.
    */
   private extractForeignItem_(
       item: Ifc4x3.IfcRepresentationItem,
       owningElementLocalID: number,
       isSpace: boolean,
-      productStyleID: number | undefined) {
+      productStyleID: number | undefined,
+      voids?: [NativeVectorGeometry, number[]]) {
 
     const localID = item.localID
+    const store = voids !== void 0 ? this.model.voidGeometry : this.model.geometry
 
-    if (this.model.geometry.getByLocalID(localID) === void 0) {
+    if (store.getByLocalID(localID) === void 0) {
 
       this.countGeometryType(EntityTypesIfc4x3[item.type])
 
@@ -10753,7 +10784,7 @@ export class IfcGeometryExtraction {
         return
       }
 
-      this.model.geometry.add({
+      store.add({
         type: CanonicalMeshType.BUFFER_GEOMETRY,
         geometry: this.triangleMeshGeometry_(mesh),
         localID,
@@ -10774,6 +10805,12 @@ export class IfcGeometryExtraction {
       if (styleID !== void 0) {
         this.materials.addGeometryMapping(localID, styleID)
       }
+    }
+
+    if (voids !== void 0) {
+      this.applyRelVoidToRepresentation(
+          item, voids[0], owningElementLocalID, voids[1], void 0, isSpace)
+      return
     }
 
     this.scene.addGeometry(localID, owningElementLocalID, isSpace)
@@ -10874,10 +10911,10 @@ export class IfcGeometryExtraction {
       // must be the entity's FIRST ObjectPlacement access: the
       // generated getters memoize, and a lenient read would cache null
       // for a dangling reference.
-      if ( !this.extractLinearPlacementOf_( product ) ) {
+      if ( this.extractLinearPlacementOf_( product ) === void 0 ) {
         this.extractPlacementStrict_(product)
       }
-    } else if ( !this.extractLinearPlacementOf_( product ) ) {
+    } else if ( this.extractLinearPlacementOf_( product ) === void 0 ) {
 
       const objectPlacement = product.ObjectPlacement
 
@@ -10933,7 +10970,8 @@ export class IfcGeometryExtraction {
         const [items, foreignItems] = this.representationItems_(representation)
 
         for (const item of foreignItems) {
-          this.extractForeignItem_(item, product.localID, isSpace, styledItemID)
+          this.extractForeignItem_(item, product.localID, isSpace, styledItemID,
+              hasRelVoid ? [relVoidsMeshVector!, relVoidLocalIDs!] : void 0)
         }
 
         for (const item of items) {
@@ -11011,7 +11049,8 @@ export class IfcGeometryExtraction {
         const [items, foreignItems] = this.representationItems_(representation)
 
         for (const item of foreignItems) {
-          this.extractForeignItem_(item, product.localID, isSpace, styledItemID)
+          this.extractForeignItem_(item, product.localID, isSpace, styledItemID,
+              hasRelVoid ? [relVoidsMeshVector!, relVoidLocalIDs!] : void 0)
         }
 
         for (const item of items) {

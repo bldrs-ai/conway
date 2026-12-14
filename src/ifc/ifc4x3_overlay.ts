@@ -88,6 +88,24 @@ export class Ifc4x3Overlay {
     return this.model_
   }
 
+  /** @return {boolean} Whether an overlay model is currently built. */
+  public get isBuilt(): boolean {
+    return this.model_ !== void 0
+  }
+
+  /**
+   * Drop the built overlay model and the buffer it was built over. Called
+   * when the IFC4 model spills its source (IfcStepModel's
+   * spillSourceToExternalStore): {@link model} would rebuild on its next
+   * access anyway, but that access may never come, and until then the
+   * overlay alone would keep the released source buffer alive (codex on
+   * conway#872).
+   */
+  public release(): void {
+    this.model_ = void 0
+    this.builtOver_ = void 0
+  }
+
   /**
    * @param resident The IFC4 model's resident buffer, if any.
    * @return {Ifc4x3StepModel} A fresh overlay model.
