@@ -148,6 +148,45 @@ describe( 'Loft', () => {
     expect( bounds( mesh )[ 1 ][ 0 ] ).toBe( 8 )
   } )
 
+  test( 'each end cap is triangulated from its own section (codex on conway#872)', () => {
+
+    // A convex square whose last section dents its first vertex in to
+    // (3, 3). Reusing the start cap's diagonals on that end folds a
+    // triangle over (signed areas -4 and 8, summing to the right 4 but
+    // covering the wrong region); the end cap must be the dented quad's
+    // own triangulation: area 4, every triangle facing +tangent.
+    const square: [ number, number ][] = [ [ 0, 0 ], [ 4, 0 ], [ 4, 4 ], [ 0, 4 ] ]
+    const dented: [ number, number ][] = [ [ 3, 3 ], [ 4, 0 ], [ 4, 4 ], [ 0, 4 ] ]
+    const curve = new PolylineCurve( [ [ 0, 0, 0 ], [ 10, 0, 0 ] ] )
+    const mesh = loftSections( curve, [
+      { distance: 0, loops: [ square ] },
+      { distance: 10, loops: [ dented ] },
+    ] )
+
+    if ( typeof mesh === 'string' ) {
+      throw new Error( mesh )
+    }
+
+    // Along +X the section's (lateral, up) is world (y, z), so an end-cap
+    // triangle facing +X has a positive signed area in (y, z).
+    const { points, indices } = mesh
+    const capAreas: number[] = []
+
+    for ( let i = 0; i < indices.length; i += 3 ) {
+      const [ a, b, c ] = [ 0, 1, 2 ].map( ( k ) => ( indices[ i + k ] - 1 ) * 3 )
+      if ( points[ a ] !== 10 || points[ b ] !== 10 || points[ c ] !== 10 ) {
+        continue
+      }
+      capAreas.push( ( ( ( points[ b + 1 ] - points[ a + 1 ] ) * ( points[ c + 2 ] - points[ a + 2 ] ) ) -
+        ( ( points[ b + 2 ] - points[ a + 2 ] ) * ( points[ c + 1 ] - points[ a + 1 ] ) ) ) / 2 )
+    }
+
+    expect( capAreas.length ).toBe( 2 )
+    expect( capAreas.every( ( area ) => area > 0 ) ).toBe( true )
+    expect( capAreas.reduce( ( sum, area ) => sum + area, 0 ) ).toBeCloseTo( 4, 12 )
+    expect( isClosed( mesh ) ).toBe( true )
+  } )
+
   test( 'a rectangle along an arc has Pappus\'s volume', () => {
 
     // A quarter circle of R = 50, swept profile 2 wide (lateral) × 3 high.

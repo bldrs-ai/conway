@@ -5503,7 +5503,20 @@ export class IfcGeometryExtraction {
       }
     }
 
-    for (const representationItem of representationMap.MappedRepresentation.Items) {
+    // A mapped representation can hold FOREIGN items (ifc-111) as a
+    // product's can, and IFC4 cannot read an Items list holding one, so it
+    // is split the same way (codex on conway#872). A foreign item gets only
+    // its own direct style here: binding a mapped ancestor's or the
+    // product's style onto the shared body would leak it to every product
+    // that maps the same representation.
+    const [mappedItems, foreignItems] =
+      this.representationItems_(representationMap.MappedRepresentation)
+
+    for (const item of foreignItems) {
+      this.extractForeignItem_(item, owningElement.localID, isSpace, void 0)
+    }
+
+    for (const representationItem of mappedItems) {
 
       if ( representationItem instanceof IfcMappedItem ) {
 
@@ -7559,6 +7572,12 @@ export class IfcGeometryExtraction {
       if (relativeTo !== null && !chain.has(relativeTo.localID)) {
 
         this.extractPlacement(relativeTo, isRelVoid, chain)
+      } else if (relativeTo === null) {
+
+        // IFC4 reads a PlacementRelTo that is a FOREIGN IfcLinearPlacement
+        // (ifc-111) as absent, which would put this whole chain at the
+        // world origin; the overlay sees the real reference.
+        this.extractLinearParentOf_(from, isRelVoid, chain)
       }
 
       let relativePlacement: IfcLocalPlacement['RelativePlacement'] | null
@@ -10532,6 +10551,42 @@ export class IfcGeometryExtraction {
   }
 
   /**
+   * When a local placement's PlacementRelTo is an IfcLinearPlacement (a
+   * foreign record IFC4 reads as absent), push that linear placement's
+   * chain, so the local placement composes onto the alignment's frame at
+   * every level of a placement chain, not only when the product itself is
+   * placed linearly (codex on conway#872).
+   *
+   * @param from The local placement, read through the IFC4 model.
+   * @param isRelVoid True to build into the void scene.
+   * @param visiting Placements already on this chain (cycle guard).
+   */
+  private extractLinearParentOf_(
+      from: IfcLocalPlacement,
+      isRelVoid: boolean,
+      visiting: Set<number>) {
+
+    const overlay = this.model.ifc4x3Overlay
+
+    if (overlay === void 0) {
+      return
+    }
+
+    const twin = overlay.model.getElementByExpressID(from.expressID!)
+
+    if (!(twin instanceof Ifc4x3.IfcLocalPlacement)) {
+      return
+    }
+
+    const relativeTo = twin.PlacementRelTo
+
+    if (relativeTo instanceof Ifc4x3.IfcLinearPlacement &&
+        !visiting.has(relativeTo.localID)) {
+      this.extractLinearPlacement_(relativeTo, isRelVoid, visiting)
+    }
+  }
+
+  /**
    * Push the transform of an IfcLinearPlacement: PlacementRelTo's chain,
    * then the IfcAxis2PlacementLinear evaluated on its basis curve. When the
    * curve can't be evaluated, the record's CartesianPosition (the writer's
@@ -10543,12 +10598,14 @@ export class IfcGeometryExtraction {
    */
   private extractLinearPlacement_(
       from: Ifc4x3.IfcLinearPlacement,
+      isRelVoid: boolean = false,
       visiting: Set<number> = new Set<number>()) {
 
-    const memo = this.scene.getTransform(from.localID)
+    const scene = isRelVoid ? this.voidScene : this.scene
+    const memo = scene.getTransform(from.localID)
 
     if (memo !== void 0) {
-      this.scene.pushTransform(memo)
+      scene.pushTransform(memo)
       return
     }
 
@@ -10559,13 +10616,13 @@ export class IfcGeometryExtraction {
     if (relativeTo !== null && !visiting.has(relativeTo.localID)) {
 
       if (relativeTo instanceof Ifc4x3.IfcLinearPlacement) {
-        this.extractLinearPlacement_(relativeTo, visiting)
+        this.extractLinearPlacement_(relativeTo, isRelVoid, visiting)
       } else {
 
         const shared = this.model.getElementByExpressID(relativeTo.expressID!)
 
         if (shared instanceof IfcObjectPlacement) {
-          this.extractPlacement(shared, false, visiting)
+          this.extractPlacement(shared, isRelVoid, visiting)
         }
       }
     }
@@ -10582,7 +10639,7 @@ export class IfcGeometryExtraction {
         normalizeX: true,
       })
 
-      this.scene.addTransform(from.localID, transform)
+      scene.addTransform(from.localID, transform)
       return
     }
 
@@ -10596,7 +10653,11 @@ export class IfcGeometryExtraction {
           'using its CartesianPosition' : 'placed at PlacementRelTo'))
 
     if (shared instanceof IfcAxis2Placement3D) {
-      this.extractAxis2Placement3D(shared, from.localID)
+      if (!isRelVoid) {
+        this.extractAxis2Placement3D(shared, from.localID)
+      } else {
+        this.extractAxis2Placement3DRelVoid(shared, from.localID)
+      }
     }
   }
 

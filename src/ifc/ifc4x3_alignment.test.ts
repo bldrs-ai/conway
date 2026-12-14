@@ -18,8 +18,10 @@ const GRADE = 0.02
  * @param schema The FILE_SCHEMA identifier.
  * @return {string} The fixture: a 100 m straight then a left quarter arc
  * of R 100, at a constant 2% grade from elevation 10, with a 0.5 m sphere
- * linearly placed half way round the arc ('Marker') and a 2 × 3 rectangle
- * lofted along the straight ('Deck').
+ * linearly placed half way round the arc ('Marker'), the same sphere 2 m
+ * up from it by a local placement relative to that linear placement
+ * ('Lamp'), a 2 × 3 rectangle lofted along the straight ('Deck'), and the
+ * deck's representation mapped 50 m up ('Pier').
  */
 function fixture( schema: string ): string {
   return `ISO-10303-21;
@@ -69,6 +71,17 @@ DATA;
 #49=IFCBUILTELEMENT('0000000000000000000003',$,'Deck',$,$,#48,#47,$);
 #50=IFCALIGNMENT('0000000000000000000004',$,'Axis',$,$,$,$,$);
 #51=IFCRELAGGREGATES('0000000000000000000005',$,$,$,#6,(#50));
+#60=IFCCARTESIANPOINT((0.,0.,2.));
+#61=IFCAXIS2PLACEMENT3D(#60,$,$);
+#62=IFCLOCALPLACEMENT(#32,#61);
+#63=IFCBUILTELEMENT('0000000000000000000006',$,'Lamp',$,$,#62,#35,$);
+#70=IFCCARTESIANPOINT((0.,0.,50.));
+#71=IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#70,$,$);
+#72=IFCREPRESENTATIONMAP(#2,#46);
+#73=IFCMAPPEDITEM(#72,#71);
+#74=IFCSHAPEREPRESENTATION(#3,'Body','MappedRepresentation',(#73));
+#75=IFCPRODUCTDEFINITIONSHAPE($,$,(#74));
+#76=IFCBUILTELEMENT('0000000000000000000007',$,'Pier',$,$,#48,#75,$);
 ENDSEC;
 END-ISO-10303-21;
 `
@@ -116,6 +129,47 @@ describe( 'IFC4X3 alignment geometry (ifc-111)', () => {
     expect( deck.max[ 1 ] ).toBeCloseTo( 1, 4 )
     expect( deck.min[ 2 ] ).toBeCloseTo( 10 - ( 1.5 / norm ), 4 )
     expect( deck.max[ 2 ] ).toBeCloseTo( 10 + ( 100 * GRADE ) + ( 1.5 / norm ), 4 )
+  } )
+
+  test( 'a local placement relative to a linear placement composes onto it', async () => {
+
+    const products = new Map< string, ProductBounds >()
+
+    expect( await extractFixture( fixture( 'IFC4X3_ADD2' ), products ) )
+        .toBe( ExtractResult.COMPLETE )
+
+    // 2 m along the linear placement's z, which defaults to the curve's up:
+    // perpendicular to the graded tangent, so it leans back against the
+    // horizontal tangent (√½, √½, 0) by the grade.
+    const lamp = bounds( products, 'Lamp' )
+    const norm = Math.sqrt( 1 + ( GRADE * GRADE ) )
+    const up = [ -GRADE * Math.SQRT1_2 / norm, -GRADE * Math.SQRT1_2 / norm, 1 / norm ]
+    const centre = [
+      100 + ( 100 * Math.SQRT1_2 ) + ( 2 * up[ 0 ] ),
+      100 - ( 100 * Math.SQRT1_2 ) + ( 2 * up[ 1 ] ),
+      10 + ( GRADE * ( 100 + ( QUARTER_ARC / 2 ) ) ) + ( 2 * up[ 2 ] ),
+    ]
+
+    for ( let axis = 0; axis < 3; ++axis ) {
+      expect( ( lamp.min[ axis ] + lamp.max[ axis ] ) / 2 ).toBeCloseTo( centre[ axis ], 3 )
+    }
+  } )
+
+  test( 'a sectioned solid inside a mapped representation is drawn at the mapping', async () => {
+
+    const products = new Map< string, ProductBounds >()
+
+    expect( await extractFixture( fixture( 'IFC4X3_ADD2' ), products ) )
+        .toBe( ExtractResult.COMPLETE )
+
+    const deck = bounds( products, 'Deck' )
+    const pier = bounds( products, 'Pier' )
+
+    for ( let axis = 0; axis < 3; ++axis ) {
+      const shift = axis === 2 ? 50 : 0
+      expect( pier.min[ axis ] ).toBeCloseTo( deck.min[ axis ] + shift, 4 )
+      expect( pier.max[ axis ] ).toBeCloseTo( deck.max[ axis ] + shift, 4 )
+    }
   } )
 
   test( 'foreign records are refused under an IFC4X3_RC2 header', () => {

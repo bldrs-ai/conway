@@ -369,15 +369,26 @@ export function loftSections(
     }
   }
 
-  // Caps: the first section's profile triangulated once (same loop
-  // structure everywhere). Counter-clockwise in (lateral, up) faces +tangent:
-  // the end cap as is, the start cap reversed.
-  const cap = triangulatePolygon( sections[ 0 ].loops[ 0 ], sections[ 0 ].loops.slice( 1 ) )
+  // Caps: each end triangulated from its own section's profile. The loop
+  // structure is the same everywhere, but the shape isn't: a vertex that
+  // moves between sections can change which diagonals lie inside, so the
+  // first section's triangulation can fold over on the last section (an
+  // ear of a convex square is not an ear once its neighbour dents in).
+  // Counter-clockwise in (lateral, up) faces +tangent: the end cap as is,
+  // the start cap reversed.
+  const first = sections[ 0 ]
+  const final = sections[ sections.length - 1 ]
+  const startCap = triangulatePolygon( first.loops[ 0 ], first.loops.slice( 1 ) )
+  const endCap = triangulatePolygon( final.loops[ 0 ], final.loops.slice( 1 ) )
   const last = distances.length - 1
 
-  for ( let i = 0; i < cap.length; i += 3 ) {
-    indices.push( vertex( last, cap[ i ] ), vertex( last, cap[ i + 1 ] ), vertex( last, cap[ i + 2 ] ) )
-    indices.push( vertex( 0, cap[ i ] ), vertex( 0, cap[ i + 2 ] ), vertex( 0, cap[ i + 1 ] ) )
+  for ( let i = 0; i < endCap.length; i += 3 ) {
+    indices.push(
+        vertex( last, endCap[ i ] ), vertex( last, endCap[ i + 1 ] ), vertex( last, endCap[ i + 2 ] ) )
+  }
+
+  for ( let i = 0; i < startCap.length; i += 3 ) {
+    indices.push( vertex( 0, startCap[ i ] ), vertex( 0, startCap[ i + 2 ] ), vertex( 0, startCap[ i + 1 ] ) )
   }
 
   return { points, indices: Uint32Array.from( indices ) }
