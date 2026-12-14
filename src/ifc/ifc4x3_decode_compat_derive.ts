@@ -768,6 +768,7 @@ function checkSharedOverride(
   const l4 = flatLayout( ifc4, name )
   const l3 = flatLayout( add2, name )
   const parameterFields = new Set( override.parameterValueFields ?? [] )
+  const presentFields = new Set( override.presentFields ?? [] )
 
   if ( override.decodedPrefix === void 0 ) {
     if ( l4.length !== l3.length ) {
@@ -808,6 +809,26 @@ function checkSharedOverride(
       continue
     }
 
+    if ( presentFields.delete( where ) ) {
+
+      // Only the optionality may differ: compared as if ADD2 required it,
+      // which is what the gate's per-record `$` check makes true.
+      if ( !p3.optional || p4.optional ) {
+        problems.push( `present field ${where} ${p4.name} is not OPTIONAL in ADD2 ` +
+          'and required in IFC4' )
+      }
+
+      const outcome = comparePosition(
+          ifc4, add2, p4, { ...p3, optional: false }, translations )
+
+      if ( !outcome.ok ) {
+        problems.push( `present field ${where} ${p4.name}: ${outcome.reason}` )
+      }
+
+      lifted = true
+      continue
+    }
+
     const outcome = comparePosition( ifc4, add2, p4, p3, translations )
 
     if ( !outcome.ok ) {
@@ -817,6 +838,10 @@ function checkSharedOverride(
 
   for ( const where of parameterFields ) {
     problems.push( `parameter value ${where} is past the layout` )
+  }
+
+  for ( const where of presentFields ) {
+    problems.push( `present field ${where} is past the layout` )
   }
 
   if ( !lifted && l4.length === l3.length && problems.length === 0 ) {

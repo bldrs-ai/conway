@@ -180,6 +180,7 @@ import {
 } from './ap214_product_structure_extraction'
 import { AP214SceneBuilder, AP214SceneTransform } from './ap214_scene_builder'
 import AP214StepModel from './ap214_step_model'
+import { ap214NamedUnitView } from './ap214_units'
 import { GEOMETRY_MEMOIZATION_BUDGET } from '../step/step_model_base'
 
 type Mutable<T> = { -readonly [P in keyof T]: T[P] }
@@ -6675,48 +6676,19 @@ export class AP214GeometryExtraction {
   }
 
   /**
-   * A Part 41 named unit as core/named_units.ts reads it (the IFC path
-   * adapts IfcSIUnit / IfcConversionBasedUnit to the same view).
+   * A Part 41 named unit as core/named_units.ts reads it: the shared AP214
+   * reading (ap214_units.ts), which the occurrence editor uses too.
    *
    * @param unit The unit (a length or plane angle unit, simple or complex).
    * @param quantity The unit class a conversion's base is looked up as.
-   * @param depth Recursion guard for conversion chains.
    * @return {NamedUnitView | undefined} The view, or undefined for a unit
    * that is neither SI nor conversion based.
    */
   private namedUnitView_(
       unit: length_unit | plane_angle_unit,
-      quantity: typeof length_unit | typeof plane_angle_unit,
-      depth: number = 0 ): NamedUnitView | undefined {
+      quantity: typeof length_unit | typeof plane_angle_unit ): NamedUnitView | undefined {
 
-    const conversion = unit.findVariant( conversion_based_unit )
-
-    if ( conversion !== void 0 ) {
-
-      const factor =
-        ( conversion.conversion_factor.value_component as unknown as { Value: unknown } ).Value
-      const base = conversion.conversion_factor.unit_component.findVariant( quantity ) as
-        length_unit | plane_angle_unit | undefined
-      // eslint-disable-next-line no-magic-numbers
-      const maxDepth = 8
-
-      return {
-        kind: 'conversion',
-        factor: typeof factor === 'number' ? factor : NaN,
-        base: base !== void 0 && depth < maxDepth ?
-          this.namedUnitView_( base, quantity, depth + 1 ) : void 0,
-      }
-    }
-
-    const si = unit.findVariant( si_unit )
-
-    if ( si === void 0 ) {
-      return
-    }
-
-    const prefix = si.prefix
-
-    return { kind: 'si', prefix: prefix === null || prefix === void 0 ? null : si_prefix[ prefix ] }
+    return ap214NamedUnitView( unit, quantity )
   }
 
   /**

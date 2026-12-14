@@ -92,7 +92,109 @@ export const IFC4X3_TO_IFC4_TRANSLATIONS: Readonly<Record<string, Ifc4x3Translat
   // happens to share a name (`.NOTDEFINED.`).
   IFCPAVEMENT: { target: 'IFCBUILDINGELEMENTPROXY', decodedPrefix: 8, targetExplicitCount: 9 },
   IFCKERB: { target: 'IFCBUILDINGELEMENTPROXY', decodedPrefix: 8, targetExplicitCount: 9 },
+
+  // ifc-111: the infrastructure elements that carry alignment-placed
+  // bodies (the bSI alignment samples and web-ifc's Viadotto Acerno), on
+  // the same element-pair rule. IfcBuiltElement has no PredefinedType at
+  // all; for the others index 8 is their own enum, masked as above.
+  IFCBUILTELEMENT: { target: 'IFCBUILDINGELEMENTPROXY', decodedPrefix: 8, targetExplicitCount: 9 },
+  IFCCOURSE: { target: 'IFCBUILDINGELEMENTPROXY', decodedPrefix: 8, targetExplicitCount: 9 },
+  IFCEARTHWORKSFILL: { target: 'IFCBUILDINGELEMENTPROXY', decodedPrefix: 8, targetExplicitCount: 9 },
+  IFCBEARING: { target: 'IFCBUILDINGELEMENTPROXY', decodedPrefix: 8, targetExplicitCount: 9 },
+
+  // IfcSignal is an IfcFlowTerminal in ADD2, not a built element. Its IFC4
+  // supertype is concrete and ends at Tag, so it translates to that: as a
+  // proxy it would fall outside the IfcDistributionFlowElement that
+  // IfcRelFlowControlElements and IfcRelConnectsPortToElement declare, and
+  // those two would stop decoding identically.
+  IFCSIGNAL: { target: 'IFCFLOWTERMINAL', decodedPrefix: 8, targetExplicitCount: 8 },
+
+  // ifc-111: the other facilities and their parts, on the spatial-pair
+  // rule (prefix 9, IfcSpatialStructureElement's layout). ADD2 IfcRoadPart,
+  // IfcBridgePart and IfcRailwayPart are IfcFacilityPart subtypes, so the
+  // IFCFACILITYPART reasoning above applies to their tails unchanged.
+  IFCBRIDGE: { target: 'IFCBUILDING', decodedPrefix: 9, targetExplicitCount: 12 },
+  IFCRAILWAY: { target: 'IFCBUILDING', decodedPrefix: 9, targetExplicitCount: 12 },
+  IFCMARINEFACILITY: { target: 'IFCBUILDING', decodedPrefix: 9, targetExplicitCount: 12 },
+  IFCROADPART: { target: 'IFCBUILDINGSTOREY', decodedPrefix: 9, targetExplicitCount: 10 },
+  IFCBRIDGEPART: { target: 'IFCBUILDINGSTOREY', decodedPrefix: 9, targetExplicitCount: 10 },
+  IFCRAILWAYPART: { target: 'IFCBUILDINGSTOREY', decodedPrefix: 9, targetExplicitCount: 10 },
+  IFCFACILITYPARTCOMMON: { target: 'IFCBUILDINGSTOREY', decodedPrefix: 9, targetExplicitCount: 10 },
+
+  // ifc-111: the types of the elements above. IfcTypeProduct is IFC4's
+  // concrete root of every element type and ends at Tag (8 attributes), so
+  // RepresentationMaps, the one attribute geometry reads, is kept.
+  // ElementType (index 8) and PredefinedType (index 9, a required enum IFC4
+  // has no counterpart for) are past the target's layout and never read.
+  IFCBUILTELEMENTTYPE: { target: 'IFCTYPEPRODUCT', decodedPrefix: 8, targetExplicitCount: 8 },
+  IFCCOURSETYPE: { target: 'IFCTYPEPRODUCT', decodedPrefix: 8, targetExplicitCount: 8 },
+  IFCPAVEMENTTYPE: { target: 'IFCTYPEPRODUCT', decodedPrefix: 8, targetExplicitCount: 8 },
+  IFCKERBTYPE: { target: 'IFCTYPEPRODUCT', decodedPrefix: 8, targetExplicitCount: 8 },
+  IFCBEARINGTYPE: { target: 'IFCTYPEPRODUCT', decodedPrefix: 8, targetExplicitCount: 8 },
+  IFCSIGNALTYPE: { target: 'IFCTYPEPRODUCT', decodedPrefix: 8, targetExplicitCount: 8 },
 }
+
+
+/**
+ * IFC4X3-only keywords an eligible file may carry as FOREIGN records
+ * (ifc-111): the alignment family, which has no IFC4 counterpart to
+ * translate to. The IFC4 parse indexes a foreign record with no IFC4 type
+ * (`COLUMN_UNDEFINED_TYPE`), so nothing in the IFC4 pipeline can construct
+ * or mis-decode it, and the eligibility collector records its IFC4X3 type
+ * by express ID. Geometry reaches it through the IFC4X3 overlay
+ * (`ifc4x3_overlay.ts`), a second model over the same index in the
+ * generated IFC4X3 schema, from the few IFC4 seams that can refer to one:
+ * a product's ObjectPlacement (IfcLinearPlacement) and a shape
+ * representation's Items (IfcSectionedSolidHorizontal).
+ *
+ * An IFC4 record may refer to a foreign one only where IFC4 decodes the
+ * reference as absent rather than wrong: an OPTIONAL single reference reads
+ * as null, and a reference inside an aggregate is skipped by the readers
+ * that are taught to (`representation.Items` through the overlay). The
+ * relationships that hold alignments (IfcRelNests, IfcRelAggregates,
+ * IfcRelPositions, IfcRelContainedInSpatialStructure) are not read for
+ * geometry.
+ *
+ * Only admitted under an IFC4X3_ADD2 (or plain IFC4X3) header. IFC4X3_RC2
+ * files carry earlier layouts of several of these entities (RC2's
+ * IfcAlignmentHorizontalSegment and IfcCurveSegment differ from ADD2's),
+ * and the overlay decodes with ADD2, so an RC2 file with any of them stays
+ * refused, as before.
+ */
+export const IFC4X3_FOREIGN_KEYWORDS: ReadonlySet<string> = new Set( [
+
+  // The alignment and its layouts (business logic; never read for
+  // geometry, admitted so that a file carrying them can open).
+  'IFCALIGNMENT',
+  'IFCALIGNMENTHORIZONTAL',
+  'IFCALIGNMENTVERTICAL',
+  'IFCALIGNMENTCANT',
+  'IFCALIGNMENTSEGMENT',
+  'IFCALIGNMENTHORIZONTALSEGMENT',
+  'IFCALIGNMENTVERTICALSEGMENT',
+  'IFCALIGNMENTCANTSEGMENT',
+  'IFCREFERENT',
+  'IFCRELPOSITIONS',
+  'IFCRELADHERESTOELEMENT',
+
+  // The geometric representation: curves, their segments and parents.
+  'IFCGRADIENTCURVE',
+  'IFCSEGMENTEDREFERENCECURVE',
+  'IFCCURVESEGMENT',
+  'IFCCLOTHOID',
+  'IFCCOSINESPIRAL',
+  'IFCSINESPIRAL',
+  'IFCSECONDORDERPOLYNOMIALSPIRAL',
+  'IFCTHIRDORDERPOLYNOMIALSPIRAL',
+  'IFCSEVENTHORDERPOLYNOMIALSPIRAL',
+  'IFCPOLYNOMIALCURVE',
+
+  // Placement along a curve, and the solid built along one.
+  'IFCPOINTBYDISTANCEEXPRESSION',
+  'IFCAXIS2PLACEMENTLINEAR',
+  'IFCLINEARPLACEMENT',
+  'IFCSECTIONEDSOLIDHORIZONTAL',
+] )
 
 
 /**
@@ -149,6 +251,13 @@ export interface Ifc4x3SharedOverride {
    * length, which is §6 step 2's alignment evaluator, not this table.
    */
   readonly parameterValueFields?: readonly number[]
+
+  /**
+   * Positions OPTIONAL in ADD2 but required in IFC4, with the same type
+   * otherwise. The gate admits a record only when every one of them holds
+   * a value (is not `$`): such a record is a valid IFC4 record as written.
+   */
+  readonly presentFields?: readonly number[]
 }
 
 
@@ -171,4 +280,9 @@ export const IFC4X3_SHARED_OVERRIDES: Readonly<Record<string, Ifc4x3SharedOverri
   // when the value is an IfcParameterValue.
   IFCFIXEDREFERENCESWEPTAREASOLID: { parameterValueFields: [ 3, 4 ] },
   IFCSURFACECURVESWEPTAREASOLID: { parameterValueFields: [ 3, 4 ] },
+
+  // ADD2 makes Name OPTIONAL. Georeferenced infrastructure files carry one
+  // (the bSI alignment samples name the EPSG code), and with a name the
+  // record is IFC4's. Without one the file stays refused.
+  IFCPROJECTEDCRS: { presentFields: [ 0 ] },
 }

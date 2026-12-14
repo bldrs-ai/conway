@@ -1,3 +1,4 @@
+import { extractFileSchemaEntries } from '../format_detection/model_format_detector'
 import TypeIndex from '../indexing/type_index'
 import { ByteSource, ReadableByteSource } from '../step/parsing/byte_source'
 import { ColumnarIndexSink } from '../step/parsing/columnar_index'
@@ -10,8 +11,10 @@ import {
 import EntityTypesIfc, { EntityTypesIfcCount } from './ifc4_gen/entity_types_ifc.gen'
 import EntityTypesIfcSearch from './ifc4_gen/entity_types_search.gen'
 import DECODE_COMPAT from './ifc4x3_ifc4_compat_gen/decode_compat.gen'
+import EntityTypesIfc4x3 from './ifc4x3_gen/entity_types_ifc4x3.gen'
 import {
   IFC4_ONLY_KEYWORDS_ALLOWED_IN_IFC4X3,
+  IFC4X3_FOREIGN_KEYWORDS,
   IFC4X3_SHARED_OVERRIDES,
   IFC4X3_TO_IFC4_TRANSLATIONS,
   Ifc4x3SharedOverride,
@@ -19,6 +22,7 @@ import {
 } from './ifc4x3_ifc4_translation'
 import { selectIfcSchemaKindForHeader } from './ifc_schema_selection'
 import IfcStepModel from './ifc_step_model'
+import { Ifc4x3Overlay } from './ifc4x3_overlay'
 
 
 /**
@@ -44,7 +48,12 @@ import IfcStepModel from './ifc_step_model'
  *  4. a shared keyword with a layout override (IFC4X3_SHARED_OVERRIDES),
  *     used as the keyword of a simple top-level record whose overridden
  *     fields pass {@link checkParameterValueField}. Such a keyword inside a
- *     complex instance refuses the file.
+ *     complex instance refuses the file;
+ *  5. an IFC4X3-only FOREIGN keyword (IFC4X3_FOREIGN_KEYWORDS: the
+ *     alignment family, ifc-111), used as the keyword of a simple top-level
+ *     record in a file whose header names IFC4X3_ADD2 or IFC4X3 and not
+ *     RC2. It is indexed with no IFC4 type, its IFC4X3 type is recorded in
+ *     `foreignTypes`, and the IFC4X3 overlay (ifc4x3_overlay.ts) reads it.
  *
  * WHY THE WHOLE FILE IS INDEXED PRIVATELY FIRST. Eligibility needs the
  * file's full keyword set, and the header alone does not give it.
@@ -132,6 +141,24 @@ const TYPED_VALUE_FIELDS = new Map< EntityTypesIfc, readonly number[] >(
     [ ...SHARED_OVERRIDES ]
         .filter( ( [ , override ] ) => override.parameterValueFields !== void 0 )
         .map( ( [ typeID, override ] ) => [ typeID, override.parameterValueFields! ] ) )
+
+const FOREIGN_TYPE_IDS = new Map< string, EntityTypesIfc4x3 >(
+    [ ...IFC4X3_FOREIGN_KEYWORDS ].map( ( keyword ) => {
+
+      const typeID = EntityTypesIfc4x3[ keyword as keyof typeof EntityTypesIfc4x3 ]
+
+      if ( typeID === void 0 ) {
+        throw new Error( `Foreign keyword ${keyword} is not an IFC4X3 type` )
+      }
+
+      return [ keyword, typeID ]
+    } ) )
+
+/**
+ * Header schema identifiers under which foreign records are admitted (see
+ * IFC4X3_FOREIGN_KEYWORDS for why not RC2).
+ */
+const FOREIGN_RECORD_SCHEMAS: ReadonlySet< string > = new Set( [ 'IFC4X3', 'IFC4X3_ADD2' ] )
 
 const ALLOWED_IFC4_KEYWORDS = new Set< string >( [
   ...DECODE_COMPAT.compatible,
@@ -347,6 +374,31 @@ class Ifc4x3EligibilityCollector {
   /** Decoded-field counts for translated records, by express ID. */
   public readonly fieldMasks = new Map< number, number >()
 
+  /** IFC4X3 types of admitted foreign records, by express ID. */
+  public readonly foreignTypes = new Map< number, EntityTypesIfc4x3 >()
+
+  // Set from the header (see onHeaderParsed). The header precedes every
+  // record and a grow-and-restart parses the same header again, so this is
+  // not part of what discardAbandonedParse forgets.
+  private admitsForeign_ = false
+
+  /**
+   * The private build's `onHeaderParsed` hook: {@link assertIfc4x3Header},
+   * then whether this header admits foreign records.
+   *
+   * @param header The parsed header.
+   */
+  public readonly onHeaderParsed = ( header: StepHeader ): void => {
+
+    assertIfc4x3Header( header )
+
+    const entries = extractFileSchemaEntries( header.headers.get( 'FILE_SCHEMA' ) )
+        .map( ( entry ) => entry.toUpperCase() )
+
+    this.admitsForeign_ = entries.some( ( entry ) => FOREIGN_RECORD_SCHEMAS.has( entry ) ) &&
+      !entries.includes( 'IFC4X3_RC2' )
+  }
+
   public readonly typeIndex: TypeIndex< EntityTypesIfc > = {
 
     get: ( buffer: Uint8Array, offset?: number, end?: number ) => {
@@ -437,6 +489,14 @@ class Ifc4x3EligibilityCollector {
         this.fieldMasks.set( expressID, translation.decodedPrefix )
       } else if ( own.override !== void 0 && typeID !== 0 ) {
         this.admitOverride( expressID, own, buffer, byteOffset, byteOffset + byteLength )
+      } else if ( typeID !== 0 && FOREIGN_TYPE_IDS.has( own.name ) ) {
+
+        if ( this.admitsForeign_ ) {
+          this.foreignTypes.set( expressID, FOREIGN_TYPE_IDS.get( own.name )! )
+        } else {
+          this.refuse( `#${expressID}: ${own.name} is read with its IFC4X3_ADD2 layout, ` +
+            'and this file\'s header does not declare IFC4X3_ADD2' )
+        }
       } else {
         this.refuse( `#${expressID}: keyword ${own.name} is unknown to IFC4 and ` +
           'has no IFC4X3 translation' )
@@ -485,6 +545,16 @@ class Ifc4x3EligibilityCollector {
 
     const override = own.override!
 
+    for ( const field of override.presentFields ?? [] ) {
+
+      const text = attributeText( buffer, from, end, field )
+
+      if ( text === void 0 || text === '$' ) {
+        this.refuse( `#${expressID}: ${own.name} attribute ${field} is absent, ` +
+          'which IFC4 requires' )
+      }
+    }
+
     for ( const field of override.parameterValueFields ?? [] ) {
 
       const problem = checkParameterValueField( attributeText( buffer, from, end, field ) )
@@ -506,6 +576,7 @@ class Ifc4x3EligibilityCollector {
     this.pending_ = []
     this.reasons_.clear()
     this.fieldMasks.clear()
+    this.foreignTypes.clear()
   }
 
   /**
@@ -594,6 +665,9 @@ export interface Ifc4x3CompatIndex extends StreamingColumnarIndexResult< EntityT
 
   /** Decoded-field counts for translated records, by express ID. */
   fieldMasks: ReadonlyMap< number, number >
+
+  /** IFC4X3 types of foreign records, by express ID (see rule 5 above). */
+  foreignTypes: ReadonlyMap< number, EntityTypesIfc4x3 >
 }
 
 
@@ -614,11 +688,11 @@ export function buildIfc4x3CompatIndex( source: ByteSource, pool: number ): Ifc4
 
   const built = buildColumnarIndexStreaming(
       source, parser, pool, collector.onRecordIndexed,
-      new ColumnarIndexSink< EntityTypesIfc >(), assertIfc4x3Header )
+      new ColumnarIndexSink< EntityTypesIfc >(), collector.onHeaderParsed )
 
   collector.decide( built.result )
 
-  return { ...built, fieldMasks: collector.fieldMasks }
+  return { ...built, fieldMasks: collector.fieldMasks, foreignTypes: collector.foreignTypes }
 }
 
 
@@ -642,11 +716,11 @@ export async function buildIfc4x3CompatIndexAsync(
 
   const built = await buildColumnarIndexStreamingAsync(
       source, parser, pool, collector.onRecordIndexed, onProgress, void 0,
-      new ColumnarIndexSink< EntityTypesIfc >(), assertIfc4x3Header )
+      new ColumnarIndexSink< EntityTypesIfc >(), collector.onHeaderParsed )
 
   collector.decide( built.result )
 
-  return { ...built, fieldMasks: collector.fieldMasks }
+  return { ...built, fieldMasks: collector.fieldMasks, foreignTypes: collector.foreignTypes }
 }
 
 
@@ -686,6 +760,11 @@ export function applyIfc4x3CompatDecoding(
 
   model.setFieldMasks( index.fieldMasks )
   model.setTypedValueFields( TYPED_VALUE_FIELDS )
+
+  // Only when there is something foreign to read: an eligible file without
+  // alignments keeps exactly the IFC4 pipeline it had.
+  model.ifc4x3Overlay = index.foreignTypes.size > 0 ?
+    new Ifc4x3Overlay( model, index.foreignTypes, index.fieldMasks ) : void 0
 }
 
 

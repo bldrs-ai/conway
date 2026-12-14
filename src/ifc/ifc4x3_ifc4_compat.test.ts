@@ -133,10 +133,19 @@ describe( 'IFC4X3 eligibility for the IFC4-compatible route', () => {
         new Map( [ [ 30, 9 ], [ 37, 9 ], [ 100, 8 ], [ 200, 8 ], [ 300, 8 ] ] ) )
   } )
 
-  test( 'an IFC4X3-only keyword with no translation refuses the file', () => {
+  test( 'an alignment record refuses an IFC4X3_RC2 file (foreign records are ADD2 only)', () => {
 
     expect( refusal( new Uint8Array( fs.readFileSync( INELIGIBLE ) ) ) ).toEqual( [
-      '#16: keyword IFCALIGNMENT is unknown to IFC4 and has no IFC4X3 translation',
+      '#16: IFCALIGNMENT is read with its IFC4X3_ADD2 layout, and this file\'s ' +
+        'header does not declare IFC4X3_ADD2',
+    ] )
+  } )
+
+  test( 'an IFC4X3-only keyword that is neither translated nor foreign refuses the file', () => {
+
+    expect( refusal( ifc4x3(
+        "#1=IFCSECTIONEDSURFACE(#2,(#3,#4),(#5,#6));\n" ) ) ).toEqual( [
+      '#1: keyword IFCSECTIONEDSURFACE is unknown to IFC4 and has no IFC4X3 translation',
     ] )
   } )
 

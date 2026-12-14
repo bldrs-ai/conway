@@ -18,7 +18,12 @@ import { ParseResult } from '../parsing/step_parser'
 import { InMemoryStepByteStore } from '../step_buffer_provider'
 import { setStepAttributes } from './step_attribute_edit'
 import { StepEditOverlay } from './step_edit_overlay'
-import { StepRecordShapeError, splitStepArguments } from './step_record_arguments'
+import { COMPLEX_TYPE_ID, StepEditRecords } from './step_edit_records'
+import {
+  StepRecordShapeError,
+  splitComplexRecordParts,
+  splitStepArguments,
+} from './step_record_arguments'
 import {
   AnyStepModel,
   StepSpliceError,
@@ -68,6 +73,26 @@ function parse(text: string | Uint8Array): IfcStepModel {
   expect(result).toBe(ParseResult.COMPLETE)
 
   return model as IfcStepModel
+}
+
+
+/**
+ * Parse an AP214 file.
+ *
+ * @param text The file.
+ * @return {StepModelBase} The model.
+ */
+function parseAP214(text: string): AnyStepModel {
+  const parser = AP214StepParser.Instance
+  const input = new ParsingBuffer(encoder.encode(text))
+
+  expect(parser.parseHeader(input)[1]).toBe(ParseResult.COMPLETE)
+
+  const [result, model] = parser.parseDataToModel(input)
+
+  expect(result).toBe(ParseResult.COMPLETE)
+
+  return model as AnyStepModel
 }
 
 
@@ -350,25 +375,6 @@ describe('refusals', () => {
 
 describe('files from the corpus', () => {
 
-  /**
-   * Parse an AP214 file.
-   *
-   * @param text The file.
-   * @return {StepModelBase} The model.
-   */
-  function parseAP214(text: string): AnyStepModel {
-    const parser = AP214StepParser.Instance
-    const input = new ParsingBuffer(encoder.encode(text))
-
-    expect(parser.parseHeader(input)[1]).toBe(ParseResult.COMPLETE)
-
-    const [result, model] = parser.parseDataToModel(input)
-
-    expect(result).toBe(ParseResult.COMPLETE)
-
-    return model as AnyStepModel
-  }
-
   test('an IFC file round-trips untouched, and a storey rename reads back', async () => {
     const source = fs.readFileSync('data/index.ifc', 'utf8')
     const model = parse(source)
@@ -404,14 +410,21 @@ describe('files from the corpus', () => {
     expect(text).toBe(source.replace('#4 = PRODUCT(\'Shells\',\'Shells\'', '#4 = PRODUCT(\'Shells\',\'Hulls\''))
     expect((parseAP214(text).getElementByExpressID(4) as product).name).toBe('Hulls')
 
-    // #9 is `( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )`.
+    // #9 is `( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )`: it
+    // can be removed whole, but not replaced.
     const complex = overlayFor(model)
 
     complex.remove(9)
 
-    await expect(write(model, complex)).rejects.toThrow(/not a simple record/)
+    expect(await write(model, complex)).toBe(
+        source.replace(/#9 = \( LENGTH_UNIT\(\)[^\n]*\n/, ''))
     await expect(setStepAttributes(model, overlayFor(model), 9, { prefix: STEP_NULL }))
         .rejects.toThrow(StepSpliceError)
+
+    const replaced = overlayFor(model)
+
+    replaced.replaceArguments(9, ['$'])
+    await expect(write(model, replaced)).rejects.toThrow(/not a simple record/)
   })
 
   test('a prefix-shaped comment inside a complex record does not pass for its prefix', async () => {
@@ -422,7 +435,7 @@ describe('files from the corpus', () => {
     const model = parseAP214(source)
     const overlay = overlayFor(model)
 
-    overlay.remove(9)
+    overlay.replaceArguments(9, ['$'])
 
     await expect(write(model, overlay)).rejects.toThrow(/not a simple record/)
   })
@@ -472,9 +485,50 @@ describe('StepEditOverlay appends', () => {
     expect(overlay.appendedRecord(second)?.args[2]).toBe('IFCLENGTHMEASURE(2.)')
   })
 
+  test('appends a complex record, and reads source and appended ones as parts', async () => {
+    const source = fs.readFileSync('data/ap214-two-root-parts.step', 'utf8')
+    const model = parseAP214(source)
+    const overlay = overlayFor(model)
+    const records = new StepEditRecords(model, overlay, new Map())
+    const text = (parts: Awaited<ReturnType<StepEditRecords['partsOf']>>) => parts.map((part) =>
+      [part.typeName, ...part.args.map((arg) => typeof arg === 'string' ? arg : decoder.decode(arg))])
+
+    // #9 is `( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )`.
+    const unit = await records.partsOf(9)
+
+    expect(records.typeOf(9)).toBe(COMPLEX_TYPE_ID)
+    expect(text(unit)).toEqual(
+        [['LENGTH_UNIT'], ['NAMED_UNIT', '*'], ['SI_UNIT', '.MILLI.', '.METRE.']])
+
+    const copy = records.appendComplex(unit.map((part) =>
+      part.typeName === 'SI_UNIT' ? {...part, args: ['$', '.METRE.']} : part))
+
+    expect(records.typeOf(copy)).toBe(COMPLEX_TYPE_ID)
+    expect(text(await records.partsOf(copy))[2]).toEqual(['SI_UNIT', '$', '.METRE.'])
+    await expect(records.partsOf(4)).rejects.toThrow(/not a complex record/)
+    expect(() => overlay.replaceAppendedArguments(copy, [])).toThrow(/complex record/)
+    expect(() => overlay.replaceAppendedParts(4, unit)).toThrow(/not a complex record/)
+
+    const written = await write(model, overlay)
+
+    expect(written).toBe(source.replace('ENDSEC;\nEND-ISO',
+        `#${copy}=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\nENDSEC;\nEND-ISO`))
+
+    const reread = parseAP214(written)
+
+    expect(reread.typeIDOf(reread.resolveExpressID(copy)!)).toBe(COMPLEX_TYPE_ID)
+    expect(text(await new StepEditRecords(reread, overlayFor(reread), new Map()).partsOf(copy)))
+        .toEqual(text(await records.partsOf(copy)))
+  })
+
   test('appends it did not allocate, or under a bad name, are refused', () => {
     const overlay = overlayFor(parse(FIXTURE))
     const id = overlay.allocateExpressID()
+
+    expect(() => overlay.appendComplexWithID(id, [{typeName: 'A', args: []}]))
+        .toThrow(/at least two/)
+    expect(() => overlay.appendComplexWithID(id, [{typeName: 'A', args: []}, {typeName: 'B-', args: []}]))
+        .toThrow(/Not an entity name/)
 
     expect(() => overlay.appendArgumentsWithID(id + 1, 'IFCWALL', [])).toThrow(RangeError)
     expect(() => overlay.appendArgumentsWithID(id, 'IFC-WALL', [])).toThrow(/Not an entity name/)
@@ -517,5 +571,30 @@ describe('splitStepArguments', () => {
     expect(() => split('1,2;')).toThrow(StepRecordShapeError)
     expect(() => split('1,2) x;')).toThrow(StepRecordShapeError)
     expect(() => split('1 /* open );')).toThrow(StepRecordShapeError)
+  })
+})
+
+
+describe('splitComplexRecordParts', () => {
+
+  const split = (text: string) => splitComplexRecordParts(encoder.encode(text)).map((part) =>
+    [part.typeName, ...part.args.map((arg) => decoder.decode(arg as Uint8Array))])
+
+  test('splits a complex record into its entities and their arguments', () => {
+    expect(split('REPRESENTATION_RELATIONSHIP(\'a)\',\'\',#62,#44) \r\n' +
+      'representation_relationship_with_transformation(#749) /* ( */ ' +
+      'SHAPE_REPRESENTATION_RELATIONSHIP() );')).toEqual([
+      ['REPRESENTATION_RELATIONSHIP', '\'a)\'', '\'\'', '#62', '#44'],
+      ['REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION', '#749'],
+      ['SHAPE_REPRESENTATION_RELATIONSHIP'],
+    ])
+  })
+
+  test('refuses what is not a whole complex record', () => {
+    expect(() => split('#1,#2);')).toThrow(StepRecordShapeError)
+    expect(() => split('A(1) );')).toThrow(StepRecordShapeError)
+    expect(() => split('A(1) B(2 );')).toThrow(StepRecordShapeError)
+    expect(() => split('A(1) B(2) )')).toThrow(StepRecordShapeError)
+    expect(() => split('A(1) B(\'2) );')).toThrow(StepRecordShapeError)
   })
 })

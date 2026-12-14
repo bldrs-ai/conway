@@ -33,7 +33,9 @@ export async function extractFixture(
   const parser = IfcStepParser.Instance
   const input = new ParsingBuffer(Buffer.from(fixture, 'utf8'))
 
-  if (parser.parseHeader(input)[1] !== ParseResult.COMPLETE) {
+  const [header, headerResult] = parser.parseHeader(input)
+
+  if (headerResult !== ParseResult.COMPLETE) {
     return ExtractResult.INCOMPLETE
   }
 
@@ -43,7 +45,9 @@ export async function extractFixture(
     return ExtractResult.INCOMPLETE
   }
 
-  const [, model] = parser.parseDataToModel(input)
+  // By header, so an IFC4X3 fixture takes the IFC4-compatible route as a
+  // real open does; an IFC4 header is parseDataToModel unchanged.
+  const [, model] = parser.parseDataToModelForHeader(header, input)
 
   if (model === void 0) {
     return ExtractResult.INCOMPLETE
