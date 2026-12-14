@@ -28,6 +28,7 @@ private models and conway is a public repo. Everything IfcOpenShell logs goes
 to the driver, which discards it unread.
 """
 
+import array
 import json
 import multiprocessing
 import os
@@ -72,13 +73,17 @@ def main():
         while True:
             shape = iterator.get()
             geom = shape.geometry
-            verts = geom.verts  # flat tuple of floats, xyz per vertex
-            faces = geom.faces  # flat tuple of ints, 3 per triangle
+            # IfcOpenShell hands back flat tuples of boxed Python numbers,
+            # about eight times the bytes of the packed data. Pack them into
+            # float32 and uint32 arrays, as the other engines' buffers are,
+            # so the retained copy (and so peak RSS) isn't inflated by the
+            # runner. The tuples are dropped at the next iteration.
+            verts = array.array('f', geom.verts)  # xyz per vertex
+            faces = array.array('I', geom.faces)  # 3 indices per triangle
             placed += 1
             vertices += len(verts) // 3
             triangles += len(faces) // 3
-            # 4-byte floats and ints, to compare with web-ifc's copied bytes.
-            size = 4 * (len(verts) + len(faces))
+            size = verts.itemsize * len(verts) + faces.itemsize * len(faces)
             copied_bytes += size
             if geom.id not in retained:
                 retained[geom.id] = (verts, faces)

@@ -385,6 +385,12 @@ def main():
     paths = resolve_codes(args.models_dir, args.codes) if args.codes else {}
     for pub in args.public:
         label = Path(pub).name
+        # Rows and summaries are keyed by label, so two public models with
+        # one basename would merge, and the second path would replace the
+        # first. Refuse rather than measure the wrong file.
+        if label in paths:
+            sys.exit(f'error: --public {pub}: label {label!r} is already used; '
+                     'rename or link one of the files so the basenames differ')
         paths[label] = Path(pub).resolve()
         args.codes.append(label)
     conway_rev = None
