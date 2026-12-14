@@ -158,6 +158,13 @@ def engine_cmd(engine, args, model_path):
     node = [args.node] + args.node_flag
     if engine == 'web-ifc':
         return node + [str(HERE / 'webifc_runner.mjs'), str(model_path), args.webifc_mode], HERE
+    if engine == 'ifcopenshell':
+        # -I: isolated mode, so nothing next to the model or in the cwd is
+        # importable (the driver runs it on checkouts of other repos).
+        cmd = [args.python, '-I', str(HERE / 'ifcopenshell_runner.py'), str(model_path)]
+        if args.ifcopenshell_threads:
+            cmd.append(str(args.ifcopenshell_threads))
+        return cmd, HERE
     # The work of the CLI's `-g -n` (open + full geometry, no export), timed
     # at the same phase boundaries as the web-ifc runner; see its header.
     return node + [str(HERE / 'conway_runner.mjs'), str(args.conway_root),
@@ -240,7 +247,7 @@ def print_table(records, args):
     print('| Shard | Engine | Runs | Read s | Parse s | Geometry s | Total s | Peak RSS GiB | Contended runs |')
     print('|---|---|---|---|---|---|---|---|---|')
     for s in shards:
-        for e in ('web-ifc', 'conway'):
+        for e in ('web-ifc', 'ifcopenshell', 'conway'):
             r = rows.get((s, e))
             if not r:
                 continue
@@ -310,6 +317,10 @@ def main():
                    help='bldrs-ai/test-models-private checkout (or $TEST_MODELS_PRIVATE)')
     p.add_argument('--conway-root', default=str(CONWAY_ROOT_DEFAULT),
                    help='built conway checkout (default: this repo)')
+    p.add_argument('--public', action='append', default=[], metavar='PATH',
+                   help='a PUBLIC model (e.g. from bldrs-ai/test-models) to run '
+                        'as well, labelled by its file name; repeatable. Never '
+                        'pass a private model here: its name would be printed')
     p.add_argument('--engines', default='web-ifc,conway')
     p.add_argument('--runs', type=int, default=3, help='runs per engine per model')
     p.add_argument('--long-run-s', type=float, default=120,
@@ -323,6 +334,10 @@ def main():
                    help='flag passed to node for both engines '
                         '(default: --max-old-space-size=16000)')
     p.add_argument('--webifc-mode', default='st', choices=['st', 'mt'])
+    p.add_argument('--python', default=sys.executable,
+                   help='interpreter with ifcopenshell installed, for --engines ifcopenshell')
+    p.add_argument('--ifcopenshell-threads', type=int, default=None,
+                   help="IfcOpenShell iterator threads (default: the runner's, every core)")
     p.add_argument('--contended-load', type=float, default=0.75 * os.cpu_count(),
                    help='1-min load average before a run above which it is flagged')
     p.add_argument('--contended-cores', type=float, default=0.5,
@@ -347,18 +362,31 @@ def main():
     # an argument to conway_runner.mjs, which runs with cwd=HERE, so a
     # relative path would mean two different directories.
     args.conway_root = str(Path(args.conway_root).resolve())
-    if not args.models_dir:
+    if args.public and not any(a in sys.argv[1:] for a in args.codes):
+        # Only --public given: don't fall back to the private headline codes.
+        args.codes = []
+    if args.codes and not args.models_dir:
         sys.exit('error: pass --models-dir or set TEST_MODELS_PRIVATE')
     engines = [e.strip() for e in args.engines.split(',') if e.strip()]
     for e in engines:
-        if e not in ('web-ifc', 'conway'):
+        if e not in ('web-ifc', 'conway', 'ifcopenshell'):
             sys.exit(f'error: unknown engine {e}')
     if 'web-ifc' in engines and not (HERE / 'node_modules' / 'web-ifc').is_dir():
         sys.exit(f'error: web-ifc is not installed; run `npm ci` in {HERE}')
+    if 'ifcopenshell' in engines:
+        r = subprocess.run([args.python, '-I', '-c', 'import ifcopenshell.geom'],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.exit(f'error: {args.python} cannot import ifcopenshell; '
+                     'run `python3 -m pip install ifcopenshell`')
     if 'conway' in engines:
         check_conway_build(Path(args.conway_root), build=not args.no_build)
 
-    paths = resolve_codes(args.models_dir, args.codes)
+    paths = resolve_codes(args.models_dir, args.codes) if args.codes else {}
+    for pub in args.public:
+        label = Path(pub).name
+        paths[label] = Path(pub).resolve()
+        args.codes.append(label)
     conway_rev = None
     if 'conway' in engines:
         try:

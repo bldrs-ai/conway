@@ -13,6 +13,10 @@ headline models, after a change that should move speed or memory.
 - `bakeoff.py` — the driver: resolves shard codes to models, runs each
   engine in a fresh Node process one at a time, records JSON lines, prints
   a table.
+- `ifcopenshell_runner.py` — the IfcOpenShell side, the same shape: open the
+  model, then triangulate every product with `ifcopenshell.geom.iterator`
+  (`--engines ifcopenshell`; needs `python3 -m pip install ifcopenshell`, and
+  records the version it ran).
 - `package.json` — pins web-ifc at **0.0.81**.
 
 ## Why web-ifc is installed here and not at the root
@@ -37,6 +41,11 @@ python3 bakeoff.py --models-dir /path/to/test-models-private \
 
 # or pick shard codes, engines and run count:
 python3 bakeoff.py DOWA418 --engines conway --runs 5 --models-dir ...
+
+# all three engines, on public models too (labelled by file name; never pass a
+# private model with --public):
+python3 bakeoff.py --engines web-ifc,ifcopenshell,conway \
+  --public ../test-models/ifc/sp/sp-231MB.ifc --models-dir ...
 
 # re-print the table for an earlier run:
 python3 bakeoff.py --summarize results/<timestamp>.jsonl
