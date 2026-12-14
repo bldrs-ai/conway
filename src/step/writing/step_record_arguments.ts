@@ -1,5 +1,12 @@
-import { StepArgumentText } from './step_edit_overlay'
-import { StepLexError, isStepSpace, stepCommentEnd, stepLiteralEnd } from './step_lexer'
+import { StepArgumentText, StepRecordPart } from './step_edit_overlay'
+import {
+  StepLexError,
+  isStepSpace,
+  lexStep,
+  stepCommentEnd,
+  stepLiteralEnd,
+  tokenText,
+} from './step_lexer'
 
 export { isStepSpace }
 
@@ -244,4 +251,75 @@ export function joinStepArguments( args: readonly StepArgumentText[] ): Uint8Arr
   out[ at++ ] = SEMICOLON
 
   return out
+}
+
+
+/**
+ * Split the source span the index records for a complex record (from just
+ * after `#id=(` through the closing `);`, so `A(…) B(…) );`) into its
+ * entities, each with its top-level arguments as views of `span` (see
+ * {@link splitStepArguments}).
+ *
+ * @param span The record's indexed source span.
+ * @return {StepRecordPart[]} Its entities, in source order, names upper case.
+ * @throws {StepRecordShapeError} If the span is not that shape.
+ */
+export function splitComplexRecordParts( span: Uint8Array ): StepRecordPart[] {
+
+  let tokens
+
+  try {
+    tokens = lexStep( span )
+  } catch ( error ) {
+    throw error instanceof StepLexError ? new StepRecordShapeError( error.message ) : error
+  }
+
+  const parts: StepRecordPart[] = []
+  const text = ( index: number ) => tokenText( span, tokens[ index ] )
+  let at = 0
+
+  while ( at < tokens.length && text( at ) !== ')' ) {
+
+    if ( tokens[ at ].kind !== 'word' || !/^[A-Za-z_]/.test( text( at ) ) ||
+         at + 1 >= tokens.length || text( at + 1 ) !== '(' ) {
+      throw new StepRecordShapeError( 'A complex record\'s entity is not NAME(…)' )
+    }
+
+    const typeName = text( at ).toUpperCase()
+    const open = at + 1
+    let depth = 0
+    let close = open
+
+    for ( ; close < tokens.length; ++close ) {
+
+      const token = text( close )
+
+      if ( token === '(' ) {
+        ++depth
+      } else if ( token === ')' && --depth === 0 ) {
+        break
+      }
+    }
+
+    if ( close >= tokens.length ) {
+      throw new StepRecordShapeError( `${typeName}( is not closed` )
+    }
+
+    // splitStepArguments reads `args);`: hand it this part's arguments
+    // with that ending.
+    const inner = span.subarray( tokens[ open ].end, tokens[ close ].start )
+    const withEnd = new Uint8Array( inner.length + 2 )
+
+    withEnd.set( inner, 0 )
+    withEnd[ inner.length ] = CLOSE_PAREN
+    withEnd[ inner.length + 1 ] = SEMICOLON
+    parts.push( { typeName, args: splitStepArguments( withEnd ) } )
+    at = close + 1
+  }
+
+  if ( parts.length < 2 || at + 1 >= tokens.length || text( at + 1 ) !== ';' ) {
+    throw new StepRecordShapeError( 'Not a complex record: A(…) B(…) );' )
+  }
+
+  return parts
 }
