@@ -30,12 +30,16 @@ same; the PR that leaves such a row explains it.
 | 2026-12-08 (one-off script, roadmap §4) | 1.1683.849 | 24 | 11 | 51 |
 | 2026-12-09, ifc-122 | conway#854 | 12 | 13 | 61 |
 | 2026-12-09, ifc-121 + ifc-131 faces | conway#855 | 9 | 1 | 79 |
-| 2026-12-09, ifc-111 shared-keyword overrides | this branch | 6 | 1 | 82 |
+| 2026-12-09, ifc-111 shared-keyword overrides | conway#856 | 6 | 1 | 82 |
+| 2026-12-14, ifc-111 alignment, first slice | this branch | 3 | 1 | 85 |
 
-The `no geometry` column counts both `conway-none` and `both-none`. Three of the
-six are malformed files neither engine opens. Two more are `malformed-input/`
-files (a cyclic and a missing placement) that only web-ifc draws. The last is the
-IFC4X3 sectioned solid, which waits on ifc-111's later steps.
+The `no geometry` column counts both `conway-none` and `both-none`. The three
+left are malformed files neither engine opens. Of the three that moved to
+`agree` in the 2026-12-14 run, the IFC4X3 sectioned solid is this slice's
+(ifc-111); the two `malformed-input/` placement files (cyclic and missing) were
+already fixed on main by conway#859, which landed after the previous run. The
+triangle counts of four `boolean-robustness/` rows changed with the
+conway-geom bumps in between; their extents did not.
 
 ## Recorded differences
 

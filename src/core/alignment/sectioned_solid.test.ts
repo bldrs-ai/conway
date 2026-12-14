@@ -1,0 +1,269 @@
+/* eslint-disable no-magic-numbers */
+// Lofting cross sections along a linear-reference curve (roadmap ifc-111,
+// IfcSectionedSolidHorizontal), checked by closed forms: a prism's volume,
+// Pappus's theorem on an arc, and the linear taper between two sections.
+import { describe, expect, test } from '@jest/globals'
+
+import { triangulatePolygon } from '../polygon_triangulation'
+import {
+  CircleCurve,
+  CurveSegment2,
+  HorizontalCurve,
+  LevelCurve,
+  PolylineCurve,
+} from './alignment_curves'
+import { LoftMesh, loftSections, sampleDistances, sectionRotation } from './sectioned_solid'
+
+
+/** Signed volume by the divergence theorem; positive when faces wind outward. */
+function volume( mesh: LoftMesh ): number {
+
+  const { points, indices } = mesh
+  let total = 0
+
+  for ( let i = 0; i < indices.length; i += 3 ) {
+    const a = ( indices[ i ] - 1 ) * 3
+    const b = ( indices[ i + 1 ] - 1 ) * 3
+    const c = ( indices[ i + 2 ] - 1 ) * 3
+    total += (
+      ( points[ a ] * ( ( points[ b + 1 ] * points[ c + 2 ] ) - ( points[ b + 2 ] * points[ c + 1 ] ) ) ) -
+      ( points[ a + 1 ] * ( ( points[ b ] * points[ c + 2 ] ) - ( points[ b + 2 ] * points[ c ] ) ) ) +
+      ( points[ a + 2 ] * ( ( points[ b ] * points[ c + 1 ] ) - ( points[ b + 1 ] * points[ c ] ) ) ) ) / 6
+  }
+
+  return total
+}
+
+/** Every undirected edge used exactly twice. */
+function isClosed( mesh: LoftMesh ): boolean {
+
+  const uses = new Map< string, number >()
+  const { indices } = mesh
+
+  for ( let i = 0; i < indices.length; i += 3 ) {
+    for ( let k = 0; k < 3; ++k ) {
+      const a = indices[ i + k ]
+      const b = indices[ i + ( ( k + 1 ) % 3 ) ]
+      const key = a < b ? `${a},${b}` : `${b},${a}`
+      uses.set( key, ( uses.get( key ) ?? 0 ) + 1 )
+    }
+  }
+
+  return [ ...uses.values() ].every( ( count ) => count === 2 )
+}
+
+function bounds( mesh: LoftMesh ): [ number[], number[] ] {
+  const min = [ Infinity, Infinity, Infinity ]
+  const max = [ -Infinity, -Infinity, -Infinity ]
+  for ( let i = 0; i < mesh.points.length; i += 3 ) {
+    for ( let k = 0; k < 3; ++k ) {
+      min[ k ] = Math.min( min[ k ], mesh.points[ i + k ] )
+      max[ k ] = Math.max( max[ k ], mesh.points[ i + k ] )
+    }
+  }
+  return [ min, max ]
+}
+
+const RECTANGLE: [ number, number ][] = [ [ -1, -1.5 ], [ 1, -1.5 ], [ 1, 1.5 ], [ -1, 1.5 ] ]
+
+
+describe( 'Polygon triangulation', () => {
+
+  test( 'a square with a square hole has the annulus\'s area', () => {
+
+    const outer: [ number, number ][] = [ [ 0, 0 ], [ 4, 0 ], [ 4, 4 ], [ 0, 4 ] ]
+    const hole: [ number, number ][] = [ [ 1, 1 ], [ 1, 3 ], [ 3, 3 ], [ 3, 1 ] ]
+    const all = [ ...outer, ...hole ]
+    const triangles = triangulatePolygon( outer, [ hole ] )
+    let area = 0
+
+    for ( let i = 0; i < triangles.length; i += 3 ) {
+      const [ a, b, c ] = [ all[ triangles[ i ] ], all[ triangles[ i + 1 ] ], all[ triangles[ i + 2 ] ] ]
+      const twice = ( ( b[ 0 ] - a[ 0 ] ) * ( c[ 1 ] - a[ 1 ] ) ) - ( ( b[ 1 ] - a[ 1 ] ) * ( c[ 0 ] - a[ 0 ] ) )
+      expect( twice ).toBeGreaterThan( 0 )
+      area += twice / 2
+    }
+
+    expect( area ).toBeCloseTo( 12, 12 )
+  } )
+
+  test( 'a concave outline (an L) is covered once', () => {
+
+    const outline: [ number, number ][] = [ [ 0, 0 ], [ 3, 0 ], [ 3, 1 ], [ 1, 1 ], [ 1, 3 ], [ 0, 3 ] ]
+    const triangles = triangulatePolygon( outline )
+    let area = 0
+
+    for ( let i = 0; i < triangles.length; i += 3 ) {
+      const [ a, b, c ] = [ outline[ triangles[ i ] ], outline[ triangles[ i + 1 ] ], outline[ triangles[ i + 2 ] ] ]
+      area += ( ( ( b[ 0 ] - a[ 0 ] ) * ( c[ 1 ] - a[ 1 ] ) ) - ( ( b[ 1 ] - a[ 1 ] ) * ( c[ 0 ] - a[ 0 ] ) ) ) / 2
+    }
+
+    expect( triangles.length ).toBe( 12 )
+    expect( area ).toBeCloseTo( 5, 12 )
+  } )
+} )
+
+
+describe( 'Loft', () => {
+
+  test( 'a constant rectangle along a straight is a closed prism of the exact volume', () => {
+
+    // web-ifc's sectioned-solid fixture: 2 × 3 along a 10 m polyline.
+    const curve = new PolylineCurve( [ [ 0, 0, 0 ], [ 10, 0, 0 ] ] )
+    const mesh = loftSections( curve, [
+      { distance: 0, loops: [ RECTANGLE ] },
+      { distance: 10, loops: [ RECTANGLE ] },
+    ] )
+
+    if ( typeof mesh === 'string' ) {
+      throw new Error( mesh )
+    }
+
+    expect( isClosed( mesh ) ).toBe( true )
+    expect( volume( mesh ) ).toBeCloseTo( 60, 10 )
+
+    // Profile X is the curve's left (+Y here), profile Y is up.
+    const [ min, max ] = bounds( mesh )
+    expect( min ).toEqual( [ 0, -1, -1.5 ] )
+    expect( max ).toEqual( [ 10, 1, 1.5 ] )
+  } )
+
+  test( 'two different sections taper linearly (the frustum volume)', () => {
+
+    const curve = new PolylineCurve( [ [ 0, 0, 0 ], [ 12, 0, 0 ] ] )
+    const square = ( half: number ): [ number, number ][] =>
+      [ [ -half, -half ], [ half, -half ], [ half, half ], [ -half, half ] ]
+    const mesh = loftSections( curve, [
+      { distance: 2, loops: [ square( 1 ) ] },
+      { distance: 8, loops: [ square( 2 ) ] },
+    ] )
+
+    if ( typeof mesh === 'string' ) {
+      throw new Error( mesh )
+    }
+
+    // Square frustum: h/3 (A1 + A2 + √(A1A2)) = 6/3 (4 + 16 + 8).
+    expect( volume( mesh ) ).toBeCloseTo( 56, 10 )
+    expect( bounds( mesh )[ 0 ][ 0 ] ).toBe( 2 )
+    expect( bounds( mesh )[ 1 ][ 0 ] ).toBe( 8 )
+  } )
+
+  test( 'each end cap is triangulated from its own section (codex on conway#872)', () => {
+
+    // A convex square whose last section dents its first vertex in to
+    // (3, 3). Reusing the start cap's diagonals on that end folds a
+    // triangle over (signed areas -4 and 8, summing to the right 4 but
+    // covering the wrong region); the end cap must be the dented quad's
+    // own triangulation: area 4, every triangle facing +tangent.
+    const square: [ number, number ][] = [ [ 0, 0 ], [ 4, 0 ], [ 4, 4 ], [ 0, 4 ] ]
+    const dented: [ number, number ][] = [ [ 3, 3 ], [ 4, 0 ], [ 4, 4 ], [ 0, 4 ] ]
+    const curve = new PolylineCurve( [ [ 0, 0, 0 ], [ 10, 0, 0 ] ] )
+    const mesh = loftSections( curve, [
+      { distance: 0, loops: [ square ] },
+      { distance: 10, loops: [ dented ] },
+    ] )
+
+    if ( typeof mesh === 'string' ) {
+      throw new Error( mesh )
+    }
+
+    // Along +X the section's (lateral, up) is world (y, z), so an end-cap
+    // triangle facing +X has a positive signed area in (y, z).
+    const { points, indices } = mesh
+    const capAreas: number[] = []
+
+    for ( let i = 0; i < indices.length; i += 3 ) {
+      const [ a, b, c ] = [ 0, 1, 2 ].map( ( k ) => ( indices[ i + k ] - 1 ) * 3 )
+      if ( points[ a ] !== 10 || points[ b ] !== 10 || points[ c ] !== 10 ) {
+        continue
+      }
+      capAreas.push( ( ( ( points[ b + 1 ] - points[ a + 1 ] ) * ( points[ c + 2 ] - points[ a + 2 ] ) ) -
+        ( ( points[ b + 2 ] - points[ a + 2 ] ) * ( points[ c + 1 ] - points[ a + 1 ] ) ) ) / 2 )
+    }
+
+    expect( capAreas.length ).toBe( 2 )
+    expect( capAreas.every( ( area ) => area > 0 ) ).toBe( true )
+    expect( capAreas.reduce( ( sum, area ) => sum + area, 0 ) ).toBeCloseTo( 4, 12 )
+    expect( isClosed( mesh ) ).toBe( true )
+  } )
+
+  test( 'a rectangle along an arc has Pappus\'s volume', () => {
+
+    // A quarter circle of R = 50, swept profile 2 wide (lateral) × 3 high.
+    // Pappus: V = A · (centroid path) = 6 · R · π/2, for an exact arc; the
+    // chorded loft is within the sagitta of it.
+    const radius = 50
+    const arc = new CurveSegment2(
+        { x: 0, y: 0, dx: 1, dy: 0 }, 0, ( radius * Math.PI ) / 2,
+        new CircleCurve( { x: 0, y: 0, dx: 1, dy: 0 }, radius ) )
+    const curve = new LevelCurve( new HorizontalCurve( [ arc ] ) )
+    const mesh = loftSections( curve, [
+      { distance: 0, loops: [ RECTANGLE ] },
+      { distance: ( radius * Math.PI ) / 2, loops: [ RECTANGLE ] },
+    ] )
+
+    if ( typeof mesh === 'string' ) {
+      throw new Error( mesh )
+    }
+
+    expect( isClosed( mesh ) ).toBe( true )
+
+    const exact = 6 * radius * ( Math.PI / 2 )
+    expect( Math.abs( volume( mesh ) - exact ) / exact ).toBeLessThan( 2e-4 )
+  } )
+
+  test( 'offsets and a RefDirection rotate and move the section', () => {
+
+    const curve = new PolylineCurve( [ [ 0, 0, 0 ], [ 10, 0, 0 ] ] )
+    const frame = curve.frameAt( 0 )
+
+    // Axis along the tangent's left, so profile Y lies along −Y... instead,
+    // a profile turned a quarter about the tangent: Axis = lateral.
+    const rotation = sectionRotation( frame, frame.lateral, void 0 )
+    const mesh = loftSections( curve, [
+      { distance: 0, loops: [ RECTANGLE ], rotation, offsetLateral: 5, offsetVertical: 1 },
+      { distance: 10, loops: [ RECTANGLE ], rotation, offsetLateral: 5, offsetVertical: 1 },
+    ] )
+
+    if ( typeof mesh === 'string' ) {
+      throw new Error( mesh )
+    }
+
+    // Profile Y (±1.5) now runs along the left, profile X (±1) along −up.
+    const [ min, max ] = bounds( mesh )
+    expect( min[ 1 ] ).toBeCloseTo( 3.5, 12 )
+    expect( max[ 1 ] ).toBeCloseTo( 6.5, 12 )
+    expect( min[ 2 ] ).toBeCloseTo( 0, 12 )
+    expect( max[ 2 ] ).toBeCloseTo( 2, 12 )
+    expect( volume( mesh ) ).toBeCloseTo( 60, 10 )
+  } )
+
+  test( 'mismatched loops are refused with a reason', () => {
+
+    const curve = new PolylineCurve( [ [ 0, 0, 0 ], [ 10, 0, 0 ] ] )
+    const result = loftSections( curve, [
+      { distance: 0, loops: [ RECTANGLE ] },
+      { distance: 10, loops: [ RECTANGLE.slice( 0, 3 ) ] },
+    ] )
+
+    expect( typeof result ).toBe( 'string' )
+  } )
+
+  test( 'sampling keeps the turn per step within tolerance', () => {
+
+    const radius = 100
+    const arc = new CurveSegment2(
+        { x: 0, y: 0, dx: 1, dy: 0 }, 0, radius * Math.PI,
+        new CircleCurve( { x: 0, y: 0, dx: 1, dy: 0 }, radius ) )
+    const distances = sampleDistances(
+        new LevelCurve( new HorizontalCurve( [ arc ] ) ), 0, radius * Math.PI, [ 33.3 ] )
+
+    expect( distances[ 0 ] ).toBe( 0 )
+    expect( distances[ distances.length - 1 ] ).toBeCloseTo( radius * Math.PI, 12 )
+    expect( distances ).toContain( 33.3 )
+
+    for ( let i = 1; i < distances.length; ++i ) {
+      expect( ( distances[ i ] - distances[ i - 1 ] ) / radius ).toBeLessThanOrEqual( Math.PI / 180 * 2 + 1e-9 )
+    }
+  } )
+} )

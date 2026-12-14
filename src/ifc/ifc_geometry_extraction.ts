@@ -127,6 +127,7 @@ import {
   IfcProduct,
   IfcReflectanceMethodEnum,
   IfcProfileDef,
+  IfcRepresentation,
   IfcRepresentationItem,
   IfcSpace,
   IfcSpecularExponent,
@@ -243,6 +244,11 @@ import EntityTypesIfc from './ifc4_gen/entity_types_ifc.gen'
 import { IfcMaterialCache } from './ifc_material_cache'
 import { IfcSceneBuilder, IfcSceneTransform } from './ifc_scene_builder'
 import IfcStepModel from './ifc_step_model'
+import * as Ifc4x3 from './ifc4x3_gen'
+import EntityTypesIfc4x3 from './ifc4x3_gen/entity_types_ifc4x3.gen'
+import { AlignmentCurves, sectionedSolidSections } from './ifc4x3_alignment'
+import { loftSections } from '../core/alignment/sectioned_solid'
+import { Point2 } from '../core/polygon_triangulation'
 import Logger, { DATA_DEFECT } from '../logging/logger'
 import {
   arraysToWasmHeap, arrayToWasmHeap, freeAll, wasmHeapView, withRelease,
@@ -491,6 +497,12 @@ export class IfcGeometryExtraction {
    * cannot leave it set, like StepModelBase's bounded memoization scopes.
    */
   private wholeModelWalkDepth_: number = 0
+
+  /**
+   * Alignment curves read through the model's IFC4X3 overlay (ifc-111),
+   * built on first use; undefined for every model without one.
+   */
+  private alignmentCurves_?: AlignmentCurves
 
   private linearScalingFactor: number
 
@@ -3246,26 +3258,7 @@ export class IfcGeometryExtraction {
       temporary: boolean,
       isRelVoid: boolean) {
 
-    const [pointsPtr, indicesPtr] =
-      arraysToWasmHeap(this.wasmModule, [mesh.points, mesh.indices])
-
-    const geometry: GeometryObject = withRelease(
-        () => {
-          const parameters = new (this.wasmModule.ParamsGetTriangulatedFaceSetGeometry)() as
-            ParamsGetTriangulatedFaceSetGeometry
-
-          try {
-            parameters.points = pointsPtr
-            parameters.pointsArrayLength = mesh.points.length
-            parameters.indices = indicesPtr
-            parameters.indicesArrayLength = mesh.indices.length
-
-            return this.wasmModule.getTriangulatedFaceSetGeometry(parameters) as GeometryObject
-          } finally {
-            parameters.delete()
-          }
-        },
-        () => freeAll(this.wasmModule, [pointsPtr, indicesPtr]))
+    const geometry = this.triangleMeshGeometry_(mesh)
 
     if (from.Position !== null) {
       const placement = this.conwayModel.getAxis2Placement3D(
@@ -3288,6 +3281,37 @@ export class IfcGeometryExtraction {
     } else {
       this.model.voidGeometry.add(canonicalMesh)
     }
+  }
+
+  /**
+   * Hand a mesh built in TypeScript (points and 1-based triangles) to the
+   * native side as a geometry object.
+   *
+   * @param mesh The mesh.
+   * @return {GeometryObject} The native geometry, the caller's to own.
+   */
+  private triangleMeshGeometry_(mesh: PrimitiveMesh): GeometryObject {
+
+    const [pointsPtr, indicesPtr] =
+      arraysToWasmHeap(this.wasmModule, [mesh.points, mesh.indices])
+
+    return withRelease(
+        () => {
+          const parameters = new (this.wasmModule.ParamsGetTriangulatedFaceSetGeometry)() as
+            ParamsGetTriangulatedFaceSetGeometry
+
+          try {
+            parameters.points = pointsPtr
+            parameters.pointsArrayLength = mesh.points.length
+            parameters.indices = indicesPtr
+            parameters.indicesArrayLength = mesh.indices.length
+
+            return this.wasmModule.getTriangulatedFaceSetGeometry(parameters) as GeometryObject
+          } finally {
+            parameters.delete()
+          }
+        },
+        () => freeAll(this.wasmModule, [pointsPtr, indicesPtr]))
   }
 
   /**
@@ -5479,7 +5503,22 @@ export class IfcGeometryExtraction {
       }
     }
 
-    for (const representationItem of representationMap.MappedRepresentation.Items) {
+    // A mapped representation can hold FOREIGN items (ifc-111) as a
+    // product's can, and IFC4 cannot read an Items list holding one, so it
+    // is split the same way (codex on conway#872). A foreign item gets only
+    // its own direct style here: binding a mapped ancestor's or the
+    // product's style onto the shared body would leak it to every product
+    // that maps the same representation.
+    const [mappedItems, foreignItems] =
+      this.representationItems_(representationMap.MappedRepresentation)
+
+    for (const item of foreignItems) {
+      this.extractForeignItem_(item, owningElement.localID, isSpace, void 0,
+          relVoidsMeshVector !== void 0 && relVoidLocalIDs !== void 0 ?
+            [relVoidsMeshVector, relVoidLocalIDs] : void 0)
+    }
+
+    for (const representationItem of mappedItems) {
 
       if ( representationItem instanceof IfcMappedItem ) {
 
@@ -7535,6 +7574,12 @@ export class IfcGeometryExtraction {
       if (relativeTo !== null && !chain.has(relativeTo.localID)) {
 
         this.extractPlacement(relativeTo, isRelVoid, chain)
+      } else if (relativeTo === null) {
+
+        // IFC4 reads a PlacementRelTo that is a FOREIGN IfcLinearPlacement
+        // (ifc-111) as absent, which would put this whole chain at the
+        // world origin; the overlay sees the real reference.
+        this.extractLinearParentOf_(from, isRelVoid, chain)
       }
 
       let relativePlacement: IfcLocalPlacement['RelativePlacement'] | null
@@ -7588,7 +7633,9 @@ export class IfcGeometryExtraction {
    * @return {void}
    */
   applyRelVoidToRepresentation(
-      from: IfcRepresentationItem,
+      // Only the item's local ID is read, so a foreign (IFC4X3 overlay)
+      // item can be cut too; the two models share local IDs (ifc-111).
+      from: { readonly localID: number },
       relVoidMeshVector: NativeVectorGeometry,
       owningElementLocalID: number,
       relVoidLocalIDs:number[],
@@ -7758,7 +7805,13 @@ export class IfcGeometryExtraction {
           const relVoidObjectPlacement = relVoid.ObjectPlacement
           let relVoidPlacementTransform: IfcSceneTransform | undefined
 
-          if (relVoidObjectPlacement !== null) {
+          // IFC4 reads an opening's IfcLinearPlacement (a foreign record,
+          // ifc-111) as absent, so the overlay is asked first.
+          const linearPlacementID = this.extractLinearPlacementOf_(relVoid, true)
+
+          if (linearPlacementID !== void 0) {
+            relVoidPlacementTransform = this.voidScene.getTransform(linearPlacementID)
+          } else if (relVoidObjectPlacement !== null) {
             this.extractPlacement(relVoidObjectPlacement, true)
             relVoidPlacementTransform = this.voidScene.getTransform(relVoidObjectPlacement.localID)
           }
@@ -10245,6 +10298,13 @@ export class IfcGeometryExtraction {
   private relatedProductByExpressID_(
       relatedExpressID: number ): IfcProduct | undefined {
 
+    // A foreign member (an IfcAlignment aggregated under the project or a
+    // facility, ifc-111) is skipped like a non-product, not thrown over:
+    // throwing would drop the whole relationship, its IFC4 members too.
+    if ( this.model.ifc4x3Overlay?.foreignType( relatedExpressID ) !== void 0 ) {
+      return void 0
+    }
+
     const relatedObject =
       this.model.getTypedElementByExpressID( relatedExpressID, IfcObjectDefinition )
 
@@ -10457,6 +10517,346 @@ export class IfcGeometryExtraction {
   }
 
   /**
+   * The alignment curve builder, for a model with an IFC4X3 overlay.
+   *
+   * @return {AlignmentCurves} The builder.
+   */
+  private get alignmentCurves(): AlignmentCurves {
+    return this.alignmentCurves_ ??= new AlignmentCurves()
+  }
+
+  /**
+   * Place a product whose ObjectPlacement is an IfcLinearPlacement, a
+   * foreign record IFC4 reads as absent (ifc-111). The product's IFC4X3
+   * twin is read through the overlay to find it; any other placement is
+   * left to the IFC4 path, which has not touched the product's memoized
+   * ObjectPlacement yet.
+   *
+   * Openings use this too, into the void scene (`extractRelVoids`), so an
+   * opening placed on an alignment cuts its host where it sits (codex on
+   * conway#872).
+   *
+   * @param product The product.
+   * @param isRelVoid True to build into the void scene.
+   * @return {number | undefined} The linear placement's local ID if the
+   * placement was linear and is now pushed; its transform is in the scene
+   * under that ID.
+   */
+  private extractLinearPlacementOf_(
+      product: IfcProduct, isRelVoid: boolean = false): number | undefined {
+
+    const overlay = this.model.ifc4x3Overlay
+
+    if (overlay === void 0) {
+      return void 0
+    }
+
+    const twin = overlay.model.getElementByExpressID(product.expressID!)
+
+    if (!(twin instanceof Ifc4x3.IfcProduct)) {
+      return void 0
+    }
+
+    const placement = twin.ObjectPlacement
+
+    if (!(placement instanceof Ifc4x3.IfcLinearPlacement)) {
+      return void 0
+    }
+
+    this.extractLinearPlacement_(placement, isRelVoid)
+
+    return placement.localID
+  }
+
+  /**
+   * When a local placement's PlacementRelTo is an IfcLinearPlacement (a
+   * foreign record IFC4 reads as absent), push that linear placement's
+   * chain, so the local placement composes onto the alignment's frame at
+   * every level of a placement chain, not only when the product itself is
+   * placed linearly (codex on conway#872).
+   *
+   * @param from The local placement, read through the IFC4 model.
+   * @param isRelVoid True to build into the void scene.
+   * @param visiting Placements already on this chain (cycle guard).
+   */
+  private extractLinearParentOf_(
+      from: IfcLocalPlacement,
+      isRelVoid: boolean,
+      visiting: Set<number>) {
+
+    const overlay = this.model.ifc4x3Overlay
+
+    if (overlay === void 0) {
+      return
+    }
+
+    const twin = overlay.model.getElementByExpressID(from.expressID!)
+
+    if (!(twin instanceof Ifc4x3.IfcLocalPlacement)) {
+      return
+    }
+
+    const relativeTo = twin.PlacementRelTo
+
+    if (relativeTo instanceof Ifc4x3.IfcLinearPlacement &&
+        !visiting.has(relativeTo.localID)) {
+      this.extractLinearPlacement_(relativeTo, isRelVoid, visiting)
+    }
+  }
+
+  /**
+   * Push the transform of an IfcLinearPlacement: PlacementRelTo's chain,
+   * then the IfcAxis2PlacementLinear evaluated on its basis curve. When the
+   * curve can't be evaluated, the record's CartesianPosition (the writer's
+   * own Cartesian equivalent) is used instead, with a warning; with neither,
+   * the product sits at PlacementRelTo's frame.
+   *
+   * @param from The placement, read through the overlay.
+   * @param visiting Placements already on this chain (cycle guard).
+   */
+  private extractLinearPlacement_(
+      from: Ifc4x3.IfcLinearPlacement,
+      isRelVoid: boolean = false,
+      visiting: Set<number> = new Set<number>()) {
+
+    const scene = isRelVoid ? this.voidScene : this.scene
+    const memo = scene.getTransform(from.localID)
+
+    if (memo !== void 0) {
+      scene.pushTransform(memo)
+      return
+    }
+
+    visiting.add(from.localID)
+
+    const relativeTo = from.PlacementRelTo
+
+    if (relativeTo !== null && !visiting.has(relativeTo.localID)) {
+
+      if (relativeTo instanceof Ifc4x3.IfcLinearPlacement) {
+        this.extractLinearPlacement_(relativeTo, isRelVoid, visiting)
+      } else {
+
+        const shared = this.model.getElementByExpressID(relativeTo.expressID!)
+
+        if (shared instanceof IfcObjectPlacement) {
+          this.extractPlacement(shared, isRelVoid, visiting)
+        }
+      }
+    }
+
+    const matrix = this.alignmentCurves.placementMatrix(from.RelativePlacement)
+
+    if (typeof matrix !== 'string') {
+
+      const transform = this.conwayModel.getAxis2Placement3D({
+        position: { x: matrix[12], y: matrix[13], z: matrix[14] },
+        zAxisRef: { x: matrix[8], y: matrix[9], z: matrix[10] },
+        xAxisRef: { x: matrix[0], y: matrix[1], z: matrix[2] },
+        normalizeZ: true,
+        normalizeX: true,
+      })
+
+      scene.addTransform(from.localID, transform)
+      return
+    }
+
+    const cartesian = from.CartesianPosition
+    const shared = cartesian !== null ?
+      this.model.getElementByExpressID(cartesian.expressID!) : void 0
+
+    Logger.warning(
+        `IfcLinearPlacement #${from.expressID}: ${matrix}; ` +
+        (shared instanceof IfcAxis2Placement3D ?
+          'using its CartesianPosition' : 'placed at PlacementRelTo'))
+
+    if (shared instanceof IfcAxis2Placement3D) {
+      if (!isRelVoid) {
+        this.extractAxis2Placement3D(shared, from.localID)
+      } else {
+        this.extractAxis2Placement3DRelVoid(shared, from.localID)
+      }
+    }
+  }
+
+  /**
+   * A shape representation's items, split into IFC4 items and FOREIGN
+   * ones (ifc-111). IFC4 cannot read an Items list holding a foreign
+   * record at all, so for a model with an IFC4X3 overlay a failed read is
+   * retried through the overlay: each item that is foreign is returned as
+   * its IFC4X3 entity, and every other one as the IFC4 entity of the same
+   * record. Without an overlay this is `representation.Items`, unchanged.
+   *
+   * @param representation The representation.
+   * @return {[IfcRepresentationItem[], Ifc4x3.IfcRepresentationItem[]]}
+   * IFC4 items, and foreign items.
+   */
+  private representationItems_(representation: IfcRepresentation):
+      [IfcRepresentationItem[], Ifc4x3.IfcRepresentationItem[]] {
+
+    const overlay = this.model.ifc4x3Overlay
+
+    if (overlay === void 0) {
+      return [representation.Items, []]
+    }
+
+    try {
+      return [representation.Items, []]
+    } catch (error) {
+
+      const twin = overlay.model.getElementByExpressID(representation.expressID!)
+
+      if (!(twin instanceof Ifc4x3.IfcRepresentation)) {
+        throw error
+      }
+
+      const items: IfcRepresentationItem[] = []
+      const foreign: Ifc4x3.IfcRepresentationItem[] = []
+
+      for (const item of twin.Items) {
+
+        if (overlay.foreignType(item.expressID!) !== void 0) {
+          foreign.push(item)
+          continue
+        }
+
+        const shared = this.model.getElementByExpressID(item.expressID!)
+
+        if (shared instanceof IfcRepresentationItem) {
+          items.push(shared)
+        }
+      }
+
+      return [items, foreign]
+    }
+  }
+
+  /**
+   * Extract a foreign representation item (ifc-111) into the scene: today
+   * IfcSectionedSolidHorizontal, lofted in TypeScript
+   * (core/alignment/sectioned_solid.ts). Its geometry is keyed by its local
+   * ID, which the overlay shares with the IFC4 model, so instancing and
+   * styling work as for any other item.
+   *
+   * @param item The item, read through the overlay.
+   * @param owningElementLocalID The product.
+   * @param isSpace Whether the product is hidden by default.
+   * When the product has openings (`voids`), the solid goes through the
+   * same subtraction as an ordinary item's: built into the void geometry
+   * store, then cut by `applyRelVoidToRepresentation`, which stores the
+   * result and adds it to the scene (codex on conway#872: added straight
+   * to the scene, a sectioned-solid host kept its openings filled).
+   *
+   * @param item The item, read through the overlay.
+   * @param owningElementLocalID The product.
+   * @param isSpace Whether the product is hidden by default.
+   * @param productStyleID The product's own styled item, if any.
+   * @param voids The product's opening meshes and their local IDs, from
+   * `extractRelVoids`, when it has any.
+   */
+  private extractForeignItem_(
+      item: Ifc4x3.IfcRepresentationItem,
+      owningElementLocalID: number,
+      isSpace: boolean,
+      productStyleID: number | undefined,
+      voids?: [NativeVectorGeometry, number[]]) {
+
+    const localID = item.localID
+    const store = voids !== void 0 ? this.model.voidGeometry : this.model.geometry
+
+    if (store.getByLocalID(localID) === void 0) {
+
+      this.countGeometryType(EntityTypesIfc4x3[item.type])
+
+      if (!(item instanceof Ifc4x3.IfcSectionedSolidHorizontal)) {
+
+        Logger.warning(`Unsupported type: ${EntityTypesIfc4x3[item.type]} ` +
+          `expressID: ${item.expressID}`)
+        return
+      }
+
+      const read = sectionedSolidSections(
+          item, this.alignmentCurves, (profile) => this.profileLoops_(profile))
+      const mesh = typeof read === 'string' ? read : loftSections(read.curve, read.sections)
+
+      if (typeof mesh === 'string') {
+        Logger.warning(`IfcSectionedSolidHorizontal #${item.expressID}: ${mesh}`)
+        return
+      }
+
+      store.add({
+        type: CanonicalMeshType.BUFFER_GEOMETRY,
+        geometry: this.triangleMeshGeometry_(mesh),
+        localID,
+        model: this.model,
+        temporary: false,
+      })
+    }
+
+    const styledItemLocalID = this.materials.styledItemMap.get(localID)
+    const styledItem = this.model.getElementByLocalID(styledItemLocalID ?? productStyleID ?? -1)
+
+    if (styledItem instanceof IfcStyledItem) {
+
+      // extractStyledItem maps by the styled item's Item, which IFC4 reads
+      // as absent for a foreign item, so the mapping is made here.
+      const styleID = this.extractStyledItem(styledItem)
+
+      if (styleID !== void 0) {
+        this.materials.addGeometryMapping(localID, styleID)
+      }
+    }
+
+    if (voids !== void 0) {
+      this.applyRelVoidToRepresentation(
+          item, voids[0], owningElementLocalID, voids[1], void 0, isSpace)
+      return
+    }
+
+    this.scene.addGeometry(localID, owningElementLocalID, isSpace)
+  }
+
+  /**
+   * A profile's loops as 2D points, through the IFC4 profile pipeline.
+   *
+   * @param profile A profile read through the overlay (a shared record).
+   * @return {Point2[][] | string} Outline then holes, or why not.
+   */
+  private profileLoops_(profile: Ifc4x3.IfcProfileDef): Point2[][] | string {
+
+    const shared = this.model.getElementByExpressID(profile.expressID!)
+
+    if (!(shared instanceof IfcProfileDef)) {
+      return `profile #${profile.expressID} is not an IFC4 profile`
+    }
+
+    const canonical = this.extractProfile(shared)
+    const outline = canonical?.curve
+
+    if (outline === void 0) {
+      return `profile #${profile.expressID} has no single outline to loft`
+    }
+
+    const loop = (curve: CurveObject): Point2[] => {
+      const points: Point2[] = []
+      for (let index = 0; index < curve.getPointsSize(); ++index) {
+        const point = curve.get2d(index)
+        points.push([point.x, point.y])
+      }
+      return points
+    }
+
+    const loops = [loop(outline)]
+    const holes = canonical!.holes
+
+    for (let index = 0; holes !== void 0 && index < holes.size(); ++index) {
+      loops.push(loop(holes.get(index)))
+    }
+
+    return loops
+  }
+
+  /**
    * Extract one product's geometry into the scene: placement, material /
    * style extraction, representation items (including mapped items) and
    * rel-void application. The deduplicated body of the whole-model walk's
@@ -10511,8 +10911,10 @@ export class IfcGeometryExtraction {
       // must be the entity's FIRST ObjectPlacement access: the
       // generated getters memoize, and a lenient read would cache null
       // for a dangling reference.
-      this.extractPlacementStrict_(product)
-    } else {
+      if ( this.extractLinearPlacementOf_( product ) === void 0 ) {
+        this.extractPlacementStrict_(product)
+      }
+    } else if ( this.extractLinearPlacementOf_( product ) === void 0 ) {
 
       const objectPlacement = product.ObjectPlacement
 
@@ -10565,7 +10967,14 @@ export class IfcGeometryExtraction {
           }
         }
 
-        for (const item of representation.Items) {
+        const [items, foreignItems] = this.representationItems_(representation)
+
+        for (const item of foreignItems) {
+          this.extractForeignItem_(item, product.localID, isSpace, styledItemID,
+              hasRelVoid ? [relVoidsMeshVector!, relVoidLocalIDs!] : void 0)
+        }
+
+        for (const item of items) {
 
           if ( item instanceof IfcMappedItem ) {
 
@@ -10637,7 +11046,14 @@ export class IfcGeometryExtraction {
           }
         }
 
-        for (const item of representation.Items) {
+        const [items, foreignItems] = this.representationItems_(representation)
+
+        for (const item of foreignItems) {
+          this.extractForeignItem_(item, product.localID, isSpace, styledItemID,
+              hasRelVoid ? [relVoidsMeshVector!, relVoidLocalIDs!] : void 0)
+        }
+
+        for (const item of items) {
 
           if ( item instanceof IfcMappedItem ) {
 
