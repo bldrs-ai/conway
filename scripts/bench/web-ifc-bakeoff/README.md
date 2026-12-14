@@ -43,8 +43,10 @@ python3 bakeoff.py --models-dir /path/to/test-models-private \
 python3 bakeoff.py DOWA418 --engines conway --runs 5 --models-dir ...
 
 # all three engines, on public models too (labelled by file name; never pass a
-# private model with --public):
-python3 bakeoff.py --engines web-ifc,ifcopenshell,conway \
+# private model with --public). With --public and no codes on the command line
+# only the public models run, so name the headline codes to keep them:
+python3 bakeoff.py PSB900 AHMAC555 DOWA418 D3D224 ILNA250 \
+  --engines web-ifc,ifcopenshell,conway \
   --public ../test-models/ifc/sp/sp-231MB.ifc --models-dir ...
 
 # re-print the table for an earlier run:
