@@ -27,12 +27,14 @@ export class IfcModelGeometry implements ModelGeometry {
   private temporaryAdditions_?: CanonicalMesh[]
 
   /* Derived geometry keys (conway#825), see {@link derivedLocalID}: the
-   * source item of each, by `key - DERIVED_LOCAL_ID_BASE`, and the key each
-   * (source, owner, placement) triple was given, so a re-walk of the same
-   * product lands on the same key. Undefined until the first is minted. */
+   * source item and consumer express ID of each, by `key -
+   * DERIVED_LOCAL_ID_BASE`, the key each (source, owner, placement) triple
+   * was given, so a re-walk of the same product lands on the same key, and
+   * the express IDs given out. Undefined until the first is minted. */
   private derivedSources_?: number[]
+  private derivedExpressIDs_?: number[]
   private derivedKeys_?: Map< string, number >
-  private derivedExpressIDBase_?: number
+  private derivedExpressIDsTaken_?: Set< number >
 
   /**
    * Where derived local IDs start: above any element local ID (they are
@@ -95,6 +97,8 @@ export class IfcModelGeometry implements ModelGeometry {
 
     const keys = ( this.derivedKeys_ ??= new Map() )
     const sources = ( this.derivedSources_ ??= [] )
+    const expressIDs = ( this.derivedExpressIDs_ ??= [] )
+    const taken = ( this.derivedExpressIDsTaken_ ??= new Set() )
     const triple = `${sourceLocalID},${ownerLocalID},${placementLocalID}`
 
     let localID = keys.get( triple )
@@ -103,12 +107,86 @@ export class IfcModelGeometry implements ModelGeometry {
 
       localID = IfcModelGeometry.DERIVED_LOCAL_ID_BASE + sources.length
 
+      // A collision of the 52-bit hash is not expected on any real model
+      // (about n^2 / 2^53 for n results); probing keeps IDs unique in this
+      // store should one happen, at the cost of that one ID's agreement
+      // with another store's.
+      let expressID = this.derivedExpressID_( sourceLocalID, ownerLocalID, placementLocalID )
+
+      while ( taken.has( expressID ) ) {
+        expressID = expressID + 1 < IfcModelGeometry.DERIVED_EXPRESS_ID_END ?
+          expressID + 1 : IfcModelGeometry.DERIVED_EXPRESS_ID_BASE
+      }
+
+      taken.add( expressID )
       sources.push( sourceLocalID )
+      expressIDs.push( expressID )
       keys.set( triple, localID )
     }
 
     return localID
   }
+
+  /* eslint-disable no-magic-numbers -- the hash's bit widths and mixing
+     constants are the hash. */
+
+  /** Where derived express IDs start: 2^52, above any real express ID. */
+  public static readonly DERIVED_EXPRESS_ID_BASE = 2 ** 52
+
+  /** Where they end: 2^53, the last exactly representable integer. */
+  public static readonly DERIVED_EXPRESS_ID_END = 2 ** 53
+
+  /**
+   * The express ID a derived result is identified by, from what it is: its
+   * item, its product and its placement, each by express ID (by local ID
+   * for an inline one, which has none).
+   *
+   * Not an allocation order: separately built geometry stores over the same
+   * file have to agree on it. A streamed preview rebuilds its prefix model
+   * per generation while its consumer keeps the IDs it has already been
+   * sent, and SetGeometryShard workers each extract part of the model for
+   * the consumer to union. A per-store counter handed the same ID to
+   * different products' cuts there, and the consumer reused the first cut
+   * for the second (codex finding on bldrs-ai/conway#884).
+   *
+   * @param sourceLocalID The representation item.
+   * @param ownerLocalID The product.
+   * @param placementLocalID The scene transform's local ID, or -1.
+   * @return {number} An integer in [2^52, 2^53).
+   */
+  private derivedExpressID_(
+      sourceLocalID: number,
+      ownerLocalID: number,
+      placementLocalID: number ): number {
+
+    const model = this.model
+    const stable = ( localID: number ) =>
+      localID < 0 ? -1 : ( model.getExpressIDByLocalID( localID ) ?? -( localID + 2 ) )
+
+    // Two independent 32-bit mixes (murmur3's finalizer over a
+    // multiply-xor fold) give 52 bits between them.
+    const fold = ( seed: number ) => {
+
+      let h = seed
+
+      for ( const value of [ stable( sourceLocalID ), stable( ownerLocalID ), stable( placementLocalID ) ] ) {
+        h = Math.imul( h ^ ( value | 0 ), 0x9e3779b1 )
+        h = Math.imul( h ^ ( h >>> 15 ), 0x85ebca6b )
+        h ^= h >>> 13
+      }
+
+      h = Math.imul( h ^ ( h >>> 16 ), 0x85ebca6b )
+      h = Math.imul( h ^ ( h >>> 13 ), 0xc2b2ae35 )
+
+      return ( h ^ ( h >>> 16 ) ) >>> 0
+    }
+
+    const high = fold( 0x2545f491 )
+    const low = fold( 0x5bd1e995 ) >>> 12
+
+    return IfcModelGeometry.DERIVED_EXPRESS_ID_BASE + high * 2 ** 20 + low
+  }
+  /* eslint-enable no-magic-numbers */
 
   /**
    * Whether a geometry key was minted by {@link derivedLocalID}.
@@ -148,11 +226,11 @@ export class IfcModelGeometry implements ModelGeometry {
    * An item's own geometry is its item's express ID. A derived one cannot
    * be — that is the collision conway#825 is about: Share keys its buffers
    * on this ID and would draw one product's cut for every product sharing
-   * the item — so it is given one past every express ID in the file
-   * (never below 2^31, so a prefix index whose maximum may still grow is
-   * not a risk in practice), in the order the keys were minted. It names
-   * no record: GetLine on it finds nothing, as for any geometry ID that is
-   * not an item's.
+   * the item — so it is a hash of its item, product and placement in
+   * [2^52, 2^53), above any real express ID and the same in every geometry
+   * store over the file (see derivedExpressID_). It names no record:
+   * GetLine on it finds nothing, as for any geometry ID that is not an
+   * item's.
    *
    * @param localID The geometry's key.
    * @return {number | undefined} The express ID, undefined for an inline
@@ -164,10 +242,7 @@ export class IfcModelGeometry implements ModelGeometry {
       return this.model.getElementByLocalID( localID )?.expressID
     }
 
-    const base = ( this.derivedExpressIDBase_ ??=
-      Math.max( IfcModelGeometry.DERIVED_LOCAL_ID_BASE, this.model.maxIndexedExpressID + 1 ) )
-
-    return base + ( localID - IfcModelGeometry.DERIVED_LOCAL_ID_BASE )
+    return this.derivedExpressIDs_![ localID - IfcModelGeometry.DERIVED_LOCAL_ID_BASE ]
   }
 
   /**

@@ -17,6 +17,10 @@ import * as fs from 'fs'
 
 import { beforeAll, beforeEach, describe, expect, test } from '@jest/globals'
 
+import { ConwayGeometry } from '../../../dependencies/conway-geom'
+import { IfcGeometryExtraction } from '../../ifc/ifc_geometry_extraction'
+import IfcStepParser from '../../ifc/ifc_step_parser'
+import ParsingBuffer from '../../parsing/parsing_buffer'
 import { FlatMesh, IfcAPI } from './ifc_api'
 
 
@@ -67,11 +71,15 @@ interface Measure {
 }
 
 let api: IfcAPI
+let conwayGeometry: ConwayGeometry
 let buffer: Uint8Array
 
-beforeAll( () => {
+beforeAll( async () => {
   buffer = new Uint8Array( fs.readFileSync( FIXTURE ) )
-} )
+
+  conwayGeometry = new ConwayGeometry()
+  expect( await conwayGeometry.initialize() ).toBe( true )
+}, 120000 )
 
 // A fresh IfcAPI per load: a second deferred open on one IfcAPI reads
 // placements back zeroed (conway#768), which is not what this tests.
@@ -175,25 +183,26 @@ function transformPoint( m: ArrayLike< number >, p: number[] ): number[] {
  * Sum, per product, the enclosed volume (divergence theorem over the
  * placed triangles) and the world extent of every placement.
  *
+ * @param on The API the model is open on.
  * @param modelID The open model.
  * @param placements Every placement the load emitted.
  * @return {Map<number, Measure>} Per product express ID.
  */
-function measure( modelID: number, placements: Placement[] ):
+function measure( on: IfcAPI, modelID: number, placements: Placement[] ):
     Map< number, Measure > {
 
   const result = new Map< number, Measure >()
 
   for ( const placement of placements ) {
 
-    const geometry = api.GetGeometry( modelID, placement.geometryExpressID )
+    const geometry = on.GetGeometry( modelID, placement.geometryExpressID )
 
     accumulate(
         result,
         placement.expressID,
         placement.flatTransformation,
-        api.GetVertexArray( geometry.GetVertexData(), geometry.GetVertexDataSize() ),
-        api.GetIndexArray( geometry.GetIndexData(), geometry.GetIndexDataSize() ) )
+        on.GetVertexArray( geometry.GetVertexData(), geometry.GetVertexDataSize() ),
+        on.GetIndexArray( geometry.GetIndexData(), geometry.GetIndexDataSize() ) )
   }
 
   return result
@@ -220,6 +229,88 @@ function merge( into: Map< number, Measure >, expressID: number, m: Measure ) {
   for ( let axis = 0; axis < 3; ++axis ) {
     entry.min[ axis ] = Math.min( entry.min[ axis ], m.min[ axis ] )
     entry.max[ axis ] = Math.max( entry.max[ axis ], m.max[ axis ] )
+  }
+}
+
+/**
+ * Pump a deferred open to the end, measuring each product inside the
+ * callback (a streaming consumer's geometry is only promised for its
+ * duration).
+ *
+ * @param on The API to open on.
+ * @param shard Extract only this shard of the model, if given.
+ * @return {Promise<object>} Per product, its measure and its sorted
+ * geometry IDs.
+ */
+async function pumpDeferred( on: IfcAPI, shard?: { index: number, count: number } ) {
+
+  const modelID = await on.OpenModelStreamed(
+      buffer, { ...SETTINGS, DEFER_GEOMETRY: true, STREAMING_CONSUMER: true } )
+
+  const measured = new Map< number, Measure >()
+  const geometryIDs = new Map< number, number[] >()
+
+  try {
+    if ( shard !== void 0 ) {
+      expect( on.SetGeometryShard( modelID, shard ) ).toBe( true )
+    }
+
+    for ( ; ; ) {
+
+      const { extracted, remaining } = on.ExtractGeometryBatch(
+          modelID, 2, ( mesh ) => {
+
+            const placements: Placement[] = []
+
+            collect( mesh, placements )
+
+            for ( const placement of placements ) {
+              geometryIDs.set( placement.expressID, [
+                ...( geometryIDs.get( placement.expressID ) ?? [] ),
+                placement.geometryExpressID,
+              ].sort( ( a, b ) => a - b ) )
+            }
+
+            for ( const [ id, m ] of measure( on, modelID, placements ) ) {
+              merge( measured, id, m )
+            }
+          } )
+
+      if ( remaining === 0 && extracted === 0 ) {
+        break
+      }
+    }
+  } finally {
+    on.CloseModel( modelID )
+  }
+
+  return { measured, geometryIDs }
+}
+
+/**
+ * Every voided product's geometry is its own: a consumer that keys its
+ * buffers on geometryExpressID (Share does) would otherwise draw one
+ * product's cut for every product sharing the item.
+ *
+ * @param geometryIDs Per product, its geometry IDs.
+ */
+function expectOwnGeometry( geometryIDs: Map< number, number[] > ) {
+
+  const voided = new Set( [ 100, 102, 106, 500, 502, 504 ] )
+  const users = new Map< number, number >()
+
+  for ( const ids of geometryIDs.values() ) {
+    for ( const id of ids ) {
+      users.set( id, ( users.get( id ) ?? 0 ) + 1 )
+    }
+  }
+
+  for ( const [ product, ids ] of geometryIDs ) {
+    if ( voided.has( product ) ) {
+      for ( const id of ids ) {
+        expect( users.get( id ) ).toBe( 1 )
+      }
+    }
   }
 }
 
@@ -266,25 +357,16 @@ describe( 'shared representation items voided per product (conway#825)', () => {
 
       api.StreamAllMeshes( modelID, ( mesh ) => collect( mesh, placements ) )
 
-      expectClosedForm( measure( modelID, placements ) )
+      expectClosedForm( measure( api, modelID, placements ) )
 
-      // A voided placement's geometry is its own: a consumer that keys its
-      // buffers on geometryExpressID (Share does) would otherwise draw one
-      // product's cut for every product sharing the item.
-      const voided = new Set( [ 100, 102, 106, 500, 502, 504 ] )
-      const users = new Map< number, number >()
+      const geometryIDs = new Map< number, number[] >()
 
       for ( const placement of placements ) {
-        users.set(
-            placement.geometryExpressID,
-            ( users.get( placement.geometryExpressID ) ?? 0 ) + 1 )
+        geometryIDs.set( placement.expressID,
+            [ ...( geometryIDs.get( placement.expressID ) ?? [] ), placement.geometryExpressID ] )
       }
 
-      for ( const placement of placements ) {
-        if ( voided.has( placement.expressID ) ) {
-          expect( users.get( placement.geometryExpressID ) ).toBe( 1 )
-        }
-      }
+      expectOwnGeometry( geometryIDs )
     } finally {
       api.CloseModel( modelID )
     }
@@ -292,36 +374,119 @@ describe( 'shared representation items voided per product (conway#825)', () => {
 
   test( 'deferred load: each product renders with its own openings', async () => {
 
-    const modelID = await api.OpenModelStreamed(
-        buffer, { ...SETTINGS, DEFER_GEOMETRY: true, STREAMING_CONSUMER: true } )
+    const { measured } = await pumpDeferred( api )
 
-    try {
-      const measured = new Map< number, Measure >()
+    expectClosedForm( measured )
+  }, 120000 )
 
-      for ( ; ; ) {
+  test( 'shards union to each product\'s own cut, under the same IDs', async () => {
 
-        // A streaming consumer's geometry is only promised for the duration
-        // of the callback, so each batch is measured inside it.
-        const { extracted, remaining } = api.ExtractGeometryBatch(
-            modelID, 2, ( mesh ) => {
+    // SetGeometryShard workers each extract part of the model, with a
+    // geometry store of their own, for the consumer to union. A derived
+    // geometry ID has to mean the same cut in every one of them: numbered
+    // in each store's allocation order, two shards handed different
+    // products' cuts the same ID (codex on bldrs-ai/conway#884).
+    const whole = await pumpDeferred( api )
+    const voided = [ 100, 102, 106, 500, 502, 504 ]
 
-              const placements: Placement[] = []
+    // Shards are dispatched by shared geometry (geometryDispatchKey), so the
+    // direct walls go together and the mapped ones go together; their keys
+    // differ by 60, so only a count that does not divide 60 splits the two
+    // groups across shards, and only then can two stores' IDs collide.
+    // Checked below, so a fixture edit cannot make this vacuous.
+    let split = false
 
-              collect( mesh, placements )
+    for ( const count of [ 2, 7 ] ) {
 
-              for ( const [ id, m ] of measure( modelID, placements ) ) {
-                merge( measured, id, m )
-              }
-            } )
+      const union = new Map< number, Measure >()
+      const unionIDs = new Map< number, number[] >()
+      let shardsWithVoids = 0
 
-        if ( remaining === 0 && extracted === 0 ) {
-          break
+      for ( let index = 0; index < count; ++index ) {
+
+        const shardAPI = new IfcAPI()
+
+        await shardAPI.Init()
+
+        const shard = await pumpDeferred( shardAPI, { index, count } )
+
+        for ( const [ id, m ] of shard.measured ) {
+          merge( union, id, m )
+        }
+
+        for ( const [ id, ids ] of shard.geometryIDs ) {
+          unionIDs.set( id, [ ...( unionIDs.get( id ) ?? [] ), ...ids ].sort( ( a, b ) => a - b ) )
+        }
+
+        if ( voided.some( ( id ) => shard.geometryIDs.has( id ) ) ) {
+          ++shardsWithVoids
         }
       }
 
-      expectClosedForm( measured )
-    } finally {
-      api.CloseModel( modelID )
+      split ||= shardsWithVoids > 1
+
+      expectClosedForm( union )
+      expect( unionIDs ).toEqual( whole.geometryIDs )
+      expectOwnGeometry( unionIDs )
     }
+
+    expect( split ).toBe( true )
+  }, 240000 )
+} )
+
+
+describe( 'derived geometry IDs do not depend on extraction order (conway#825)', () => {
+
+  test( 'two stores built over the file agree, whatever order they extract in', () => {
+
+    // What a streamed preview's prefix-generation rebuild, or a shard
+    // worker, amounts to: a geometry store built afresh over the same file,
+    // reaching the products in another order.
+    const idsByOwner = ( reverse: boolean ) => {
+
+      const input = new ParsingBuffer( buffer )
+      const parser = IfcStepParser.Instance
+      const [ header ] = parser.parseHeader( input )
+      const [ , model ] = parser.parseDataToModelForHeader( header, input )
+      const extraction = new IfcGeometryExtraction( conwayGeometry, model! )
+
+      extraction.prepareDemandExtraction()
+
+      const products = [ ...EXPECTED_VOLUME.keys() ]
+
+      if ( reverse ) {
+        products.reverse()
+      }
+
+      for ( const expressID of products ) {
+        expect( extraction.extractProductGeometryByLocalID(
+            model!.resolveExpressID( expressID )! ) ).toBe( true )
+      }
+
+      const byOwner = new Map< number, number[] >()
+      const scene = extraction.scene
+
+      for ( let index = 0; index < scene.nodeCount; ++index ) {
+
+        const node = scene.walkNode( index )
+
+        if ( node === void 0 || node[ 1 ] === void 0 || node[ 3 ] === void 0 ) {
+          continue
+        }
+
+        const owner = node[ 3 ].expressID!
+        const geometryID = model!.geometry.expressIDOf( node[ 1 ].localID )!
+
+        byOwner.set( owner, [ ...( byOwner.get( owner ) ?? [] ), geometryID ].sort( ( a, b ) => a - b ) )
+      }
+
+      return byOwner
+    }
+
+    const forward = idsByOwner( false )
+
+    expect( forward.size ).toBe( EXPECTED_VOLUME.size )
+    expect( idsByOwner( true ) ).toEqual( forward )
+    expectOwnGeometry( forward )
   }, 120000 )
 } )
