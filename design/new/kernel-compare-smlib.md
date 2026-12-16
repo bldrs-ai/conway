@@ -370,3 +370,74 @@ Medians in ms, over models where all arms are `ok`:
 **Not as proposed.** SMLib's *kernel* matches OCCT to 1e-8 wherever its reader is right, and it is exact by construction on fixtures it authored. That makes the T0 blend family, with its smlibpy manifest values, a clean regression reference that needs no OCCT.
 
 Its *STEP reader*, though, is wrong on 13 of 51 T2 models, mostly the NIST AP242 PMI set that is our best exporter coverage. Replacing the borrowed OCCT ground truth for read-from-STEP comparisons would import those errors. Keep OCCT as the reading reference, and use SMLib for authored fixtures.
+
+## December re-run (conway 1.1697.866)
+
+Second full run, 2026-12-14/15, after conway#866 (true-Jacobian inverse solve, sliver-free uv triangulation) shipped in 1.1697.866.
+
+**Versions:**
+- conway `0fd32a1e` (1.1697.866), NodeMT and single-thread Node; the harness and the bake-off scripts on top of it change no engine code
+- `@classcad/smlibwasm` 0.2.3, `cadquery-ocp` 8.0.1.1.0 (both unchanged)
+- Node 22.23.5, CPython 3.13.18
+
+**Machine:** a cloud container of the same class, 4 × Xeon @ 2.3 GHz, 15.7 GiB. The OCCT and SMLib arms ran 15–19% faster on it than in October (T0 medians), so a conway speed change has to be read against that.
+
+**How the run was done:** the same harness, one process per (model, arm), sequential, under the same flock as every other timed run on the machine. Then:
+- T3 was resumed twice after container restarts. Every row is kept on disk, so `--resume` lost nothing.
+- The 1.1 GiB synthetic file pushed the whole container over its memory limit during the conway row, which is why it restarted. Its five rows were run again inside a 12 GiB memory cgroup, so they fail at that cap rather than at the container's limit.
+- One SMLib row (`heal=true`, 512.0 MiB) overlapped a commit's test run. It ended `oom`, as the uncontended `heal=false` row on the same file did just before it.
+
+**The corpus moved since October.** T1 is now the 19 smoke models (6 in October). T2 is the 42 remaining STEP files under 50 MiB (55 in October), because T1 took some of them. Only T0 (the same 48 fixtures) and T3 (the same 10 files) compare row for row. For T1 and T2, compare levels, not counts.
+
+### Headline table, December
+
+| Tier | Models | conway ok | smlib-js ok | Median area ratio conway/SMLib | Median peak RSS ratio conway/SMLib | Notes |
+|---|---|---|---|---|---|---|
+| T0 | 48 | 48/48 | 48/48 | 1.0000 | 2.01 | as October |
+| T1 | 19 | 19/19 | 19/19 | 1.0001 | 1.09 | every arm 19/19 |
+| T2 | 42 | 40/42 | 38/42 | 1.0000 | 1.10 | 2 empty in all arms (no faces); SMLib: 1 tessellated-only empty, 1 whole-file error, as October |
+| T3 | 10 | 9/10 | 5/10 | 1.0000 | 0.42 | October 0.45 |
+
+### Speed, December
+
+Medians in ms, over models where conway (both modes), SMLib `heal=false` and OCCT are all `ok`:
+
+| Tier | conway:st read+geometry (Oct → Dec) | conway:st total (Oct → Dec) | smlib-js total | OCCT total |
+|---|---|---|---|---|
+| T0 (48) | 93 → **54** | 1,032 → **677** | 224 | 308 |
+| T1 (19) | (784, 6 models) → **204** | (1,818) → **852** | 1,627 | 1,025 |
+| T2 (38) | (333, 51 models) → **181** | (1,324) → **754** | 1,772 | 743 |
+
+- On the same 48 T0 fixtures, conway's read + geometry fell 42% while the other two arms fell 15–19%. About 28% is conway's own gain, most of it conway#866's.
+- conway now leads end to end on T1. On T2 it matches OCCT, which is native C++ through Python and not a browser number.
+
+### Scale ladder (T3), December
+
+Peak RSS (MiB) / total seconds / status. conway is `conway:mt`, with `conway:st` in brackets where it differs.
+
+| File | conway | smlib-js | OCCT |
+|---|---|---|---|
+| 48 MiB syn | 729 / 6.7 / ok | 1,742 / 81 / ok | 1,273 / 73 / ok |
+| 55 MiB real | 849 / 8.5 / ok | 1,670 / 49 / ok | 1,331 / 83 / ok |
+| 106 MiB real | 948 / 6.0 / ok | 1,678 / 20 / ok | 1,085 / 113 / ok |
+| 191 MiB syn | 2,140 / 27 / ok | 6,176 / 371 / ok | 4,045 / 297 / ok |
+| 269 MiB real (private) | 1,708 / 14 / ok | 4,376 / 162 / ok | 1,981 / 243 / ok |
+| 382 MiB syn | 4,756 / 55 / ok | 9,311 / — / **`std::bad_alloc`** | 7,742 / 572 / ok |
+| 512.0 MiB syn, under the string limit | 6,883 / 72 / ok (st 6,232 / 84) | 11,168 / — / **`std::bad_alloc`** | 10,226 / 715 / ok |
+| 512.3 MiB syn, over | 6,346 / 74 / ok | — / **`RangeError: Invalid string length`** after 15 s | 10,231 / 1,076 / ok |
+| 700 MiB syn | 8,423 / 157 / ok (st 8,316 / 144) | — / **`RangeError`** after 23 s | 13,579 / 1,264 / ok |
+| 1.1 GiB syn | **OOM** at the 12 GiB cap | skipped (band rule) | **OOM** at the 12 GiB cap |
+
+The walls are where they were. SMLib stops at its 4 GiB wasm32 heap (382 MiB) and at Node's string limit (512.3 MiB and up). conway and OCCT stop on machine RAM between 700 MiB and 1.1 GiB on 16 GB. conway's peak per file byte stays at 11–13 on the synthetic files, and its 700 MiB peak fell from 8,879 to 8,423 MiB.
+
+### Fidelity (T0–T2), December
+
+Same rules as October: per-copy conway area is conway's area minus the identified coincident re-emissions, against OCCT's exact area, with `exact_area_unstable` references left out.
+
+| Tier | conway within 1% of OCCT, raw | per-copy | median per-copy | SMLib within 1e-3 of OCCT |
+|---|---|---|---|---|
+| T0 | 48/48 | 48/48 | 0.99997 | 48/48 |
+| T1 | 13/19 | 15/19 | 1.00001 | 16/19 |
+| T2 | 21/39 | 33/39 | 0.99999 | 27/37 |
+
+Every conway outlier is still in one of the October families, and all seven issues are open: [#731](https://github.com/bldrs-ai/conway/issues/731) and [#733](https://github.com/bldrs-ai/conway/issues/733) (re-emissions, the 2× rows), [#732](https://github.com/bldrs-ai/conway/issues/732) (supercap), [#734](https://github.com/bldrs-ai/conway/issues/734)–[#737](https://github.com/bldrs-ai/conway/issues/737). On the one tier that compares row for row, T0, fidelity is unchanged (48/48, median 0.99997, as in October), so conway#866 bought speed without moving area there. These seven issues are where STEP fidelity moves next.
