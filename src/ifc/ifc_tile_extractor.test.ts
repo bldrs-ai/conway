@@ -22,10 +22,11 @@ import { IfcProduct } from './ifc4_gen'
 let conwayGeometry: ConwayGeometry
 
 /**
- * @return {IfcStepModel} A fresh parsed model of index.ifc.
+ * @param path The model to parse.
+ * @return {IfcStepModel} A fresh parsed model, index.ifc by default.
  */
-function freshModel(): IfcStepModel {
-  const bytes: Buffer = fs.readFileSync( 'data/index.ifc' )
+function freshModel( path: string = 'data/index.ifc' ): IfcStepModel {
+  const bytes: Buffer = fs.readFileSync( path )
   const input = new ParsingBuffer( bytes )
   expect( IfcStepParser.Instance.parseHeader( input )[ 1 ] ).toBe( ParseResult.COMPLETE )
   const [ , model ] = IfcStepParser.Instance.parseDataToModel( input )
@@ -139,5 +140,45 @@ describe( 'IfcTileAssetExtractor (Phase B3)', () => {
     // Evicting everything releases every committed wasm tile.
     queue.evictAll()
     expect( new Set( released ) ).toEqual( new Set( committed ) )
+  } )
+
+  test( 'a voided product is attributed its own cut, not the shared item (conway#825)', () => {
+    // data/shared_voided_items.ifc: walls sharing body #112, each voided by
+    // its own openings (or by none), and walls sharing a map's #412.
+    const model = freshModel( 'data/shared_voided_items.ifc' )
+    const extraction = new IfcGeometryExtraction( conwayGeometry, model )
+    const { bindings, committed } = recordingBindings()
+    const extractor = new IfcTileAssetExtractor( extraction, bindings )
+    const geometry = model.geometry
+    const local = ( expressID: number ) => model.resolveExpressID( expressID )!
+    const assetIDs = ( expressID: number ) =>
+      extractor.assetsOf( local( expressID ) ).map( ( asset ) => asset.assetID )
+
+    // Every voided wall holds exactly its own result(s): derived keys from
+    // the shared item, never the item's own key, and nobody else's.
+    const voided = new Map( [ [ 100, 1 ], [ 102, 1 ], [ 106, 1 ], [ 500, 1 ], [ 502, 1 ], [ 504, 2 ] ] )
+    const seen = new Set< number >()
+
+    for ( const [ wall, count ] of voided ) {
+
+      const ids = assetIDs( wall )
+
+      expect( ids.length ).toBe( count )
+
+      for ( const id of ids ) {
+        expect( geometry.isDerivedLocalID( id ) ).toBe( true )
+        expect( [ local( 112 ), local( 412 ) ] ).toContain( geometry.sourceLocalID( id ) )
+        expect( seen.has( id ) ).toBe( false )
+        seen.add( id )
+
+        extractor.extractIntoTile( id )
+      }
+    }
+
+    // The unvoided walls share the item's own plain mesh.
+    expect( assetIDs( 104 ) ).toEqual( [ local( 112 ) ] )
+    expect( assetIDs( 108 ) ).toEqual( [ local( 112 ) ] )
+
+    expect( committed.length ).toBe( 7 )
   } )
 } )

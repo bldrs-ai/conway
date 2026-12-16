@@ -39,7 +39,9 @@ const INDEX_BYTES = 4
  * Asset identity: one asset per produced **mesh**, keyed by the mesh's
  * localID (the representation item). Mapped items reuse representation
  * geometry across products, so shared representations become shared assets —
- * the sharing the pools refcount.
+ * the sharing the pools refcount. A product's voided result is the
+ * exception: it is that product's own, under a key derived from the item's
+ * (IfcModelGeometry.derivedLocalID, conway#825), never shared.
  *
  * Contract notes:
  * - `assetsOf` runs the (expensive) per-product extraction on first call and
@@ -82,7 +84,8 @@ export class IfcTileAssetExtractor implements TileAssetExtractor {
    * @param productLocalID The product's local ID.
    * @return {GeometryAsset<number>[]} One asset per referenced mesh, keyed
    * by the mesh's representation-item localID (shared across products for
-   * mapped sources), sized at exact reified cost.
+   * mapped sources) or, for a voided result, its derived key; sized at
+   * exact reified cost.
    */
   public assetsOf( productLocalID: number ): GeometryAsset<number>[] {
 
@@ -97,7 +100,19 @@ export class IfcTileAssetExtractor implements TileAssetExtractor {
     const geometry = this.extraction_.model.geometry
     const assets: GeometryAsset<number>[] = []
 
-    for ( const itemLocalID of this.representationItemIDs_( productLocalID ) ) {
+    // A product's voided results are stored under keys of its own, derived
+    // from its items' (conway#825): those are what it renders, and the
+    // items they derive from are not — under the item's own key is another
+    // product's plain mesh, or nothing.
+    const derived = geometry.derivedLocalIDsOf( productLocalID )
+    const voidedItems = new Set( derived.map( ( key ) => geometry.sourceLocalID( key ) ) )
+    const keys = [
+      ...[ ...this.representationItemIDs_( productLocalID ) ]
+          .filter( ( itemLocalID ) => !voidedItems.has( itemLocalID ) ),
+      ...derived,
+    ]
+
+    for ( const itemLocalID of keys ) {
 
       const mesh = geometry.getByLocalID( itemLocalID )
 

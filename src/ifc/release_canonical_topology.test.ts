@@ -293,7 +293,8 @@ function walk(
       if ( mesh.type === CanonicalMeshType.BUFFER_GEOMETRY &&
           mesh.geometry.isTopologyReleased?.() === true ) {
 
-        ids.add( model!.getElementByLocalID( mesh.localID )!.expressID! )
+        // A rel-void result is keyed per product, by its item (conway#825).
+        ids.add( model!.getElementByLocalID( store.sourceLocalID( mesh.localID ) )!.expressID! )
       }
     }
 
@@ -421,13 +422,14 @@ describe( 'releaseCanonicalTopology', () => {
     expect( released.voidReleased.size ).toBe( 0 )
   })
 
-  test( 'a rel-void result is released; the void-store native it replaced is not', () => {
+  test( 'a rel-void result is released; the void-store native the other wall shares is not', () => {
 
-    // #40 in model.geometry is Wall B's voided result by the end: a fresh
-    // native, stored under a key the void store also holds, and released.
-    // What it replaced there, the void-store native Wall A shared in, was
-    // skipped at Wall B's boundary — and is still the void store's #40,
-    // unreleased (previous test).
+    // Each wall's rel-void result is stored under a key of its own derived
+    // from #40 (conway#825). Wall B's is a fresh native, and released. Wall
+    // A's is the void-store native for #40 itself, shared in because its
+    // opening subtracts nothing: skipped at Wall A's boundary, since Wall B
+    // still clones it, and still the void store's #40, unreleased (previous
+    // test).
     expect( released.released ).toEqual( new Set( [ 34, 40, 57 ] ) )
     expect( released.extraction.topologyReleasedCount ).toBe( 3 )
   })
@@ -551,7 +553,7 @@ describe( 'releaseCanonicalTopology', () => {
     })
 
     // Wall B's clone of the host threw in applyTransform, so its subtraction
-    // never ran: #40 is left holding Wall A's unvoided body.
+    // never ran: the only #40 row left is Wall A's unvoided body.
     expect( broken.violations ).toBeGreaterThan( 0 )
     expect( broken.hashes.get( 40 ) ).toBe( kept.voidHashes.get( 40 ) )
     expect( broken.hashes.get( 40 ) ).not.toBe( kept.hashes.get( 40 ) )

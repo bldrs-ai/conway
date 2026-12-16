@@ -19,8 +19,8 @@ DATA;
 #25=IFCAXIS2PLACEMENT2D(#26,$);
 #26=IFCCARTESIANPOINT((0.,0.));
 /* Two walls SHARE one body item, and each has its own opening: the item is
-   voided once per wall and stored under the item's local ID, so the second
-   wall's result replaces the first's. */
+   voided once per wall, each result under a key of its own (conway#825;
+   before it, under the item's local ID, so the second replaced the first). */
 #100=IFCWALL('1hF0kSTOX3ovkcpuOhk816',$,'Wall A',$,$,#101,#110,$,.NOTDEFINED.);
 #101=IFCLOCALPLACEMENT($,#21);
 #102=IFCWALL('1hF0kSTOX3ovkcpuOhk817',$,'Wall B',$,$,#103,#110,$,.NOTDEFINED.);
