@@ -285,9 +285,10 @@ A syntax error inside an inline element now fails the record. It used to
 be ignored, and the record could come back `COMPLETE` with its arguments
 shifted.
 
-An IFC4X3 file with a definition set does not reach this parse at all.
-The IFC4-compatible decoding route refuses it, because the deriver gives
-an aggregate of an entity no value shape (conway#765).
+An IFC4X3 file with a definition set reaches this parse too since
+conway#878: the IFC4-compatible decoding route used to refuse it, because
+the deriver gave an aggregate of an entity no value shape (conway#765). It
+now compares such a defined type as one attribute.
 
 A derived `*` keeps its slot as `{type: 0}`, web-ifc's own shape for it,
 so it stays distinct from a `$` (`null`). Until conway#788 it was dropped,

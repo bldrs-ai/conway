@@ -265,7 +265,7 @@ regression golden for each, and the differential run (`ifc-t105`) showing extent
 |---|---|---|---|---|
 | `ifc-122` | CSG primitives and solids with voids | ✔ | 12 files with no geometry; 3 with half the triangles | `IfcCsgSolid`, `IfcSphere`, `IfcRightCircularCone`, `IfcRightCircularCylinder`, `IfcRectangularPyramid` are logged `Unsupported type` and skipped. `IfcBlock` renders as a direct item (#292) but not under `IfcCsgSolid`. `IfcSphere` refusals are also seen in production (#794). `IfcFacetedBrepWithVoids` gave its outer shell only in this run. STEP's `BREP_WITH_VOIDS` has the same gap (#737). |
 | `ifc-121` | Swept solids, complete | ✔ | 5 files with no geometry; 11 with wrong extent | Done 2026-12-09 for IFC4; the two IFC4X3 sweep fixtures wait on `ifc-111`'s decode gate. See below. |
-| `ifc-111` | IFC4X3 as a schema of its own, and alignment geometry | 🟡 | 4 files refused at open | First slice done (conway PR "IFC4X3 alignment geometry"): horizontal and vertical alignment curves, `IfcLinearPlacement` and `IfcSectionedSolidHorizontal` on the IFC4-compatible route, as foreign records read through an IFC4X3 overlay. Cant, `IfcFixedReferenceSweptAreaSolid` with length-measure parameters, `IfcSectionedSurface`, `IfcOpenCrossProfileDef` and ADD2's widened enums remain. See below. |
+| `ifc-111` | IFC4X3 as a schema of its own, and alignment geometry | 🟡 | 4 files refused at open | First slice done (conway PR "IFC4X3 alignment geometry"): horizontal and vertical alignment curves, `IfcLinearPlacement` and `IfcSectionedSolidHorizontal` on the IFC4-compatible route, as foreign records read through an IFC4X3 overlay. Second slice (conway#878): ADD2's widened enums, `IfcPropertySetDefinitionSet` and alignment records on the compat line lists. Cant, `IfcFixedReferenceSweptAreaSolid` with length-measure parameters, `IfcSectionedSurface` and `IfcOpenCrossProfileDef` remain. See below. |
 | `ifc-131` | Surface faces, curve and annotation geometry | 🟡 | 1 file with no triangles; 1 refused (counted in `ifc-111`) | Surface faces done 2026-12-09: an `IfcFaceSurface` bounded by an `IfcPolyLoop` parsed the loop's references as coordinates and was dropped. Curve and annotation geometry remain, see below. |
 | `ifc-t105` | Differential conformance against web-ifc | 🟡 | 89 fixtures | `scripts/conformance/web_ifc_compare.mjs`; latest report in `regression/conformance/`. The web-ifc issue models are not imported yet. |
 
@@ -330,18 +330,37 @@ Done in the first slice (design/new/core-extractor.md §6 steps 2–5):
   `IfcCourse`, `IfcBearing`, `IfcEarthworksFill`, `IfcSignal`, `IfcBridge`, `IfcRailway`, their parts
   and types), and `IfcProjectedCRS` admitted when it has a name.
 
+Done in the second slice (conway#878, files refused only by how they decode):
+
+- Shared keywords whose ADD2 enumerations widen IFC4's (`IfcBeam`, `IfcSlab`, `IfcWall`, … with
+  infrastructure `PredefinedType` values, `IfcSurfaceStyleRendering`'s `PHYSICAL`) are admitted
+  record by record (rule (e) of the deriver, `DECODE_COMPAT.widenedEnums`). A record holding an
+  ADD2-only value has that field masked: the IFC4 getter reads `$` (null where IFC4 makes it
+  optional, a throw where IFC4 requires it), never a different value; the raw web-ifc line keeps the
+  value as written. web-ifc's Viadotto Acerno and bSI's signal sample now open.
+- `IfcPropertySetDefinitionSet` decodes (conway#765): a defined type whose value is an aggregate of
+  entities is compared as one attribute.
+- Alignment entities are in the web-ifc compat API's line lists (`GetLine`, `GetRawLineData`,
+  `GetLineIDsWithType`, `GetAllLines`, `properties.getIfcType`) with their ADD2 layouts and web-ifc
+  type codes (`src/compat/web-ifc/ifc4x3_foreign_lines.ts`).
+- `IfcReferent` is translated to `IfcBuildingElementProxy` rather than read as a foreign record, so
+  a referent with a body is drawn (web-ifc draws them too).
+- Geometry from foreign items (sectioned solids) is keyed by its own express ID on the compat stream;
+  before, every foreign item read back one shared geometry.
+
 Left over:
 
 - Cant (`IfcSegmentedReferenceCurve` is read as its base curve, with a warning).
+- An ADD2-only enumeration value at a position IFC4 requires (`IfcSurfaceStyleRendering.
+  ReflectanceMethod = PHYSICAL`) reads as a throw in the IFC4 getter; extraction treats it as
+  `NOTDEFINED`, with an error logged.
+- A widened keyword inside a complex (multi-entity) instance refuses the file: the per-record check
+  reads simple top-level records only.
+- Foreign records are on the synchronous line APIs only, not on the file-order visitors.
 - `IfcFixedReferenceSweptAreaSolid` and `IfcSurfaceCurveSweptAreaSolid` with `IfcLengthMeasure`
   parameters (bSI's fixed-reference sample stays refused).
 - `IfcSectionedSurface`, `IfcSectionedSolid` with a 3D directrix, tag-matched profiles,
   `IfcOpenCrossProfileDef`.
-- Shared keywords whose ADD2 enums widen IFC4's (`IfcBeam`, `IfcSlab`, `IfcWall`, … with
-  infrastructure `PredefinedType` values, and `IfcSurfaceStyleRendering`'s `PHYSICAL`). These keep
-  web-ifc's Viadotto Acerno and bSI's signal sample refused.
-- Alignment entities are not in the web-ifc compat API's line lists (`GetAllLines`, properties):
-  they have no IFC4 type.
 - An alignment's own `Axis` curve is not drawn: Conway has no line channel (`ifc-131`).
 - RC2 files with alignments stay refused: the overlay decodes with ADD2's layouts.
 

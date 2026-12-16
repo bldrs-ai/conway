@@ -1215,6 +1215,12 @@ export default abstract class StepEntityBase<EntityTypeIDs extends number> imple
       throw new Error( 'Couldn\'t read field due to too few fields in record' )
     }
 
+    // A single masked field (StepModelBase.setFieldMasks' `maskedFields`)
+    // reads as `$` too; its neighbours are read as written.
+    if ( internalReference.maskedFields?.includes( offset ) ) {
+      return MASKED_FIELD
+    }
+
     const vtableSlot = internalReference.vtableIndex + offset
 
     return [

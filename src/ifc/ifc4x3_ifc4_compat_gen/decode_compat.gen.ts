@@ -425,6 +425,7 @@ const DECODE_COMPAT: Ifc4x3DecodeCompat = {
     "IFCPROPERTYLISTVALUE",
     "IFCPROPERTYREFERENCEVALUE",
     "IFCPROPERTYSET",
+    "IFCPROPERTYSETDEFINITIONSET",
     "IFCPROPERTYSINGLEVALUE",
     "IFCPROPERTYTABLEVALUE",
     "IFCPROTECTIVEDEVICETRIPPINGUNIT",
@@ -1641,8 +1642,7 @@ const DECODE_COMPAT: Ifc4x3DecodeCompat = {
     "IFCWALLSTANDARDCASE": "8 PredefinedType: enum IFCWALLTYPEENUM values RETAININGWALL,WAVEWALL not in IFC4 IFCWALLTYPEENUM",
     "IFCWALLTYPE": "9 PredefinedType: enum IFCWALLTYPEENUM values RETAININGWALL,WAVEWALL not in IFC4 IFCWALLTYPEENUM",
     "IFCWORKCONTROL": "abstract in IFC4",
-    "IFCCOUNTMEASURE": "value shape 0:NUMBER vs 0:INTEGER",
-    "IFCPROPERTYSETDEFINITIONSET": "value shape undefined vs undefined"
+    "IFCCOUNTMEASURE": "value shape 0:NUMBER vs 0:INTEGER"
   },
   "translationChecks": {
     "IFCROAD": [],
@@ -1654,6 +1654,7 @@ const DECODE_COMPAT: Ifc4x3DecodeCompat = {
     "IFCEARTHWORKSFILL": [],
     "IFCBEARING": [],
     "IFCSIGNAL": [],
+    "IFCREFERENT": [],
     "IFCBRIDGE": [],
     "IFCRAILWAY": [],
     "IFCMARINEFACILITY": [],
@@ -1675,6 +1676,1465 @@ const DECODE_COMPAT: Ifc4x3DecodeCompat = {
     "IFCFIXEDREFERENCESWEPTAREASOLID": [],
     "IFCSURFACECURVESWEPTAREASOLID": [],
     "IFCPROJECTEDCRS": []
+  },
+  "widenedEnums": {
+    "IFCALARM": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "RAILWAYCROCODILE",
+          "RAILWAYDETONATOR"
+        ]
+      }
+    ],
+    "IFCALARMTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "RAILWAYCROCODILE",
+          "RAILWAYDETONATOR"
+        ]
+      }
+    ],
+    "IFCAPPLIEDVALUE": [
+      {
+        "field": 8,
+        "name": "ArithmeticOperator",
+        "optional": true,
+        "values": [
+          "MODULO"
+        ]
+      }
+    ],
+    "IFCAUDIOVISUALAPPLIANCE": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "COMMUNICATIONTERMINAL",
+          "RECORDINGEQUIPMENT"
+        ]
+      }
+    ],
+    "IFCAUDIOVISUALAPPLIANCETYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "COMMUNICATIONTERMINAL",
+          "RECORDINGEQUIPMENT"
+        ]
+      }
+    ],
+    "IFCBEAM": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "CORNICE",
+          "DIAPHRAGM",
+          "EDGEBEAM",
+          "GIRDER_SEGMENT",
+          "HATSTONE",
+          "PIERCAP"
+        ]
+      }
+    ],
+    "IFCBEAMTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "CORNICE",
+          "DIAPHRAGM",
+          "EDGEBEAM",
+          "GIRDER_SEGMENT",
+          "HATSTONE",
+          "PIERCAP"
+        ]
+      }
+    ],
+    "IFCBUILDINGELEMENTPART": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "APRON",
+          "ARMOURUNIT",
+          "SAFETYCAGE"
+        ]
+      }
+    ],
+    "IFCBUILDINGELEMENTPARTTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "APRON",
+          "ARMOURUNIT",
+          "SAFETYCAGE"
+        ]
+      }
+    ],
+    "IFCCABLECARRIERFITTING": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "CONNECTOR",
+          "JUNCTION",
+          "TRANSITION"
+        ]
+      }
+    ],
+    "IFCCABLECARRIERFITTINGTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "CONNECTOR",
+          "JUNCTION",
+          "TRANSITION"
+        ]
+      }
+    ],
+    "IFCCABLECARRIERSEGMENT": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "CABLEBRACKET",
+          "CATENARYWIRE",
+          "DROPPER"
+        ]
+      }
+    ],
+    "IFCCABLECARRIERSEGMENTTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "CABLEBRACKET",
+          "CATENARYWIRE",
+          "DROPPER"
+        ]
+      }
+    ],
+    "IFCCABLEFITTING": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "FANOUT"
+        ]
+      }
+    ],
+    "IFCCABLEFITTINGTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "FANOUT"
+        ]
+      }
+    ],
+    "IFCCABLESEGMENT": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "CONTACTWIRESEGMENT",
+          "FIBERSEGMENT",
+          "FIBERTUBE",
+          "OPTICALCABLESEGMENT",
+          "STITCHWIRE",
+          "WIREPAIRSEGMENT"
+        ]
+      }
+    ],
+    "IFCCABLESEGMENTTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "CONTACTWIRESEGMENT",
+          "FIBERSEGMENT",
+          "FIBERTUBE",
+          "OPTICALCABLESEGMENT",
+          "STITCHWIRE",
+          "WIREPAIRSEGMENT"
+        ]
+      }
+    ],
+    "IFCCOLUMN": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "PIERSTEM",
+          "PIERSTEM_SEGMENT",
+          "STANDCOLUMN"
+        ]
+      }
+    ],
+    "IFCCOLUMNTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "PIERSTEM",
+          "PIERSTEM_SEGMENT",
+          "STANDCOLUMN"
+        ]
+      }
+    ],
+    "IFCCOMMUNICATIONSAPPLIANCE": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "AUTOMATON",
+          "INTELLIGENTPERIPHERAL",
+          "IPNETWORKEQUIPMENT",
+          "LINESIDEELECTRONICUNIT",
+          "OPTICALLINETERMINAL",
+          "OPTICALNETWORKUNIT",
+          "RADIOBLOCKCENTER",
+          "TELECOMMAND",
+          "TELEPHONYEXCHANGE",
+          "TRANSITIONCOMPONENT",
+          "TRANSPONDER",
+          "TRANSPORTEQUIPMENT"
+        ]
+      }
+    ],
+    "IFCCOMMUNICATIONSAPPLIANCETYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "AUTOMATON",
+          "INTELLIGENTPERIPHERAL",
+          "IPNETWORKEQUIPMENT",
+          "LINESIDEELECTRONICUNIT",
+          "OPTICALLINETERMINAL",
+          "OPTICALNETWORKUNIT",
+          "RADIOBLOCKCENTER",
+          "TELECOMMAND",
+          "TELEPHONYEXCHANGE",
+          "TRANSITIONCOMPONENT",
+          "TRANSPONDER",
+          "TRANSPORTEQUIPMENT"
+        ]
+      }
+    ],
+    "IFCCOSTVALUE": [
+      {
+        "field": 8,
+        "name": "ArithmeticOperator",
+        "optional": true,
+        "values": [
+          "MODULO"
+        ]
+      }
+    ],
+    "IFCCOVERING": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "COPING",
+          "TOPPING"
+        ]
+      }
+    ],
+    "IFCCOVERINGTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "COPING",
+          "TOPPING"
+        ]
+      }
+    ],
+    "IFCDISCRETEACCESSORY": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "BIRDPROTECTION",
+          "CABLEARRANGER",
+          "ELASTIC_CUSHION",
+          "EXPANSION_JOINT_DEVICE",
+          "FILLER",
+          "FLASHING",
+          "INSULATOR",
+          "LOCK",
+          "PANEL_STRENGTHENING",
+          "POINTMACHINEMOUNTINGDEVICE",
+          "POINT_MACHINE_LOCKING_DEVICE",
+          "RAILBRACE",
+          "RAILPAD",
+          "RAIL_LUBRICATION",
+          "RAIL_MECHANICAL_EQUIPMENT",
+          "SLIDINGCHAIR",
+          "SOUNDABSORPTION",
+          "TENSIONINGEQUIPMENT"
+        ]
+      }
+    ],
+    "IFCDISCRETEACCESSORYTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "BIRDPROTECTION",
+          "CABLEARRANGER",
+          "ELASTIC_CUSHION",
+          "EXPANSION_JOINT_DEVICE",
+          "FILLER",
+          "FLASHING",
+          "INSULATOR",
+          "LOCK",
+          "PANEL_STRENGTHENING",
+          "POINTMACHINEMOUNTINGDEVICE",
+          "POINT_MACHINE_LOCKING_DEVICE",
+          "RAILBRACE",
+          "RAILPAD",
+          "RAIL_LUBRICATION",
+          "RAIL_MECHANICAL_EQUIPMENT",
+          "SLIDINGCHAIR",
+          "SOUNDABSORPTION",
+          "TENSIONINGEQUIPMENT"
+        ]
+      }
+    ],
+    "IFCDISTRIBUTIONCIRCUIT": [
+      {
+        "field": 6,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "CATENARY_SYSTEM",
+          "FIXEDTRANSMISSIONNETWORK",
+          "MOBILENETWORK",
+          "MONITORINGSYSTEM",
+          "OPERATIONALTELEPHONYSYSTEM",
+          "OVERHEAD_CONTACTLINE_SYSTEM",
+          "RETURN_CIRCUIT"
+        ]
+      }
+    ],
+    "IFCDISTRIBUTIONPORT": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "WIRELESS"
+        ]
+      },
+      {
+        "field": 9,
+        "name": "SystemType",
+        "optional": true,
+        "values": [
+          "CATENARY_SYSTEM",
+          "FIXEDTRANSMISSIONNETWORK",
+          "MOBILENETWORK",
+          "MONITORINGSYSTEM",
+          "OPERATIONALTELEPHONYSYSTEM",
+          "OVERHEAD_CONTACTLINE_SYSTEM",
+          "RETURN_CIRCUIT"
+        ]
+      }
+    ],
+    "IFCDISTRIBUTIONSYSTEM": [
+      {
+        "field": 6,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "CATENARY_SYSTEM",
+          "FIXEDTRANSMISSIONNETWORK",
+          "MOBILENETWORK",
+          "MONITORINGSYSTEM",
+          "OPERATIONALTELEPHONYSYSTEM",
+          "OVERHEAD_CONTACTLINE_SYSTEM",
+          "RETURN_CIRCUIT"
+        ]
+      }
+    ],
+    "IFCDOOR": [
+      {
+        "field": 10,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "BOOM_BARRIER",
+          "TURNSTILE"
+        ]
+      },
+      {
+        "field": 11,
+        "name": "OperationType",
+        "optional": true,
+        "values": [
+          "DOUBLE_DOOR_LIFTING_VERTICAL",
+          "LIFTING_HORIZONTAL",
+          "LIFTING_VERTICAL_LEFT",
+          "LIFTING_VERTICAL_RIGHT",
+          "REVOLVING_VERTICAL"
+        ]
+      }
+    ],
+    "IFCDOORTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "BOOM_BARRIER",
+          "TURNSTILE"
+        ]
+      },
+      {
+        "field": 10,
+        "name": "OperationType",
+        "optional": false,
+        "values": [
+          "DOUBLE_DOOR_LIFTING_VERTICAL",
+          "LIFTING_HORIZONTAL",
+          "LIFTING_VERTICAL_LEFT",
+          "LIFTING_VERTICAL_RIGHT",
+          "REVOLVING_VERTICAL"
+        ]
+      }
+    ],
+    "IFCELECTRICFLOWSTORAGEDEVICE": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "CAPACITOR",
+          "COMPENSATOR",
+          "INDUCTOR",
+          "RECHARGER"
+        ]
+      }
+    ],
+    "IFCELECTRICFLOWSTORAGEDEVICETYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "CAPACITOR",
+          "COMPENSATOR",
+          "INDUCTOR",
+          "RECHARGER"
+        ]
+      }
+    ],
+    "IFCELEMENTASSEMBLY": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "ABUTMENT",
+          "CROSS_BRACING",
+          "DECK",
+          "DILATATIONPANEL",
+          "ENTRANCEWORKS",
+          "GRID",
+          "MAST",
+          "PIER",
+          "PYLON",
+          "RAIL_MECHANICAL_EQUIPMENT_ASSEMBLY",
+          "SHELTER",
+          "SIGNALASSEMBLY",
+          "SUMPBUSTER",
+          "SUPPORTINGASSEMBLY",
+          "SUSPENSIONASSEMBLY",
+          "TRACKPANEL",
+          "TRACTION_SWITCHING_ASSEMBLY",
+          "TRAFFIC_CALMING_DEVICE",
+          "TURNOUTPANEL"
+        ]
+      }
+    ],
+    "IFCELEMENTASSEMBLYTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "ABUTMENT",
+          "CROSS_BRACING",
+          "DECK",
+          "DILATATIONPANEL",
+          "ENTRANCEWORKS",
+          "GRID",
+          "MAST",
+          "PIER",
+          "PYLON",
+          "RAIL_MECHANICAL_EQUIPMENT_ASSEMBLY",
+          "SHELTER",
+          "SIGNALASSEMBLY",
+          "SUMPBUSTER",
+          "SUPPORTINGASSEMBLY",
+          "SUSPENSIONASSEMBLY",
+          "TRACKPANEL",
+          "TRACTION_SWITCHING_ASSEMBLY",
+          "TRAFFIC_CALMING_DEVICE",
+          "TURNOUTPANEL"
+        ]
+      }
+    ],
+    "IFCFIRESUPPRESSIONTERMINAL": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "FIREMONITOR"
+        ]
+      }
+    ],
+    "IFCFIRESUPPRESSIONTERMINALTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "FIREMONITOR"
+        ]
+      }
+    ],
+    "IFCFLOWINSTRUMENT": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "COMBINED",
+          "VOLTMETER"
+        ]
+      }
+    ],
+    "IFCFLOWINSTRUMENTTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "COMBINED",
+          "VOLTMETER"
+        ]
+      }
+    ],
+    "IFCFURNITURE": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "TECHNICALCABINET"
+        ]
+      }
+    ],
+    "IFCFURNITURETYPE": [
+      {
+        "field": 10,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "TECHNICALCABINET"
+        ]
+      }
+    ],
+    "IFCGEOGRAPHICELEMENT": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "SOIL_BORING_POINT",
+          "VEGETATION"
+        ]
+      }
+    ],
+    "IFCGEOGRAPHICELEMENTTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "SOIL_BORING_POINT",
+          "VEGETATION"
+        ]
+      }
+    ],
+    "IFCHEATEXCHANGER": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "TURNOUTHEATING"
+        ]
+      }
+    ],
+    "IFCHEATEXCHANGERTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "TURNOUTHEATING"
+        ]
+      }
+    ],
+    "IFCMECHANICALFASTENER": [
+      {
+        "field": 10,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "CHAIN",
+          "COUPLER",
+          "RAILFASTENING",
+          "RAILJOINT",
+          "ROPE"
+        ]
+      }
+    ],
+    "IFCMECHANICALFASTENERTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "CHAIN",
+          "COUPLER",
+          "RAILFASTENING",
+          "RAILJOINT",
+          "ROPE"
+        ]
+      }
+    ],
+    "IFCMEMBER": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "ARCH_SEGMENT",
+          "STAY_CABLE",
+          "STIFFENING_RIB",
+          "STRUCTURALCABLE",
+          "SUSPENDER",
+          "SUSPENSION_CABLE",
+          "TIEBAR"
+        ]
+      }
+    ],
+    "IFCMEMBERTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "ARCH_SEGMENT",
+          "STAY_CABLE",
+          "STIFFENING_RIB",
+          "STRUCTURALCABLE",
+          "SUSPENDER",
+          "SUSPENSION_CABLE",
+          "TIEBAR"
+        ]
+      }
+    ],
+    "IFCPLATE": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "BASE_PLATE",
+          "COVER_PLATE",
+          "FLANGE_PLATE",
+          "GUSSET_PLATE",
+          "SPLICE_PLATE",
+          "STIFFENER_PLATE",
+          "WEB_PLATE"
+        ]
+      }
+    ],
+    "IFCPLATETYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "BASE_PLATE",
+          "COVER_PLATE",
+          "FLANGE_PLATE",
+          "GUSSET_PLATE",
+          "SPLICE_PLATE",
+          "STIFFENER_PLATE",
+          "WEB_PLATE"
+        ]
+      }
+    ],
+    "IFCPROJECTIONELEMENT": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "BLISTER",
+          "DEVIATOR"
+        ]
+      }
+    ],
+    "IFCPROPERTYSETTEMPLATE": [
+      {
+        "field": 4,
+        "name": "TemplateType",
+        "optional": true,
+        "values": [
+          "PSET_MATERIALDRIVEN",
+          "PSET_PROFILEDRIVEN"
+        ]
+      }
+    ],
+    "IFCPROTECTIVEDEVICE": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "ANTI_ARCING_DEVICE",
+          "SPARKGAP",
+          "VOLTAGELIMITER"
+        ]
+      }
+    ],
+    "IFCPROTECTIVEDEVICETYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "ANTI_ARCING_DEVICE",
+          "SPARKGAP",
+          "VOLTAGELIMITER"
+        ]
+      }
+    ],
+    "IFCRAILING": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "FENCE"
+        ]
+      }
+    ],
+    "IFCRAILINGTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "FENCE"
+        ]
+      }
+    ],
+    "IFCREINFORCINGBAR": [
+      {
+        "field": 12,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "SPACEBAR"
+        ]
+      }
+    ],
+    "IFCREINFORCINGBARTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "SPACEBAR"
+        ]
+      }
+    ],
+    "IFCSENSOR": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "EARTHQUAKESENSOR",
+          "FOREIGNOBJECTDETECTIONSENSOR",
+          "OBSTACLESENSOR",
+          "RAINSENSOR",
+          "SNOWDEPTHSENSOR",
+          "TRAINSENSOR",
+          "TURNOUTCLOSURESENSOR",
+          "WHEELSENSOR"
+        ]
+      }
+    ],
+    "IFCSENSORTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "EARTHQUAKESENSOR",
+          "FOREIGNOBJECTDETECTIONSENSOR",
+          "OBSTACLESENSOR",
+          "RAINSENSOR",
+          "SNOWDEPTHSENSOR",
+          "TRAINSENSOR",
+          "TURNOUTCLOSURESENSOR",
+          "WHEELSENSOR"
+        ]
+      }
+    ],
+    "IFCSIMPLEPROPERTYTEMPLATE": [
+      {
+        "field": 4,
+        "name": "TemplateType",
+        "optional": true,
+        "values": [
+          "Q_NUMBER"
+        ]
+      }
+    ],
+    "IFCSLAB": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "APPROACH_SLAB",
+          "PAVING",
+          "SIDEWALK",
+          "TRACKSLAB",
+          "WEARING"
+        ]
+      }
+    ],
+    "IFCSLABTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "APPROACH_SLAB",
+          "PAVING",
+          "SIDEWALK",
+          "TRACKSLAB",
+          "WEARING"
+        ]
+      }
+    ],
+    "IFCSPACE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "BERTH"
+        ]
+      }
+    ],
+    "IFCSPACETYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "BERTH"
+        ]
+      }
+    ],
+    "IFCSPATIALZONE": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "INTERFERENCE",
+          "RESERVATION"
+        ]
+      }
+    ],
+    "IFCSPATIALZONETYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "INTERFERENCE",
+          "RESERVATION"
+        ]
+      }
+    ],
+    "IFCSTAIR": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "LADDER"
+        ]
+      }
+    ],
+    "IFCSTAIRTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "LADDER"
+        ]
+      }
+    ],
+    "IFCSURFACEFEATURE": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "DEFECT",
+          "HATCHMARKING",
+          "LINEMARKING",
+          "NONSKIDSURFACING",
+          "PAVEMENTSURFACEMARKING",
+          "RUMBLESTRIP",
+          "SYMBOLMARKING",
+          "TRANSVERSERUMBLESTRIP"
+        ]
+      }
+    ],
+    "IFCSURFACESTYLERENDERING": [
+      {
+        "field": 8,
+        "name": "ReflectanceMethod",
+        "optional": false,
+        "values": [
+          "PHYSICAL"
+        ]
+      }
+    ],
+    "IFCSWITCHINGDEVICE": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "RELAY",
+          "START_AND_STOP_EQUIPMENT"
+        ]
+      }
+    ],
+    "IFCSWITCHINGDEVICETYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "RELAY",
+          "START_AND_STOP_EQUIPMENT"
+        ]
+      }
+    ],
+    "IFCSYSTEMFURNITUREELEMENT": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "SUBRACK"
+        ]
+      }
+    ],
+    "IFCSYSTEMFURNITUREELEMENTTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "SUBRACK"
+        ]
+      }
+    ],
+    "IFCTANK": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "OILRETENTIONTRAY"
+        ]
+      }
+    ],
+    "IFCTANKTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "OILRETENTIONTRAY"
+        ]
+      }
+    ],
+    "IFCTASK": [
+      {
+        "field": 12,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "ADJUSTMENT",
+          "CALIBRATION",
+          "EMERGENCY",
+          "INSPECTION",
+          "SAFETY",
+          "SHUTDOWN",
+          "STARTUP",
+          "TESTING",
+          "TROUBLESHOOTING"
+        ]
+      }
+    ],
+    "IFCTASKTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "ADJUSTMENT",
+          "CALIBRATION",
+          "EMERGENCY",
+          "INSPECTION",
+          "SAFETY",
+          "SHUTDOWN",
+          "STARTUP",
+          "TESTING",
+          "TROUBLESHOOTING"
+        ]
+      }
+    ],
+    "IFCTRANSFORMER": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "CHOPPER",
+          "COMBINED"
+        ]
+      }
+    ],
+    "IFCTRANSFORMERTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "CHOPPER",
+          "COMBINED"
+        ]
+      }
+    ],
+    "IFCTRANSPORTELEMENT": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "HAULINGGEAR"
+        ]
+      }
+    ],
+    "IFCTRANSPORTELEMENTTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "HAULINGGEAR"
+        ]
+      }
+    ],
+    "IFCUNITARYCONTROLELEMENT": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "BASESTATIONCONTROLLER",
+          "COMBINED"
+        ]
+      }
+    ],
+    "IFCUNITARYCONTROLELEMENTTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "BASESTATIONCONTROLLER",
+          "COMBINED"
+        ]
+      }
+    ],
+    "IFCVIBRATIONISOLATOR": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "BASE"
+        ]
+      }
+    ],
+    "IFCVIBRATIONISOLATORTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "BASE"
+        ]
+      }
+    ],
+    "IFCWALL": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "RETAININGWALL",
+          "WAVEWALL"
+        ]
+      }
+    ],
+    "IFCWALLSTANDARDCASE": [
+      {
+        "field": 8,
+        "name": "PredefinedType",
+        "optional": true,
+        "values": [
+          "RETAININGWALL",
+          "WAVEWALL"
+        ]
+      }
+    ],
+    "IFCWALLTYPE": [
+      {
+        "field": 9,
+        "name": "PredefinedType",
+        "optional": false,
+        "values": [
+          "RETAININGWALL",
+          "WAVEWALL"
+        ]
+      }
+    ]
+  },
+  "foreignLayouts": {
+    "IFCALIGNMENT": {
+      "typeCode": 325726236,
+      "attributes": [
+        "GlobalId",
+        "OwnerHistory",
+        "Name",
+        "Description",
+        "ObjectType",
+        "ObjectPlacement",
+        "Representation",
+        "PredefinedType"
+      ]
+    },
+    "IFCALIGNMENTCANT": {
+      "typeCode": 4266260250,
+      "attributes": [
+        "GlobalId",
+        "OwnerHistory",
+        "Name",
+        "Description",
+        "ObjectType",
+        "ObjectPlacement",
+        "Representation",
+        "RailHeadDistance"
+      ]
+    },
+    "IFCALIGNMENTCANTSEGMENT": {
+      "typeCode": 3752311538,
+      "attributes": [
+        "StartTag",
+        "EndTag",
+        "StartDistAlong",
+        "HorizontalLength",
+        "StartCantLeft",
+        "EndCantLeft",
+        "StartCantRight",
+        "EndCantRight",
+        "PredefinedType"
+      ]
+    },
+    "IFCALIGNMENTHORIZONTAL": {
+      "typeCode": 1545765605,
+      "attributes": [
+        "GlobalId",
+        "OwnerHistory",
+        "Name",
+        "Description",
+        "ObjectType",
+        "ObjectPlacement",
+        "Representation"
+      ]
+    },
+    "IFCALIGNMENTHORIZONTALSEGMENT": {
+      "typeCode": 536804194,
+      "attributes": [
+        "StartTag",
+        "EndTag",
+        "StartPoint",
+        "StartDirection",
+        "StartRadiusOfCurvature",
+        "EndRadiusOfCurvature",
+        "SegmentLength",
+        "GravityCenterLineHeight",
+        "PredefinedType"
+      ]
+    },
+    "IFCALIGNMENTSEGMENT": {
+      "typeCode": 317615605,
+      "attributes": [
+        "GlobalId",
+        "OwnerHistory",
+        "Name",
+        "Description",
+        "ObjectType",
+        "ObjectPlacement",
+        "Representation",
+        "DesignParameters"
+      ]
+    },
+    "IFCALIGNMENTVERTICAL": {
+      "typeCode": 1662888072,
+      "attributes": [
+        "GlobalId",
+        "OwnerHistory",
+        "Name",
+        "Description",
+        "ObjectType",
+        "ObjectPlacement",
+        "Representation"
+      ]
+    },
+    "IFCALIGNMENTVERTICALSEGMENT": {
+      "typeCode": 3633395639,
+      "attributes": [
+        "StartTag",
+        "EndTag",
+        "StartDistAlong",
+        "HorizontalLength",
+        "StartHeight",
+        "StartGradient",
+        "EndGradient",
+        "RadiusOfCurvature",
+        "PredefinedType"
+      ]
+    },
+    "IFCAXIS2PLACEMENTLINEAR": {
+      "typeCode": 3425423356,
+      "attributes": [
+        "Location",
+        "Axis",
+        "RefDirection"
+      ]
+    },
+    "IFCCLOTHOID": {
+      "typeCode": 3497074424,
+      "attributes": [
+        "Position",
+        "ClothoidConstant"
+      ]
+    },
+    "IFCCOSINESPIRAL": {
+      "typeCode": 2000195564,
+      "attributes": [
+        "Position",
+        "CosineTerm",
+        "ConstantTerm"
+      ]
+    },
+    "IFCCURVESEGMENT": {
+      "typeCode": 4212018352,
+      "attributes": [
+        "Transition",
+        "Placement",
+        "SegmentStart",
+        "SegmentLength",
+        "ParentCurve"
+      ]
+    },
+    "IFCGRADIENTCURVE": {
+      "typeCode": 2898700619,
+      "attributes": [
+        "Segments",
+        "SelfIntersect",
+        "BaseCurve",
+        "EndPoint"
+      ]
+    },
+    "IFCLINEARPLACEMENT": {
+      "typeCode": 388784114,
+      "attributes": [
+        "PlacementRelTo",
+        "RelativePlacement",
+        "CartesianPosition"
+      ]
+    },
+    "IFCPOINTBYDISTANCEEXPRESSION": {
+      "typeCode": 2165702409,
+      "attributes": [
+        "DistanceAlong",
+        "OffsetLateral",
+        "OffsetVertical",
+        "OffsetLongitudinal",
+        "BasisCurve"
+      ]
+    },
+    "IFCPOLYNOMIALCURVE": {
+      "typeCode": 3381221214,
+      "attributes": [
+        "Position",
+        "CoefficientsX",
+        "CoefficientsY",
+        "CoefficientsZ"
+      ]
+    },
+    "IFCRELADHERESTOELEMENT": {
+      "typeCode": 3818125796,
+      "attributes": [
+        "GlobalId",
+        "OwnerHistory",
+        "Name",
+        "Description",
+        "RelatingElement",
+        "RelatedSurfaceFeatures"
+      ]
+    },
+    "IFCRELPOSITIONS": {
+      "typeCode": 1441486842,
+      "attributes": [
+        "GlobalId",
+        "OwnerHistory",
+        "Name",
+        "Description",
+        "RelatingPositioningElement",
+        "RelatedProducts"
+      ]
+    },
+    "IFCSECONDORDERPOLYNOMIALSPIRAL": {
+      "typeCode": 3649235739,
+      "attributes": [
+        "Position",
+        "QuadraticTerm",
+        "LinearTerm",
+        "ConstantTerm"
+      ]
+    },
+    "IFCSECTIONEDSOLIDHORIZONTAL": {
+      "typeCode": 1290935644,
+      "attributes": [
+        "Directrix",
+        "CrossSections",
+        "CrossSectionPositions"
+      ]
+    },
+    "IFCSEGMENTEDREFERENCECURVE": {
+      "typeCode": 544395925,
+      "attributes": [
+        "Segments",
+        "SelfIntersect",
+        "BaseCurve",
+        "EndPoint"
+      ]
+    },
+    "IFCSEVENTHORDERPOLYNOMIALSPIRAL": {
+      "typeCode": 1027922057,
+      "attributes": [
+        "Position",
+        "SepticTerm",
+        "SexticTerm",
+        "QuinticTerm",
+        "QuarticTerm",
+        "CubicTerm",
+        "QuadraticTerm",
+        "LinearTerm",
+        "ConstantTerm"
+      ]
+    },
+    "IFCSINESPIRAL": {
+      "typeCode": 42703149,
+      "attributes": [
+        "Position",
+        "SineTerm",
+        "LinearTerm",
+        "ConstantTerm"
+      ]
+    },
+    "IFCTHIRDORDERPOLYNOMIALSPIRAL": {
+      "typeCode": 782932809,
+      "attributes": [
+        "Position",
+        "CubicTerm",
+        "QuadraticTerm",
+        "LinearTerm",
+        "ConstantTerm"
+      ]
+    }
   }
 }
 

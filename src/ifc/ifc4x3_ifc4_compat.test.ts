@@ -151,8 +151,22 @@ describe( 'IFC4X3 eligibility for the IFC4-compatible route', () => {
 
   test( 'a shared keyword whose ADD2 layout IFC4 cannot decode refuses the file', () => {
 
-    expect( refusal( ifc4x3( "#1=IFCWALL('0fixt0000000000000001x',$,$,$,$,$,$,$,$);\n" ) ) )
-        .toEqual( [ expect.stringMatching( /^IFCWALL does not decode identically under IFC4/ ) ] )
+    // ADD2 adds PredefinedType at 8 (IFC4: 8 explicit attributes).
+    expect( refusal( ifc4x3(
+        "#1=IFCVIRTUALELEMENT('0fixt0000000000000001x',$,$,$,$,$,$,$,$);\n" ) ) )
+        .toEqual( [ expect.stringMatching( /^IFCVIRTUALELEMENT does not decode identically under IFC4/ ) ] )
+  } )
+
+  test( 'a shared keyword ADD2 differs from IFC4 in only by widened enumerations ' +
+      'is admitted, and only an ADD2-only value is masked (conway#878)', () => {
+
+    const index = compat( ifc4x3(
+        "#1=IFCWALL('0fixt0000000000000001x',$,$,$,$,$,$,$,$);\n" +
+        "#2=IFCWALL('0fixt0000000000000002x',$,$,$,$,$,$,$,.SOLIDWALL.);\n" +
+        "#3=IFCWALL('0fixt0000000000000003x',$,$,$,$,$,$,$,.RETAININGWALL.);\n" ) )
+
+    expect( [ ...index.maskedFields ] ).toEqual( [ [ 3, [ 8 ] ] ] )
+    expect( index.fieldMasks.size ).toBe( 0 )
   } )
 
   test( 'an IFC4-only keyword not on the allowlist refuses the file', () => {
@@ -310,35 +324,34 @@ describe( 'translated records are masked on every typed read', () => {
     const model = strict( routedModel( bytes ) )
     let masked = 0
 
-    // Distinct targets: IFCPAVEMENT and IFCKERB share one (with one prefix).
-    const byTarget = new Map( Object.entries( IFC4X3_TO_IFC4_TRANSLATIONS )
-        .map( ( [ source, translation ] ) => [ translation.target, [ source, translation ] as const ] ) )
+    // Each record against its own source keyword's translation: one target
+    // can have several sources with different prefixes (IFCPAVEMENT and
+    // IFCKERB decode 8 of IfcBuildingElementProxy's attributes, IFCREFERENT
+    // 7).
+    const text = new TextDecoder().decode( bytes )
 
-    for ( const [ source, translation ] of byTarget.values() ) {
+    for ( const expressID of [ 30, 37, 100, 200, 300 ] ) {
 
+      const source = new RegExp( `^#${expressID}=(\\w+)\\(`, 'm' ).exec( text )![ 1 ]
+      const translation = IFC4X3_TO_IFC4_TRANSLATIONS[ source ]
       const names = explicitAttributes( translation.target )
 
       expect( names ).toHaveLength( translation.targetExplicitCount )
 
-      for ( const expressID of [ 30, 37, 100, 200, 300 ] ) {
+      const entity = model.getElementByExpressID( expressID ) as unknown as
+        Record< string, unknown >
 
-        const entity = model.getElementByExpressID( expressID ) as unknown as
-          Record< string, unknown >
+      expect( entity.constructor.name.toUpperCase() ).toBe( translation.target )
 
-        if ( entity.constructor.name.toUpperCase() !== translation.target ) {
-          continue
+      names.forEach( ( name, index ) => {
+
+        const value = entity[ name ]
+
+        if ( index >= translation.decodedPrefix ) {
+          expect( [ source, expressID, name, value ] ).toEqual( [ source, expressID, name, null ] )
+          ++masked
         }
-
-        names.forEach( ( name, index ) => {
-
-          const value = entity[ name ]
-
-          if ( index >= translation.decodedPrefix ) {
-            expect( [ source, expressID, name, value ] ).toEqual( [ source, expressID, name, null ] )
-            ++masked
-          }
-        } )
-      }
+      } )
     }
 
     // IfcBuilding 3 + IfcBuildingStorey 1 + IfcBuildingElementProxy 1 x 3.

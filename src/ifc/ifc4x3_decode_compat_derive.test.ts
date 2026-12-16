@@ -1,3 +1,4 @@
+/* eslint-disable no-magic-numbers */
 // The IFC4-under-IFC4X3 decode-compatibility table is a generated,
 // committed artifact (ifc4x3_ifc4_compat_gen/decode_compat.gen.ts). This
 // file keeps it honest in three ways:
@@ -15,9 +16,13 @@ import { describe, expect, test } from '@jest/globals'
 
 import ParsingBuffer from '../parsing/parsing_buffer'
 import { ParseResult } from '../step/parsing/step_parser'
-import { deriveIfc4x3DecodeCompat } from './ifc4x3_decode_compat_derive'
+import { deriveIfc4x3DecodeCompat, webIfcTypeCode } from './ifc4x3_decode_compat_derive'
 import DECODE_COMPAT from './ifc4x3_ifc4_compat_gen/decode_compat.gen'
-import { IFC4X3_SHARED_OVERRIDES, IFC4X3_TO_IFC4_TRANSLATIONS } from './ifc4x3_ifc4_translation'
+import {
+  IFC4X3_FOREIGN_KEYWORDS,
+  IFC4X3_SHARED_OVERRIDES,
+  IFC4X3_TO_IFC4_TRANSLATIONS,
+} from './ifc4x3_ifc4_translation'
 import { IfcAxis2Placement3D, IfcLocalPlacement, IfcPropertySingleValue } from './ifc4_gen'
 import IfcStepParser from './ifc_step_parser'
 
@@ -32,7 +37,8 @@ describe( 'IFC4X3 -> IFC4 decode-compatibility table', () => {
       fs.readFileSync( IFC4_EXPRESS, 'utf8' ),
       fs.readFileSync( ADD2_EXPRESS, 'utf8' ),
       IFC4X3_TO_IFC4_TRANSLATIONS,
-      IFC4X3_SHARED_OVERRIDES )
+      IFC4X3_SHARED_OVERRIDES,
+      IFC4X3_FOREIGN_KEYWORDS )
 
   test( 'the committed table equals a fresh derivation from the EXPRESS ' +
       'schemas (regenerate with `yarn code-gen-ifc4x3-compat`)', () => {
@@ -87,6 +93,57 @@ describe( 'IFC4X3 -> IFC4 decode-compatibility table', () => {
       expect.stringMatching( /^parameter value 5 FixedReference/ ),
     ] )
     expect( checks.IFCEXTRUDEDAREASOLID ).toEqual( [ expect.stringMatching( /lifts nothing/ ) ] )
+  } )
+
+  test( '(e) an enumeration ADD2 widens is admitted per record, with the ' +
+      'ADD2-only values listed (conway#878)', () => {
+
+    expect( DECODE_COMPAT.widenedEnums.IFCBEAM ).toEqual( [ {
+      field: 8,
+      name: 'PredefinedType',
+      optional: true,
+      values: expect.arrayContaining( [ 'PIERCAP', 'CORNICE', 'DIAPHRAGM', 'GIRDER_SEGMENT' ] ),
+    } ] )
+    expect( DECODE_COMPAT.widenedEnums.IFCBEAM[ 0 ].values ).not.toContain( 'BEAM' )
+
+    // Required in IFC4: an ADD2-only value reads as a typed-getter throw.
+    expect( DECODE_COMPAT.widenedEnums.IFCSURFACESTYLERENDERING ).toEqual( [
+      { field: 8, name: 'ReflectanceMethod', optional: false, values: [ 'PHYSICAL' ] },
+    ] )
+
+    // Two widened fields on one record.
+    expect( DECODE_COMPAT.widenedEnums.IFCDOOR.map( ( field ) => field.field ) )
+        .toEqual( [ 10, 11 ] )
+
+    // Still refused by the keyword-level rule: only the per-record check
+    // admits it.
+    for ( const keyword of Object.keys( DECODE_COMPAT.widenedEnums ) ) {
+      expect( DECODE_COMPAT.incompatible[ keyword ] ).toBeDefined()
+    }
+
+    // A keyword that differs in more than its enumerations is not admitted.
+    expect( DECODE_COMPAT.widenedEnums.IFCANNOTATION ).toBeUndefined()
+  } )
+
+  test( 'a defined type whose value is an aggregate of entities is compared ' +
+      'as one attribute (conway#765)', () => {
+
+    expect( DECODE_COMPAT.compatible ).toContain( 'IFCPROPERTYSETDEFINITIONSET' )
+    expect( DECODE_COMPAT.incompatible.IFCPROPERTYSETDEFINITIONSET ).toBeUndefined()
+  } )
+
+  test( 'foreign records carry their ADD2 layout and web-ifc type code', () => {
+
+    expect( webIfcTypeCode( 'IFCWALL' ) ).toBe( 2391406946 )
+    expect( DECODE_COMPAT.foreignLayouts.IFCALIGNMENT ).toEqual( {
+      typeCode: 325726236,
+      attributes: [
+        'GlobalId', 'OwnerHistory', 'Name', 'Description', 'ObjectType',
+        'ObjectPlacement', 'Representation', 'PredefinedType',
+      ],
+    } )
+    expect( Object.keys( DECODE_COMPAT.foreignLayouts ).sort() )
+        .toEqual( [ ...IFC4X3_FOREIGN_KEYWORDS ].sort() )
   } )
 
   test( 'each rule fires on the case it was written for', () => {

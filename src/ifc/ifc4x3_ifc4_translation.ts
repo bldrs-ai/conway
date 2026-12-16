@@ -109,6 +109,15 @@ export const IFC4X3_TO_IFC4_TRANSLATIONS: Readonly<Record<string, Ifc4x3Translat
   // those two would stop decoding identically.
   IFCSIGNAL: { target: 'IFCFLOWTERMINAL', decodedPrefix: 8, targetExplicitCount: 8 },
 
+  // IfcReferent (ADD2: IfcProduct's 7, then an OPTIONAL PredefinedType) is
+  // a positioning element: a station or reference marker along an
+  // alignment, usually with a Body of its own (bSI's
+  // linear-placement-of-signal sample has 23, web-ifc's Viadotto Acerno 89,
+  // and web-ifc draws them). It translates on IfcProduct's prefix (7) to a
+  // proxy, so its body is drawn where its IfcLinearPlacement puts it. The
+  // proxy's Tag and PredefinedType are masked and read as absent.
+  IFCREFERENT: { target: 'IFCBUILDINGELEMENTPROXY', decodedPrefix: 7, targetExplicitCount: 9 },
+
   // ifc-111: the other facilities and their parts, on the spatial-pair
   // rule (prefix 9, IfcSpatialStructureElement's layout). ADD2 IfcRoadPart,
   // IfcBridgePart and IfcRailwayPart are IfcFacilityPart subtypes, so the
@@ -173,7 +182,6 @@ export const IFC4X3_FOREIGN_KEYWORDS: ReadonlySet<string> = new Set( [
   'IFCALIGNMENTHORIZONTALSEGMENT',
   'IFCALIGNMENTVERTICALSEGMENT',
   'IFCALIGNMENTCANTSEGMENT',
-  'IFCREFERENT',
   'IFCRELPOSITIONS',
   'IFCRELADHERESTOELEMENT',
 
