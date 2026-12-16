@@ -25,6 +25,7 @@
 
 import { Point2, signedArea2, triangulatePolygon } from '../polygon_triangulation'
 import {
+  CantedCurve,
   LinearReferenceCurve,
   SpatialFrame,
   cross,
@@ -85,6 +86,18 @@ const PARALLEL_EPSILON = 1e-9
 /** Points closer than this are one point (a repeated closing point). */
 const POINT_EPSILON = 1e-12
 
+/**
+ * Largest gap between a canted curve's deviating elevation and the straight
+ * ramp between two samples, metres. The elevation is centimetres over tens
+ * of metres, so the angular test never sees it curve; 1 mm takes a 0.1 m
+ * cosine transition over 100 m in about eight steps.
+ */
+const CANT_ELEVATION_TOLERANCE = 1e-3
+
+/** Fractions of a span at which the elevation is held to its ramp. */
+// eslint-disable-next-line no-magic-numbers
+const ELEVATION_PROBES = [ 0.25, 0.5, 0.75 ]
+
 /** Bisection depth cap per span, so a bad curve can't sample without bound. */
 const MAX_SAMPLE_DEPTH = 16
 
@@ -102,8 +115,9 @@ function angleBetween( a: readonly number[], b: readonly number[] ): number {
 /**
  * Distances along at which to sample `curve` between `start` and `end` so
  * that the tangent, and `up`, turn at most `angularTolerance` between
- * neighbours. The
- * curve's own breakpoints and `extra` are always included.
+ * neighbours, and a canted curve's deviating elevation stays within 1 mm of
+ * a straight ramp between them. The curve's own breakpoints and `extra` are
+ * always included.
  *
  * @param curve The curve.
  * @param start First distance.
@@ -134,6 +148,21 @@ export function sampleDistances(
 
   const samples: number[] = distinct.length > 0 ? [ distinct[ 0 ] ] : []
 
+  // A canted curve's deviating elevation moves the point along `up` without
+  // turning the tangent: held to a chord tolerance of its own.
+  const canted = curve instanceof CantedCurve ? curve : void 0
+  const elevationIsStraight = ( a: number, mid: number, b: number ): boolean => {
+    if ( canted === void 0 ) {
+      return true
+    }
+    const [ ea, eb ] = [ canted.cantAt( a )[ 0 ], canted.cantAt( b )[ 0 ] ]
+    // Quarters as well as the middle: a cosine transition is symmetric about
+    // its middle, where it meets the ramp exactly.
+    return ELEVATION_PROBES.every( ( t ) => Math.abs(
+        canted.cantAt( a + ( ( mid - a ) * 2 * t ) )[ 0 ] - ( ea + ( ( eb - ea ) * t ) ) ) <=
+        CANT_ELEVATION_TOLERANCE )
+  }
+
   const refine = ( a: number, ta: SpatialFrame, b: number, tb: SpatialFrame, depth: number ) => {
 
     const mid = ( a + b ) / 2
@@ -146,7 +175,8 @@ export function sampleDistances(
       ( angleBetween( ta.tangent, tm.tangent ) <= angularTolerance &&
         angleBetween( tm.tangent, tb.tangent ) <= angularTolerance &&
         angleBetween( ta.up, tm.up ) <= angularTolerance &&
-        angleBetween( tm.up, tb.up ) <= angularTolerance ) ) {
+        angleBetween( tm.up, tb.up ) <= angularTolerance &&
+        elevationIsStraight( a, mid, b ) ) ) {
       return
     }
 
