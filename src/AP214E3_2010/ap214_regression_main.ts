@@ -17,6 +17,10 @@ import {
   settleAndSampleMemoryForPerf,
 } from '../core/retained_memory'
 import Logger from '../logging/logger'
+import {
+  RegressionCaptureState,
+  memoizationCaptureName,
+} from '../core/regression_capture_state'
 import Environment from '../utilities/environment'
 import { ExtractResult } from '../core/shared_constants'
 import { CanonicalMeshType } from '../core/canonical_mesh'
@@ -67,11 +71,10 @@ const UNMEASURED = 'N/A'
  *
  * Distinct from the IFC child's for a reason that is easy to miss: the two
  * run as separate processes and `RegressionCaptureState.memoization` is a
- * process-global, so the IFC child's `FULL` — which keeps CSG temporaries in
- * the map `calculateGeometrySize()` sums — does not apply here. A mixed
- * IFC/STEP corpus therefore aggregates two capture modes into one
- * `geometryMemoryMb` column, which is precisely what this column exists to
- * disclose.
+ * process-global, so `CONWAY_REGRESSION_CAPTURE=full` — which the IFC child
+ * honours, keeping CSG temporaries in the map `calculateGeometrySize()` sums
+ * — does not apply here. This child is always OPTIMAL and its rows say so in
+ * the `capture` column (conway#874).
  */
 const PERF_WRITER = 'ap214-regression'
 
@@ -199,12 +202,13 @@ async function writePerfCsvIfRequested(
   const fileName = csvSafeString( path.basename( stepFile ) )
 
   const header =
-    'file,status,writer,parseTimeMs,geometryTimeMs,totalTimeMs,' +
+    'file,status,writer,capture,parseTimeMs,geometryTimeMs,totalTimeMs,' +
     'parsePlusGeometryMs,geometryMemoryMb,' +
     'peakWasmHeapMb,rssMb,peakRssMb,heapUsedMb,heapTotalMb,externalMb,' +
     'arrayBuffersMb,retainedRssMb,retainedHeapUsedMb,retainedExternalMb\n'
   const row =
-    `${fileName},${status},${PERF_WRITER},${parseTimeMs},${geometryTimeMs},` +
+    `${fileName},${status},${PERF_WRITER},` +
+    `${memoizationCaptureName( RegressionCaptureState.memoization )},${parseTimeMs},${geometryTimeMs},` +
     `${totalTimeMs},${parsePlusGeometryMs},` +
     `${geometryMemoryMb},${peakWasmHeapMb},${rssMb},${peakRssMb},` +
     `${heapUsedMb},${heapTotalMb},${externalMb},${arrayBuffersMb},` +

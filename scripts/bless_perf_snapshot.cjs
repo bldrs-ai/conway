@@ -19,13 +19,13 @@
  * TWO COLUMN SETS ARE IN PLAY, and they are not the same file:
  *
  *   perf.csv (input, written by src/ifc/ifc_regression_main.ts)
- *     file,status,writer,parseTimeMs,geometryTimeMs,totalTimeMs,
+ *     file,status,writer,capture,parseTimeMs,geometryTimeMs,totalTimeMs,
  *     parsePlusGeometryMs,geometryMemoryMb,
  *     peakWasmHeapMb,rssMb,peakRssMb,heapUsedMb,heapTotalMb,externalMb,
  *     arrayBuffersMb,retainedRssMb,retainedHeapUsedMb,retainedExternalMb
  *
  *   performance-detail.csv (output, the committed convention)
- *     timestamp,loadStatus,writer,uname,engine,filename,schemaVersion,
+ *     timestamp,loadStatus,writer,capture,uname,engine,filename,schemaVersion,
  *     parseTimeMs,geometryTimeMs,totalTimeMs,parsePlusGeometryMs,
  *     geometryMemoryMb,peakWasmHeapMb,rssMb,
  *     peakRssMb,heapUsedMb,heapTotalMb,externalMb,arrayBuffersMb,
@@ -43,12 +43,20 @@
  * not decoration: `geometryMemoryMb` and the three retention columns mean
  * different things per pipeline, so a delta that joins a CLI-produced
  * snapshot against a regression-produced one reports a ~30% geometry-memory
- * change that is pure methodology (MB-Khaya 16.8 vs 22.3 MB — the IFC
- * regression child runs at FULL memoization capture and keeps CSG
- * temporaries in the map `calculateGeometrySize()` sums). Rows written here
- * carry whatever the child reported; rows from an older snapshot have no
- * `writer` at all, and gen_delta_csv.cjs treats an unknown writer as
- * comparable rather than refusing every historical delta.
+ * change that is pure methodology. Rows written here carry whatever the
+ * child reported; rows from an older snapshot have no `writer` at all, and
+ * gen_delta_csv.cjs treats an unknown writer as comparable rather than
+ * refusing every historical delta.
+ *
+ * WHICH CAPTURE MODE (conway#874). `capture` is
+ * `RegressionCaptureState.memoization` for the row, `optimal` or `full`.
+ * Until #874 the IFC regression child always ran at FULL, which keeps CSG
+ * temporaries in the map `calculateGeometrySize()` sums (MB-Khaya 22.3 vs
+ * 16.8 MB) and turns off #871's per-product release, so every memory column
+ * of a FULL row overstates what a user's load holds on a boolean-heavy
+ * model. The child now runs OPTIMAL unless `CONWAY_REGRESSION_CAPTURE=full`
+ * says otherwise. Rows from an older snapshot carry no `capture`;
+ * gen_delta_csv.cjs reads those as their writer's historical mode.
  *
  * TOTAL IS A WALL CLOCK (conway#562). `totalTimeMs` used to be
  * `parseTimeMs + geometryTimeMs` by construction on the regression children
@@ -122,7 +130,7 @@ const { generateDeltaCSV } = require('./gen_delta_csv.cjs');
 const { versionCompare } = require('./version_order.cjs');
 
 const DETAIL_COLUMNS = [
-  'timestamp', 'loadStatus', 'writer', 'uname', 'engine', 'filename',
+  'timestamp', 'loadStatus', 'writer', 'capture', 'uname', 'engine', 'filename',
   'schemaVersion',
   'parseTimeMs', 'geometryTimeMs', 'totalTimeMs', 'parsePlusGeometryMs',
   'geometryMemoryMb',
@@ -131,7 +139,7 @@ const DETAIL_COLUMNS = [
   'retainedExternalMb', 'preprocessorVersion', 'originatingSystem',
 ];
 
-/** Columns perf.csv does not measure; written as N/A to keep the 22-column shape. */
+/** Columns perf.csv does not measure; written as N/A to keep a fixed column shape. */
 const UNMEASURED = 'N/A';
 
 /**
@@ -178,6 +186,11 @@ function writeDetailCsv(rows, outPath, engine, timestamp) {
       // rather than hard-coded here: this script blesses whatever the batch
       // aggregated, and a mixed IFC/STEP corpus carries two writers.
       row.writer || UNMEASURED,
+      // Absent from every perf.csv written before conway#874, where the IFC
+      // child was always FULL. Not filled in from the writer here: a guess
+      // and a statement should stay distinguishable, and gen_delta_csv.cjs
+      // makes the same inference only where it has to.
+      row.capture || UNMEASURED,
       os.arch(),
       engine,
       // The committed snapshots URL-encode the filename, and the delta joins
@@ -353,6 +366,10 @@ function removeStaleDeltas(outDir, version) {
  *   figure, i.e. rows whose child had `--expose-gc` to settle with. Reported
  *   on the snapshot's own face so a directory full of `N/A` retention says
  *   why without anyone having to find this script.
+ * @param {Object<string, number>} [info.captureCounts] Rows per `capture`
+ *   value (`optimal`, `full`, or `N/A` for a row that states none), so the
+ *   snapshot says on its face which memoization mode its numbers come from
+ *   (conway#874).
  * @param {string} info.deltaName Delta filename, or '' when none was produced.
  * @param {string} info.previousName Previous snapshot directory, or ''.
  * @return {string} README body.
@@ -390,6 +407,8 @@ Steady per-model load timings captured by the \`rebless\` job of conway's
 \`rc-regression\` workflow, over the full corpus at \`--concurrency 1\`.
 
 ${info.modelCount} models measured. ${deltaLine}
+
+${renderCaptureLine(info.captureCounts ?? {})}
 
 ## Harness
 
@@ -472,25 +491,31 @@ allocation (\`getAllocationSize\`), which is what a residency budget governs.
 The three differ by an order of magnitude and none of them converts into
 another.
 
-**\`geometryMemoryMb\` is comparable only within one writer, which is why
-every row now carries a \`writer\` column.** The IFC **CLI** and the IFC
-regression child read 16.8 vs 22.3 MB for the same model — the same
-\`calculateGeometrySize()\`, sampled in two pipelines that capture different
-things ([conway#555](https://github.com/bldrs-ai/conway/issues/555)). The
-mechanism is \`RegressionCaptureState.memoization\`: the IFC regression child
-raises it to \`FULL\`, which stops \`deleteTemporaries()\` and leaves every CSG
-intermediate and boolean operand in the map \`calculateGeometrySize()\` sums.
-The digest walks those temporaries, so the two are not going to be made to
-agree; the divergence is named instead. \`gen_delta_csv.cjs\` reads \`writer\`
-and reports \`N/A\` rather than a number when it differences
-\`geometryMemoryMb\` or a retention column across two of them.
+**The memory columns are comparable only within one capture mode, which is
+why every row now carries a \`capture\` column**
+([conway#874](https://github.com/bldrs-ai/conway/issues/874)). It is
+\`RegressionCaptureState.memoization\` for the load. \`full\` keeps every CSG
+intermediate and boolean operand in the map \`calculateGeometrySize()\` sums
+and turns off the per-product release of those temporaries (conway#871);
+\`optimal\` is what every shipped loader runs. Until conway#874 the IFC
+regression child always ran at \`full\`, so every IFC row of an older
+snapshot is a \`full\` row even though it has no \`capture\` cell. On the
+public corpus the switch moves MB-Khaya's \`geometryMemoryMb\` from 22.3 to
+16.8 MB (the whole of the CLI gap
+[conway#555](https://github.com/bldrs-ai/conway/issues/555) named) and one
+model's \`peakWasmHeapMb\` from 70.6 to 58.8 MB, but it RAISES
+\`peakRssMb\` / \`heapUsedMb\` by about 55-65 MB on two boolean-heavy models:
+the release's own bookkeeping, on the V8 heap. \`gen_delta_csv.cjs\` reads
+\`capture\` (or the writer's historical mode where a row has none) and
+reports \`N/A\` rather than a number when it differences a memory column
+across two modes, so the first delta after the switch carries no memory
+deltas for the IFC rows.
 
-IFC rows against STEP rows within this file are a **third** pair, and they do
-disagree in principle for the same reason: \`memoization\` is a process-global
-and the two regression children are separate processes, so only the IFC one
-runs at \`FULL\`. That was true before the column existed too; the column is
-what makes it visible. It has not been measured on a shared model, because
-none of the corpus loads through both children.
+**\`geometryMemoryMb\` and the retention columns are also comparable only
+within one writer**, which is what the \`writer\` column is for: a regression
+child, a CLI and the three.js loader hold different things resident.
+\`gen_delta_csv.cjs\` reads \`writer\` too and withholds the measurement
+columns across harnesses.
 
 **\`totalTimeMs\` is the load's wall clock — and it was not always**
 ([conway#562](https://github.com/bldrs-ai/conway/issues/562)). On the
@@ -571,6 +596,59 @@ regenerated nothing. It says so in the job log:
 If this directory is what you came to regenerate, that notice is the thing to
 check for.
 `;
+}
+
+/**
+ * The README's line naming the capture mode the snapshot was measured in.
+ *
+ * Counted from the rows rather than assumed from the workflow, for the same
+ * reason as the retention count: the script blesses whatever perf.csv it is
+ * handed, and an override (`CONWAY_REGRESSION_CAPTURE=full`) or a perf.csv
+ * from before conway#874 must be visible on the snapshot's face.
+ *
+ * @param {Object<string, number>} counts Rows per `capture` value.
+ * @return {string} One paragraph of markdown.
+ */
+function renderCaptureLine(counts) {
+  const entries = Object.entries(counts).filter(([, n]) => n > 0);
+  const label = (value) => (value === UNMEASURED ?
+    '`N/A` (a perf.csv from before conway#874: an IFC row is `full`)' :
+    `\`${value}\``);
+
+  if (entries.length === 0) {
+    return 'Memoization capture: no rows to report.';
+  }
+
+  if (entries.length === 1) {
+    return `Memoization capture: ${label(entries[0][0])} on every row. ` +
+      'See *Harness* below for what the mode changes.';
+  }
+
+  const parts = entries
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([value, n]) => `${label(value)} on ${n}`);
+
+  return `Memoization capture is **mixed**: ${parts.join(', ')} rows. ` +
+    'The memory columns of rows in different modes are not comparable; see ' +
+    '*Harness* below.';
+}
+
+/**
+ * Rows per `capture` value, `N/A` for a row that states none.
+ *
+ * @param {Array<Object>} rows perf.csv row objects.
+ * @return {Object<string, number>} Counts.
+ */
+function countCaptures(rows) {
+  const counts = {};
+
+  for (const row of rows) {
+    const value = row.capture || UNMEASURED;
+
+    counts[value] = (counts[value] ?? 0) + 1;
+  }
+
+  return counts;
 }
 
 /** Entry point. */
@@ -659,6 +737,7 @@ function main() {
       // that snapshot's README must say so on its own face.
       retentionCount: rows.filter(
         (row) => (row.retainedRssMb || UNMEASURED) !== UNMEASURED).length,
+      captureCounts: countCaptures(rows),
       deltaName,
       previousName: previous !== null ? previous.name : '',
     }),
@@ -671,6 +750,7 @@ if (require.main === module) {
 
 module.exports = {
   DETAIL_COLUMNS,
+  countCaptures,
   findPreviousSnapshot,
   isChronologicalDelta,
   removeStaleDeltas,

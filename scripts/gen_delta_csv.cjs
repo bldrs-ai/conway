@@ -30,13 +30,20 @@ function generateDeltaCSV(csvPath1, csvPath2, outputCsvPath, isWebIfc = false) {
  *             column is scoped to this.
  *   capture — `RegressionCaptureState.memoization`, which decides whether
  *             CSG temporaries are still in `model.geometry` when
- *             `calculateGeometrySize()` sizes it. Only `geometryMemoryMb`
- *             is scoped to this.
+ *             `calculateGeometrySize()` sizes it, and whether #871's
+ *             per-product release runs. The memory columns are scoped to
+ *             this (CAPTURE_DEPENDENT_COLUMNS).
  *
  * Two traits rather than one writer-pair list because that is the shape of
- * the underlying causes: `ifc-regression` differs from `ap214-regression`
- * in capture but not harness, and from `loader` in harness but not capture.
- * A flat list of incomparable pairs would have to restate that product.
+ * the underlying causes: an `ifc-regression` row can differ from
+ * `ap214-regression` in capture but not harness, and from `loader` in
+ * harness. A flat list of incomparable pairs would have to restate that
+ * product.
+ *
+ * The `capture` here is the writer's HISTORICAL mode, used only for a row
+ * that does not state one: `ifc-regression` ran at FULL until conway#874
+ * made OPTIMAL its default and added a `capture` column, so a row without
+ * that column is a FULL row. A stated `capture` always wins (traitsOf).
  */
 const WRITER_TRAITS = {
   'ifc-regression': { harness: 'regression', capture: 'full' },
@@ -106,21 +113,36 @@ const MEASUREMENT_COLUMNS = new Set([
 
 /**
  * Columns that only mean the same thing within one memoization capture mode,
- * which bites WITHIN a harness — the two regression children are separate
- * processes and only the IFC one raises `RegressionCaptureState.memoization`
- * to FULL.
+ * which bites WITHIN a harness: a FULL row and an OPTIMAL row from the same
+ * writer are different quantities.
  *
- * Just the one, and measured rather than assumed: MB-Khaya through a single
- * extraction reads `geometryMemoryMb` 16.82 MB at OPTIMAL against 22.26 MB
- * at FULL.
+ * This was `geometryMemoryMb` alone (MB-Khaya through a single extraction:
+ * 16.82 MB at OPTIMAL against 22.26 MB at FULL), on a measurement that read
+ * `peakWasmHeapMb` the same in both modes because the temporaries were
+ * allocated either way and FULL only kept the JS-side handles. #871 made
+ * that false: OPTIMAL now frees each product's temporaries at the next
+ * product boundary, so the heap does not grow to hold them, and FULL keeps
+ * that release off. Re-measured on the public corpus at #874, three runs
+ * per mode, every figure repeating:
  *
- * `peakWasmHeapMb` is deliberately NOT here. The same measurement reads it
- * at **101.56 MB under both modes** — the linear memory is a grow-only
- * high-water and the temporaries are allocated either way; FULL only keeps
- * the JS-side handles. RSS moved 1 MB in 516, which is noise. So within a
- * harness it stays comparable.
+ *   S_Office_Integrated Design Archi  peakWasmHeapMb   70.63 FULL   58.81 OPTIMAL
+ *   MB-Khaya                          peakRssMb       ~321 FULL   ~374 OPTIMAL
+ *                                     heapUsedMb       ~77 FULL   ~143 OPTIMAL
+ *   ISSUE_098                         peakRssMb       ~443 FULL   ~503 OPTIMAL
+ *
+ * The RSS and V8-heap moves are the release's own bookkeeping (they vanish
+ * with `releaseTemporariesPerProduct` off at OPTIMAL), and they go UP, so a
+ * delta across the modes would mis-sign a real change as well as size it
+ * wrong. Every memory column is therefore scoped to capture, retention
+ * included (FULL's kept temporaries are still live after teardown). The
+ * timing columns are not: the mode moves them by less than the run-to-run
+ * scatter on the same models.
  */
-const CAPTURE_DEPENDENT_COLUMNS = new Set(['geometryMemoryMb']);
+const CAPTURE_DEPENDENT_COLUMNS = new Set([
+  'geometryMemoryMb', 'peakWasmHeapMb',
+  'rssMb', 'peakRssMb', 'heapUsedMb', 'heapTotalMb', 'externalMb',
+  'arrayBuffersMb', 'retainedRssMb', 'retainedHeapUsedMb', 'retainedExternalMb',
+]);
 
 /**
  * Which writer produced a legacy row — one with no `writer` column at all,
@@ -177,7 +199,24 @@ function statedWriter(entry) {
 }
 
 /**
+ * The `capture` a row states (conway#874), or undefined where it states
+ * none or states something this script does not know.
+ *
+ * @param {Object} entry A row object.
+ * @returns {'full' | 'optimal' | undefined} The capture mode.
+ */
+function statedCapture(entry) {
+  const capture = entry.capture;
+
+  return capture === 'full' || capture === 'optimal' ? capture : undefined;
+}
+
+/**
  * The traits of the writer behind a row, stated or inferred.
+ *
+ * A row's own `capture` cell overrides the writer's historical mode: since
+ * conway#874 one writer can produce either, and the cell is what says
+ * which.
  *
  * @param {Object} entry A row object.
  * @returns {{harness: string, capture: string} | undefined} Traits, or
@@ -186,8 +225,15 @@ function statedWriter(entry) {
  */
 function traitsOf(entry) {
   const writer = statedWriter(entry) ?? entry.inferredWriter;
+  const traits = writer !== undefined ? WRITER_TRAITS[writer] : undefined;
 
-  return writer !== undefined ? WRITER_TRAITS[writer] : undefined;
+  if (traits === undefined) {
+    return undefined;
+  }
+
+  const capture = statedCapture(entry);
+
+  return capture !== undefined ? { ...traits, capture } : traits;
 }
 
 /**
@@ -880,9 +926,16 @@ function comparableTotals(entry1, entry2) {
  * incomparable. Those are three different facts and they must not share a
  * spelling — the same obligation #548 established for a missing value.
  *
+ * `crossCapture` (conway#874) is the narrower case: one harness, two
+ * memoization capture modes, so the memory columns blank and the timing
+ * columns stay. It is what the first delta after #874 reads on its IFC
+ * rows, and it says so on the row rather than leaving a page of memory
+ * `N/A` to explain itself.
+ *
  * @param {Object} entry1 Older row.
  * @param {Object} entry2 Newer row.
- * @returns {string} 'sameHarness', 'crossHarness' or 'unknown'.
+ * @returns {string} 'sameHarness', 'crossCapture', 'crossHarness' or
+ * 'unknown'.
  */
 function comparability(entry1, entry2) {
   const traits1 = traitsOf(entry1);
@@ -892,7 +945,11 @@ function comparability(entry1, entry2) {
     return 'unknown';
   }
 
-  return traits1.harness === traits2.harness ? 'sameHarness' : 'crossHarness';
+  if (traits1.harness !== traits2.harness) {
+    return 'crossHarness';
+  }
+
+  return traits1.capture === traits2.capture ? 'sameHarness' : 'crossCapture';
 }
 
 /**

@@ -180,9 +180,15 @@ const config: Config = {
   // `.claude/` is gitignored (see "Ignore the per-agent worktree scaffolding
   // under .claude/"); those copies are stale by construction and are never
   // the code under test.
+  //
+  // Anchored at <rootDir> so it excludes the worktrees UNDER this checkout
+  // and not the checkout itself. Unanchored, it also matched a worktree's own
+  // path (`.../.claude/worktrees/<name>/compiled/...`), so `yarn test` inside
+  // a worktree found no tests and exited 1, and the pre-commit hook could
+  // never pass there.
   testPathIgnorePatterns: [
      "/node_modules/",
-     "/\\.claude/"
+     "<rootDir>/\\.claude/"
   ],
 
   // The regexp pattern or array of patterns that Jest uses to detect test files

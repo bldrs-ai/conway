@@ -673,8 +673,10 @@ export class IfcGeometryExtraction {
    * kept, and so is any native the other store, or either scene, still
    * holds under that local ID.
    *
-   * Off under `MemoizationCapture.FULL`, which keeps temporaries for the
-   * regression digest, as the end-of-walk delete is.
+   * Off under `MemoizationCapture.FULL`, which keeps temporaries so a
+   * diagnostic regression digest can hash each one
+   * (`CONWAY_REGRESSION_CAPTURE=full`), as the end-of-walk delete is. The
+   * blessed regression runs at OPTIMAL, so they exercise this (conway#874).
    */
   public releaseTemporariesPerProduct: boolean = true
 

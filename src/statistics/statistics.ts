@@ -338,11 +338,12 @@ export class Statistics {
   /**
    * Which pipeline measured this row (conway#555).
    *
-   * The perf columns are not all comparable across pipelines: the IFC
-   * regression child runs with `RegressionCaptureState.memoization = FULL`,
-   * which keeps CSG temporaries in the map `calculateGeometrySize()` sums,
-   * so its `Geometry Memory` reads ~30% above the CLI's for the same model
-   * (MB-Khaya, 22.3 vs 16.8 MB). Retention has a matching caveat — the
+   * The perf columns are not all comparable across pipelines: an IFC
+   * regression child run with `CONWAY_REGRESSION_CAPTURE=full` keeps CSG
+   * temporaries in the map `calculateGeometrySize()` sums, so its
+   * `Geometry Memory` reads ~30% above the CLI's for the same model
+   * (MB-Khaya, 22.3 vs 16.8 MB); every regression row before conway#874 was
+   * written that way. Retention has a matching caveat — the
    * loader brings up a `ConwayGeometry` per load and the regression children
    * do not. Naming the writer is what lets a reader, and
    * `scripts/gen_delta_csv.cjs`, tell those apart instead of differencing

@@ -308,6 +308,19 @@ jobs:
       # the control pass the blessed one — that would put a release's numbers
       # under a configuration nobody ships.
       #
+      # `CONWAY_REGRESSION_CAPTURE: 'optimal'` pins the memoization capture
+      # mode the same way, and for the same reason (conway#874). It is the
+      # IFC child's default, and the mode every shipped loader runs: #871's
+      # per-product release of CSG temporaries is on, so the memory columns
+      # are what a user's load holds. Until #874 this pass ran at FULL, which
+      # keeps every temporary for the digest and turns that release off; on
+      # the public corpus the FULL digest is the OPTIMAL one plus 8166
+      # temporary rows over 33 models, with every shared row byte-identical,
+      # so the digests lose only those rows. Do NOT set it to `full` here:
+      # that re-blesses every boolean model with the temporaries' rows and
+      # puts FULL memory numbers in the snapshot. Each perf row records the
+      # mode in its `capture` column, and the snapshot README names it.
+      #
       # THE 35 IS DERIVED, NOT ROUND. This step is the longest thing in the
       # job and the private corpus is what sizes it. Measured wall times for
       # this step (GitHub Actions step timestamps):
@@ -336,6 +349,7 @@ jobs:
         timeout-minutes: 35
         env:
           CONWAY_PERF_EXPOSE_GC: '1'
+          CONWAY_REGRESSION_CAPTURE: 'optimal'
         run: |
           node --experimental-specifier-resolution=node \
             ./compiled/src/ifc/ifc_regression_batch_main.js \
@@ -567,6 +581,9 @@ jobs:
         continue-on-error: true
         env:
           CONWAY_PERF_EXPOSE_GC: '0'
+          # Same capture as the blessed pass, so the A/B's only variable
+          # stays the settle (conway#874).
+          CONWAY_REGRESSION_CAPTURE: 'optimal'
         run: |
           node --experimental-specifier-resolution=node \
             ./compiled/src/ifc/ifc_regression_batch_main.js \
