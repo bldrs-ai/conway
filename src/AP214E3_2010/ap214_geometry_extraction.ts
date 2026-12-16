@@ -131,7 +131,9 @@ import {
   representation,
   representation_item,
   representation_map,
+  representation_relationship,
   representation_relationship_with_transformation,
+  shape_aspect,
   shape_definition_representation,
   shape_representation,
   shape_representation_relationship,
@@ -6835,6 +6837,151 @@ export class AP214GeometryExtraction {
   private demandPrepFailure_?: { error: unknown }
 
   /**
+   * Representations the root scan of {@link planDemandUnits_} must not walk
+   * as roots of their own, because what they hold is already placed as part
+   * shape by another route. Walking them placed the same solid a second
+   * time, coincident with the first: an invisible duplicate that doubles the
+   * part's triangles and its area (conway#731, conway#733). OCCT's and
+   * SMLib's readers place neither kind.
+   *
+   * - `presentation` (conway#733): every DRAUGHTING_MODEL, and every
+   *   representation reached from one only through MAPPED_ITEM ->
+   *   REPRESENTATION_MAP, transitively. An AP242 saved view is a
+   *   `(DRAUGHTING_MODEL() ... SHAPE_REPRESENTATION()
+   *   TESSELLATED_SHAPE_REPRESENTATION())` complex whose items re-style the
+   *   part's solid (nist_ftc_10_asme1_ap242-e2: 19 views, 19 extra copies),
+   *   or a mapped item onto a per-view SHAPE_REPRESENTATION ("MBD_A" in
+   *   nist_stc_07_asme1_ap242-e3). The complex types as a shape
+   *   representation, so the free-root scan picked every view up. A
+   *   representation an SDR binds to anything is never in this set: the
+   *   part's own shape is also a REPRESENTATION_MAP source in those files
+   *   (#21820 in nist_ctc_02_asme1_ap242-e2), and it is walked as the
+   *   part, not as a view.
+   * - `aspectAnchors` (conway#731): the representation of an SDR whose
+   *   definition is a PROPERTY_DEFINITION on a SHAPE_ASPECT, and which no
+   *   SDR binds to a product. CAx-IF exporters write one so the geometric
+   *   validation properties have a shape to point at ("shape for solid data
+   *   with which properties are associated", #20772 in
+   *   nist_ctc_02_asme1_rc). It is not an occurrence of the part. A
+   *   relationship endpoint is never an anchor. These are candidates only:
+   *   whether an anchor's items are placed elsewhere is decided once the
+   *   walk's roots are known (see `coveredByWalk` in planDemandUnits_),
+   *   because only a representation the walk actually executes counts.
+   *
+   * Per-record containment as in the rest of the plan: a malformed record is
+   * skipped, which leaves its representation walked as before.
+   *
+   * @return The presentation local ids, and the anchor candidates by local id.
+   */
+  private nonRootShapeRepresentations_(): {
+      presentation: Set< number >,
+      aspectAnchors: Map< number, shape_representation >,
+  } {
+
+    const model = this.model
+    const sdrBound = new Set< number >()
+    const candidateAnchors = new Map< number, shape_representation >()
+
+    // Representations bound into a part: by an SDR on a product, or by a
+    // representation relationship. Neither presentation nor an anchor.
+    const partShape = new Map< number, representation >()
+
+    for ( const sdr of model.types( shape_definition_representation ) ) {
+      try {
+        const used = sdr.used_representation
+        const definition = sdr.definition
+
+        sdrBound.add( used.localID )
+
+        if ( definition instanceof property_definition &&
+            !( definition instanceof product_definition_shape ) &&
+            definition.definition instanceof shape_aspect ) {
+
+          if ( used instanceof shape_representation ) {
+            candidateAnchors.set( used.localID, used )
+          }
+        } else {
+          partShape.set( used.localID, used )
+        }
+      } catch {
+        // Malformed SDR record — skipped, as the root scan skips it.
+      }
+    }
+
+    const presentation = new Set< number >()
+    const queue: representation[] = []
+
+    for ( const draughtingModel of model.types( draughting_model ) ) {
+      presentation.add( draughtingModel.localID )
+      queue.push( draughtingModel )
+    }
+
+    while ( queue.length > 0 ) {
+      const from = queue.pop()!
+      let items: representation_item[]
+
+      try {
+        items = from.items
+      } catch {
+        continue
+      }
+
+      for ( const item of items ) {
+        if ( !( item instanceof mapped_item ) ) {
+          continue
+        }
+
+        try {
+          const target = item.mapping_source.mapped_representation
+
+          if ( !presentation.has( target.localID ) ) {
+            presentation.add( target.localID )
+            queue.push( target )
+          }
+        } catch {
+          // Malformed mapping — nothing reached through it.
+        }
+      }
+    }
+
+    if ( presentation.size === 0 && candidateAnchors.size === 0 ) {
+      return { presentation, aspectAnchors: candidateAnchors }
+    }
+
+    // A representation a relationship binds is part shape, not a view, and
+    // not a pure anchor either. The AP203 PMI files map the part's own
+    // ADVANCED_BREP_SHAPE_REPRESENTATION into a saved view (#145 -> #148 in
+    // nist_ctc_01_asme1_ap203), and it is also the SRR child of the
+    // SDR-bound shape (#146). Both types: `types` matches exact record types
+    // (and complexes with the partial), so a plain SRR is not among
+    // representation_relationship's. Leaving more out of either set only
+    // keeps more of the old walk, so a plain RR counts here too.
+    for ( const relationship of model.types(
+        representation_relationship, shape_representation_relationship ) ) {
+      try {
+        const rep1 = relationship.rep_1
+        const rep2 = relationship.rep_2
+
+        partShape.set( rep1.localID, rep1 )
+        partShape.set( rep2.localID, rep2 )
+      } catch {
+        // Malformed relationship — binds nothing.
+      }
+    }
+
+    for ( const bound of sdrBound ) {
+      presentation.delete( bound )
+    }
+
+    for ( const bound of partShape.keys() ) {
+      presentation.delete( bound )
+      candidateAnchors.delete( bound )
+    }
+
+    return { presentation, aspectAnchors: candidateAnchors }
+  }
+
+  /**
    * The planning behind {@link prepareDemandExtraction}, which guards it.
    */
   // eslint-disable-next-line max-lines-per-function
@@ -6929,6 +7076,12 @@ export class AP214GeometryExtraction {
     // own target alone, which let a later edge silently overwrite an
     // earlier one's entry and bypassed the equidistant-ambiguity refusal.
     const sourceOwnerResolution = new Map<number, number | undefined>()
+
+    // conway#731: representation localID -> items makeThunk skips because
+    // another representation places them (a validation-property anchor that
+    // also holds sketch geometry; see nonRootShapeRepresentations_).
+    // Populated below, before any thunk runs.
+    const skippedItemsByRepLocalID = new Map<number, Set<number>>()
 
     const makeThunk = (
         representation: shape_representation,
@@ -7132,10 +7285,17 @@ export class AP214GeometryExtraction {
         this.inTessellatedShapeRepresentation_ =
           representation instanceof tessellated_shape_representation
 
+        const skippedItems = skippedItemsByRepLocalID.get( representation.localID )
+
         try {
           for ( let itemIndex = itemStart; itemIndex < itemEnd; ++itemIndex ) {
 
             const item = items[ itemIndex ]
+
+            if ( skippedItems?.has( item.localID ) ) {
+              continue
+            }
+
             const depthBeforeItem = verifySliceNeutrality ? this.scene.stackLength : 0
 
             // An individually addressable body (see solidOccurrenceLocalIDs)
@@ -7802,7 +7962,11 @@ export class AP214GeometryExtraction {
       }
 
       const shapeDefinitions = model.types( shape_definition_representation )
-      
+
+      // conway#731 / conway#733: representations that would only place a
+      // second copy of part shape. See nonRootShapeRepresentations_.
+      const nonRoot = this.nonRootShapeRepresentations_()
+
       for ( const shapeDefinitionRepresentation of shapeDefinitions ) {
 
         let shapeRepresentation
@@ -7826,6 +7990,7 @@ export class AP214GeometryExtraction {
         const owningElementLocalID = definition.localID
         let treeNode = treeMap.get( shapeRepresentation.localID )
         const hasMappedNode = treeNode !== void 0
+
         if ( treeNode === void 0 ) {
           treeNode = { parents: 0 }
           treeMap.set( shapeRepresentation.localID, treeNode )
@@ -7886,6 +8051,13 @@ export class AP214GeometryExtraction {
         // This is only for completely free geometry nodes.
         if ( ( treeNode.parents ?? 0 ) !== 0 || treeNode.thunk !== void 0 || treeNode.processed === true ) {
           continue        
+        }
+
+        // A saved view, or a representation only a saved view maps
+        // (conway#733), is presentation: what it shows is placed through
+        // the part that owns it.
+        if ( nonRoot.presentation.has( shapeRepresentation.localID ) ) {
+          continue
         }
 
         // conway#597's PDS resolution applies to a free root too, and a
@@ -7973,6 +8145,107 @@ export class AP214GeometryExtraction {
           }
 
           pendingRoots.push( { node: mappedNode, scaleTransform } )
+        }
+      }
+
+      // conway#731: drop the copies a validation-property anchor holds.
+      // Coverage is read off the walk as now planned, not off the file: an
+      // item counts as placed only when a representation some other root
+      // reaches (through its tree children) lists it. A representation that
+      // only a plain REPRESENTATION_RELATIONSHIP names, or one of a type the
+      // free-root scan does not read, is never executed, and its items must
+      // not suppress the one copy the anchor places (codex on #883). An
+      // anchor is a childless SDR root (relationship endpoints are never
+      // anchors), so it reaches nothing itself.
+      if ( nonRoot.aspectAnchors.size > 0 ) {
+
+        const anchorRoots = new Set< MappedSceneNode >()
+        const coveredByWalk = new Set< number >()
+        const visited = new Set< MappedSceneNode >()
+        const stack: MappedSceneNode[] = []
+
+        for ( const { node } of pendingRoots ) {
+          if ( node.rep !== void 0 && nonRoot.aspectAnchors.has( node.rep.localID ) ) {
+            anchorRoots.add( node )
+          } else {
+            stack.push( node )
+          }
+        }
+
+        while ( stack.length > 0 ) {
+          const node = stack.pop()!
+
+          if ( visited.has( node ) ) {
+            continue
+          }
+
+          visited.add( node )
+
+          try {
+            const inTessellated = node.rep instanceof tessellated_shape_representation
+
+            for ( const item of node.rep?.items ?? [] ) {
+              // The same context gate extractRepresentationItem applies
+              // (test-models#62): a TESSELLATED_SOLID listed outside a
+              // TESSELLATED_SHAPE_REPRESENTATION is skipped there, so that
+              // listing places nothing and covers nothing (codex on #883).
+              if ( item instanceof tessellated_solid && !inTessellated ) {
+                continue
+              }
+
+              coveredByWalk.add( item.localID )
+            }
+          } catch {
+            // Unreadable items — this representation covers nothing.
+          }
+
+          for ( const [childLocalID] of node.children ?? [] ) {
+            const child = treeMap.get( childLocalID )
+
+            if ( child !== void 0 ) {
+              stack.push( child )
+            }
+          }
+        }
+
+        const droppedAnchors = new Set< MappedSceneNode >()
+
+        for ( const node of anchorRoots ) {
+          try {
+            const covered = new Set< number >()
+            let uncovered = 0
+
+            for ( const item of node.rep!.items ) {
+              if ( item instanceof placement ) {
+                continue
+              }
+
+              if ( coveredByWalk.has( item.localID ) ) {
+                covered.add( item.localID )
+              } else {
+                ++uncovered
+              }
+            }
+
+            if ( uncovered === 0 ) {
+              droppedAnchors.add( node )
+            } else if ( covered.size > 0 ) {
+              // Shape plus sketch geometry nothing else places ("MBD_B",
+              // #11477 in nist_stc_08_asme1_ap242-e3: a surface the part
+              // places, and a composite curve and points it does not).
+              // Walked as before, less the copies.
+              skippedItemsByRepLocalID.set( node.rep!.localID, covered )
+            }
+          } catch {
+            // Unreadable items — keep the representation as it was.
+          }
+        }
+
+        if ( droppedAnchors.size > 0 ) {
+          const kept = pendingRoots.filter( ( { node } ) => !droppedAnchors.has( node ) )
+
+          pendingRoots.length = 0
+          pendingRoots.push( ...kept )
         }
       }
 
