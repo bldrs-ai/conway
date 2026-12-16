@@ -6070,7 +6070,11 @@ export class AP214GeometryExtraction {
           const bound3D: Bound3DObject = this.conwayModel.createSimpleBound3D(
             pointer,
             length,
-            bound.orientation,
+            // A plain face has no surface sense: TriangulateBounds winds it
+            // by loop direction alone, so a face inside a reversed shell
+            // (a BREP_WITH_VOIDS void, conway#737) is turned by flipping
+            // every loop, as extractAdvancedFace does for its bounds.
+            bound.orientation !== this.faceSenseReversed_,
             bound.type === EntityTypesAP214.FACE_OUTER_BOUND ? 0 : 1,
             // A poly loop IS a closed polygon and does not repeat its head.
             // Passed explicitly rather than re-derived on the wasm side, so the

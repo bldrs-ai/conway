@@ -22,6 +22,10 @@ import { brep_with_voids } from './AP214E3_2010_gen/brep_with_voids.gen'
  * - signed volume (divergence theorem over the triangles): 20³ − 10³ =
  *   7,000 mm³. That is the orientation check: cavity walls facing into the
  *   material instead of into the void would read 20³ + 10³ = 9,000 mm³.
+ *
+ * The polygonal twin writes every face as a plain FACE bounded by a POLY_LOOP.
+ * Those take extractFace, not extractAdvancedFace, and have no surface sense
+ * to flip, so the void's reversal has to reach their loop direction too.
  */
 
 const MM_PER_M = 1e3
@@ -43,10 +47,13 @@ beforeAll( async () => {
 
 describe( 'AP214 BREP_WITH_VOIDS', () => {
 
-  test( 'the void shell is extracted, facing into the void', () => {
+  test.each( [
+    [ 'advanced faces', 'data/ap214-brep-with-voids.step' ],
+    [ 'polygonal faces', 'data/ap214-brep-with-voids-polygonal.step' ],
+  ] )( 'the void shell is extracted, facing into the void (%s)', ( _kind, path ) => {
 
     const parser = AP214StepParser.Instance
-    const buffer = new ParsingBuffer( fs.readFileSync( 'data/ap214-brep-with-voids.step' ) )
+    const buffer = new ParsingBuffer( fs.readFileSync( path ) )
 
     expect( parser.parseHeader( buffer )[1] ).toBe( ParseResult.COMPLETE )
 
