@@ -313,6 +313,9 @@ implements Iterable<BaseEntity>, Model {
   /** Decoded-field counts by local ID — see {@link setFieldMasks}. */
   private fieldMasks_?: Map< number, number >
 
+  /** Single masked fields by local ID — see {@link setFieldMasks}. */
+  private maskedFields_?: Map< number, readonly number[] >
+
   /** Fields read through a typed wrapper, by type — see {@link setTypedValueFields}. */
   private typedValueFields_?: ReadonlyMap< EntityTypeIDs, readonly number[] >
 
@@ -747,6 +750,12 @@ implements Iterable<BaseEntity>, Model {
       descriptor.maskedFieldCount = maskedFieldCount
     }
 
+    const maskedFields = this.maskedFields_?.get( localID )
+
+    if ( maskedFields !== void 0 ) {
+      descriptor.maskedFields = maskedFields
+    }
+
     return descriptor
   }
 
@@ -771,9 +780,20 @@ implements Iterable<BaseEntity>, Model {
    * the model is read. Descriptors materialised earlier would carry no
    * mask, so they are dropped here.
    *
+   * `maskedFields` masks single fields instead, anywhere in the record:
+   * each listed field reads as `$` through the same out-of-range answer,
+   * and the fields around it are read as written. It exists for IFC4X3
+   * records of a shared keyword whose enumeration ADD2 widens
+   * (ifc4x3_ifc4_compat.ts, rule 5), when the record holds a value IFC4's
+   * enumeration lacks. Only scalar fields may be listed: aggregate getters
+   * take `getOffsetCursor`, which does not consult the mask.
+   *
    * @param masks Decoded-field count, keyed by express ID.
+   * @param maskedFields Field indices that read as `$`, keyed by express ID.
    */
-  public setFieldMasks( masks: ReadonlyMap< number, number > ): void {
+  public setFieldMasks(
+      masks: ReadonlyMap< number, number >,
+      maskedFields?: ReadonlyMap< number, readonly number[] > ): void {
 
     const byLocalID = new Map< number, number >()
 
@@ -786,7 +806,19 @@ implements Iterable<BaseEntity>, Model {
       }
     }
 
+    const fieldsByLocalID = new Map< number, readonly number[] >()
+
+    for ( const [ expressID, fields ] of maskedFields ?? [] ) {
+
+      const localID = this.expressIDMap_.get( expressID )
+
+      if ( localID !== void 0 && fields.length > 0 ) {
+        fieldsByLocalID.set( localID, fields )
+      }
+    }
+
     this.fieldMasks_ = byLocalID.size > 0 ? byLocalID : void 0
+    this.maskedFields_ = fieldsByLocalID.size > 0 ? fieldsByLocalID : void 0
     this.fieldMasksApplied_ = true
     this.descriptorCache_ = []
   }
@@ -1722,7 +1754,8 @@ implements Iterable<BaseEntity>, Model {
 
     if ( localID >= this.firstInlineElement_ ||
          this.complexEntries_?.has( localID ) ||
-         this.fieldMasks_?.has( localID ) ) {
+         this.fieldMasks_?.has( localID ) ||
+         this.maskedFields_?.has( localID ) ) {
       return void 0
     }
 

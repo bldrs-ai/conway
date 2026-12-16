@@ -16,6 +16,7 @@ import {
 } from './properties_passthrough';
 
 import { IfcElements, IfcTypesMap } from './types-map'
+import { foreignTypeName } from './ifc4x3_foreign_lines'
 
 
 interface pName {
@@ -79,7 +80,9 @@ export class IfcProperties implements PropertiesPassthrough {
   }
 
   getIfcType(type: number) {
-    return IfcTypesMap[type]
+    // The map is web-ifc 0.0.35's, which lacks most ADD2 keywords; a
+    // foreign IFC4X3 record's code is named by its own layout.
+    return IfcTypesMap[type] ?? foreignTypeName(type)
   }
 
   /**

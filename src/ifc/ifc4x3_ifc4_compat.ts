@@ -10,6 +10,7 @@ import {
 } from '../step/parsing/streaming_index_builder'
 import EntityTypesIfc, { EntityTypesIfcCount } from './ifc4_gen/entity_types_ifc.gen'
 import EntityTypesIfcSearch from './ifc4_gen/entity_types_search.gen'
+import { Ifc4x3WidenedEnumField } from './ifc4x3_decode_compat_derive'
 import DECODE_COMPAT from './ifc4x3_ifc4_compat_gen/decode_compat.gen'
 import EntityTypesIfc4x3 from './ifc4x3_gen/entity_types_ifc4x3.gen'
 import {
@@ -49,7 +50,19 @@ import { Ifc4x3Overlay } from './ifc4x3_overlay'
  *     used as the keyword of a simple top-level record whose overridden
  *     fields pass {@link checkParameterValueField}. Such a keyword inside a
  *     complex instance refuses the file;
- *  5. an IFC4X3-only FOREIGN keyword (IFC4X3_FOREIGN_KEYWORDS: the
+ *  5. a shared keyword whose only layout difference is ADD2 values added to
+ *     scalar enumerations (DECODE_COMPAT.widenedEnums, rule (e) of
+ *     ifc4x3_decode_compat_derive.ts), used as the keyword of a simple
+ *     top-level record. Each such field is read from the record: `$` or a
+ *     value IFC4's enumeration has decodes identically under IFC4. A value
+ *     only ADD2 has (`IFCBEAM(…,.PIERCAP.)`) is MASKED for that record
+ *     ({@link Ifc4x3CompatIndex.maskedFields}): the IFC4 getters read it as
+ *     `$`, so an optional field reads as absent and a required one throws
+ *     rather than decoding as some other value. The raw (web-ifc tape) path
+ *     keeps the value as written, which is what web-ifc itself returns: its
+ *     enumeration objects hold the value as a string. Inside a complex
+ *     instance such a keyword refuses the file;
+ *  6. an IFC4X3-only FOREIGN keyword (IFC4X3_FOREIGN_KEYWORDS: the
  *     alignment family, ifc-111), used as the keyword of a simple top-level
  *     record in a file whose header names IFC4X3_ADD2 or IFC4X3 and not
  *     RC2. It is indexed with no IFC4 type, its IFC4X3 type is recorded in
@@ -141,6 +154,19 @@ const TYPED_VALUE_FIELDS = new Map< EntityTypesIfc, readonly number[] >(
     [ ...SHARED_OVERRIDES ]
         .filter( ( [ , override ] ) => override.parameterValueFields !== void 0 )
         .map( ( [ typeID, override ] ) => [ typeID, override.parameterValueFields! ] ) )
+
+/** Rule (e) fields, by IFC4 type (see rule 5 in the module comment). */
+const WIDENED_ENUMS = new Map< EntityTypesIfc, readonly Ifc4x3WidenedEnumField[] >(
+    Object.entries( DECODE_COMPAT.widenedEnums ).map( ( [ keyword, fields ] ) => {
+
+      const typeID = EntityTypesIfc[ keyword as keyof typeof EntityTypesIfc ]
+
+      if ( typeID === void 0 ) {
+        throw new Error( `Widened-enum keyword ${keyword} is not an IFC4 type` )
+      }
+
+      return [ typeID, fields ]
+    } ) )
 
 const FOREIGN_TYPE_IDS = new Map< string, EntityTypesIfc4x3 >(
     [ ...IFC4X3_FOREIGN_KEYWORDS ].map( ( keyword ) => {
@@ -298,6 +324,8 @@ function attributeText(
 // (StepModelBase.setTypedValueFields). Nothing between the wrapper's
 // parenthesis and the number: the unwrapped cursor must land on the number.
 const BARE_REAL = /^[+-]?[0-9][0-9.]*(E[+-]?[0-9]+)?$/i
+// An enumeration value as STEP writes it: `.PIERCAP.`.
+const ENUM_VALUE = /^\.([A-Z0-9_]+)\.$/i
 const TYPED_PARAMETER_VALUE = /^IFCPARAMETERVALUE\([+-]?[0-9][0-9.]*(E[+-]?[0-9]+)?\)$/i
 
 
@@ -339,6 +367,9 @@ interface PendingLookup {
 
   /** Set for a known IFC4 keyword with a layout override. */
   override?: Ifc4x3SharedOverride
+
+  /** Set for a known IFC4 keyword with widened enumerations (rule 5). */
+  widened?: readonly Ifc4x3WidenedEnumField[]
 }
 
 
@@ -376,6 +407,9 @@ class Ifc4x3EligibilityCollector {
 
   /** IFC4X3 types of admitted foreign records, by express ID. */
   public readonly foreignTypes = new Map< number, EntityTypesIfc4x3 >()
+
+  /** Fields holding an ADD2-only enumeration value, by express ID (rule 5). */
+  public readonly maskedFields = new Map< number, number[] >()
 
   // Set from the header (see onHeaderParsed). The header precedes every
   // record and a grow-and-restart parses the same header again, so this is
@@ -419,12 +453,14 @@ class Ifc4x3EligibilityCollector {
         this.seen_[ known ] = 1
 
         const override = SHARED_OVERRIDES.get( known )
+        const widened = WIDENED_ENUMS.get( known )
 
-        // Kept for attribution like an unknown keyword: an overridden
-        // keyword is admitted per record, once its fields are checked.
-        if ( override !== void 0 ) {
+        // Kept for attribution like an unknown keyword: an overridden or
+        // widened keyword is admitted per record, once its fields are
+        // checked.
+        if ( override !== void 0 || widened !== void 0 ) {
           this.pending_.push( {
-            buffer, start, end: stop, name: EntityTypesIfc[ known ], override } )
+            buffer, start, end: stop, name: EntityTypesIfc[ known ], override, widened } )
         }
 
         return known
@@ -487,8 +523,16 @@ class Ifc4x3EligibilityCollector {
     if ( own !== void 0 ) {
       if ( translation !== void 0 ) {
         this.fieldMasks.set( expressID, translation.decodedPrefix )
-      } else if ( own.override !== void 0 && typeID !== 0 ) {
-        this.admitOverride( expressID, own, buffer, byteOffset, byteOffset + byteLength )
+      } else if (
+        ( own.override !== void 0 || own.widened !== void 0 ) && typeID !== 0 ) {
+
+        if ( own.override !== void 0 ) {
+          this.admitOverride( expressID, own, buffer, byteOffset, byteOffset + byteLength )
+        }
+
+        if ( own.widened !== void 0 ) {
+          this.admitWidened( expressID, own.widened, buffer, byteOffset, byteOffset + byteLength )
+        }
       } else if ( typeID !== 0 && FOREIGN_TYPE_IDS.has( own.name ) ) {
 
         if ( this.admitsForeign_ ) {
@@ -512,6 +556,12 @@ class Ifc4x3EligibilityCollector {
       if ( lookup.override !== void 0 ) {
         this.refuse( `#${expressID}: ${lookup.name} has an IFC4X3 layout override, ` +
           'which applies only to a simple top-level record' )
+        continue
+      }
+
+      if ( lookup.widened !== void 0 ) {
+        this.refuse( `#${expressID}: ${lookup.name} has enumerations ADD2 widens, ` +
+          'which are checked only on a simple top-level record' )
         continue
       }
 
@@ -570,6 +620,41 @@ class Ifc4x3EligibilityCollector {
     }
   }
 
+  /**
+   * Admit one record of a keyword with widened enumerations (rule 5): mask
+   * each such field that holds a value only ADD2 has.
+   *
+   * @param expressID The record's express ID.
+   * @param fields The keyword's widened fields.
+   * @param buffer The parse window.
+   * @param from Start of the record's first attribute.
+   * @param end End of the record.
+   */
+  private admitWidened(
+      expressID: number,
+      fields: readonly Ifc4x3WidenedEnumField[],
+      buffer: Uint8Array,
+      from: number,
+      end: number ): void {
+
+    let masked: number[] | undefined
+
+    for ( const field of fields ) {
+
+      const value = ENUM_VALUE.exec( attributeText( buffer, from, end, field.field ) ?? '' )?.[ 1 ]
+
+      // `$`, an IFC4 value, or anything that is not an enumeration value at
+      // all: IFC4 decodes each of those exactly as it would in an IFC4 file.
+      if ( value !== void 0 && field.values.includes( value.toUpperCase() ) ) {
+        ( masked ??= [] ).push( field.field )
+      }
+    }
+
+    if ( masked !== void 0 ) {
+      this.maskedFields.set( expressID, masked )
+    }
+  }
+
   /** Forget everything a grow-and-restart abandoned (see the class comment). */
   private discardAbandonedParse(): void {
     this.seen_.fill( 0 )
@@ -577,6 +662,7 @@ class Ifc4x3EligibilityCollector {
     this.reasons_.clear()
     this.fieldMasks.clear()
     this.foreignTypes.clear()
+    this.maskedFields.clear()
   }
 
   /**
@@ -627,8 +713,10 @@ class Ifc4x3EligibilityCollector {
 
       const name = EntityTypesIfc[ typeID ]
 
-      // Overridden keywords were admitted, or refused, record by record.
-      if ( !ALLOWED_IFC4_KEYWORDS.has( name ) && !SHARED_OVERRIDES.has( typeID ) ) {
+      // Overridden and widened keywords were admitted, or refused, record by
+      // record.
+      if ( !ALLOWED_IFC4_KEYWORDS.has( name ) && !SHARED_OVERRIDES.has( typeID ) &&
+           !WIDENED_ENUMS.has( typeID ) ) {
 
         const why = DECODE_COMPAT.incompatible[ name ] ??
           'IFC4-only and not in IFC4_ONLY_KEYWORDS_ALLOWED_IN_IFC4X3'
@@ -666,8 +754,14 @@ export interface Ifc4x3CompatIndex extends StreamingColumnarIndexResult< EntityT
   /** Decoded-field counts for translated records, by express ID. */
   fieldMasks: ReadonlyMap< number, number >
 
-  /** IFC4X3 types of foreign records, by express ID (see rule 5 above). */
+  /** IFC4X3 types of foreign records, by express ID (see rule 6 above). */
   foreignTypes: ReadonlyMap< number, EntityTypesIfc4x3 >
+
+  /**
+   * Fields read as `$` by the IFC4 getters, by express ID: those holding an
+   * enumeration value only ADD2 has (see rule 5 above).
+   */
+  maskedFields: ReadonlyMap< number, readonly number[] >
 }
 
 
@@ -692,7 +786,12 @@ export function buildIfc4x3CompatIndex( source: ByteSource, pool: number ): Ifc4
 
   collector.decide( built.result )
 
-  return { ...built, fieldMasks: collector.fieldMasks, foreignTypes: collector.foreignTypes }
+  return {
+    ...built,
+    fieldMasks: collector.fieldMasks,
+    foreignTypes: collector.foreignTypes,
+    maskedFields: collector.maskedFields,
+  }
 }
 
 
@@ -720,7 +819,12 @@ export async function buildIfc4x3CompatIndexAsync(
 
   collector.decide( built.result )
 
-  return { ...built, fieldMasks: collector.fieldMasks, foreignTypes: collector.foreignTypes }
+  return {
+    ...built,
+    fieldMasks: collector.fieldMasks,
+    foreignTypes: collector.foreignTypes,
+    maskedFields: collector.maskedFields,
+  }
 }
 
 
@@ -758,7 +862,7 @@ export function applyIfc4x3CompatDecoding(
     model: IfcStepModel,
     index: Ifc4x3CompatIndex ): void {
 
-  model.setFieldMasks( index.fieldMasks )
+  model.setFieldMasks( index.fieldMasks, index.maskedFields )
   model.setTypedValueFields( TYPED_VALUE_FIELDS )
 
   // Only when there is something foreign to read: an eligible file without

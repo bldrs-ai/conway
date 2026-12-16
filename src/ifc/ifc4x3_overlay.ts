@@ -70,6 +70,14 @@ export class Ifc4x3Overlay {
   }
 
   /**
+   * @return {Iterable} Every foreign record as `[expressID, IFC4X3 type]`,
+   * in file order (the order the private index build met them).
+   */
+  public foreignRecords(): Iterable< [ number, EntityTypesIfc4x3 ] > {
+    return this.foreignByExpressID_.entries()
+  }
+
+  /**
    * The IFC4X3 model over the shared index. Rebuilt when the IFC4 model's
    * resident buffer is no longer the one it was built over (a spill), so
    * the overlay never pins a buffer the IFC4 model has let go of.
