@@ -8,6 +8,7 @@ import ParsingBuffer from '../parsing/parsing_buffer'
 import { ConwayGeometry } from '../../dependencies/conway-geom'
 import { ExtractResult } from '../core/shared_constants'
 import { manifold_solid_brep } from './AP214E3_2010_gen/manifold_solid_brep.gen'
+import { shell_based_surface_model } from './AP214E3_2010_gen/shell_based_surface_model.gen'
 
 
 /**
@@ -44,7 +45,8 @@ beforeAll( async () => {
  * Extract a fixture and list each placed solid with its placed area.
  *
  * @param path The fixture path.
- * @return {Placement[]} One entry per placement of a MANIFOLD_SOLID_BREP.
+ * @return {Placement[]} One entry per placement of a MANIFOLD_SOLID_BREP or
+ * SHELL_BASED_SURFACE_MODEL.
  */
 function placements( path: string ): Placement[] {
 
@@ -69,7 +71,7 @@ function placements( path: string ): Placement[] {
 
     const item = model!.getElementByLocalID( mesh.localID )
 
-    if ( !( item instanceof manifold_solid_brep ) ) {
+    if ( !( item instanceof manifold_solid_brep ) && !( item instanceof shell_based_surface_model ) ) {
       continue
     }
 
@@ -155,6 +157,20 @@ describe( 'AP214 representations that only restate part shape', () => {
     // placed exactly as before the fix.
     expect( aspectOnly.length ).toBe( 1 )
     expect( aspectOnly[0].area ).toBeCloseTo( CUBE_AREA_MM2, 6 )
+  } )
+
+  test( 'coverage counts only representations the walk places', () => {
+
+    const found = placements( 'data/ap214-shape-aspect-anchor.step' )
+    const skin = found.filter( ( placement ) => placement.solid === 'Skin' )
+
+    // The surface model's other listing is a MANIFOLD_SURFACE_SHAPE_REPRESENTATION
+    // that only a plain REPRESENTATION_RELATIONSHIP names (#631). The walk
+    // builds no edge from one and the type is not a free root, so that
+    // representation is never placed, and the anchor #634 is the only copy.
+    // Counting the relationship's endpoint as coverage dropped it: 0.
+    expect( skin.length ).toBe( 1 )
+    expect( skin[0].area ).toBeCloseTo( CUBE_AREA_MM2, 6 )
   } )
 
   test( 'saved views do not place the part solid again (conway#733)', () => {
