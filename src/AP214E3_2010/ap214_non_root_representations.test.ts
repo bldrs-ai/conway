@@ -9,6 +9,7 @@ import { ConwayGeometry } from '../../dependencies/conway-geom'
 import { ExtractResult } from '../core/shared_constants'
 import { manifold_solid_brep } from './AP214E3_2010_gen/manifold_solid_brep.gen'
 import { shell_based_surface_model } from './AP214E3_2010_gen/shell_based_surface_model.gen'
+import { tessellated_solid } from './ap214_tessellated_types'
 
 
 /**
@@ -45,8 +46,8 @@ beforeAll( async () => {
  * Extract a fixture and list each placed solid with its placed area.
  *
  * @param path The fixture path.
- * @return {Placement[]} One entry per placement of a MANIFOLD_SOLID_BREP or
- * SHELL_BASED_SURFACE_MODEL.
+ * @return {Placement[]} One entry per placement of a MANIFOLD_SOLID_BREP,
+ * SHELL_BASED_SURFACE_MODEL or TESSELLATED_SOLID.
  */
 function placements( path: string ): Placement[] {
 
@@ -71,7 +72,8 @@ function placements( path: string ): Placement[] {
 
     const item = model!.getElementByLocalID( mesh.localID )
 
-    if ( !( item instanceof manifold_solid_brep ) && !( item instanceof shell_based_surface_model ) ) {
+    if ( !( item instanceof manifold_solid_brep ) && !( item instanceof shell_based_surface_model ) &&
+        !( item instanceof tessellated_solid ) ) {
       continue
     }
 
@@ -171,6 +173,20 @@ describe( 'AP214 representations that only restate part shape', () => {
     // Counting the relationship's endpoint as coverage dropped it: 0.
     expect( skin.length ).toBe( 1 )
     expect( skin[0].area ).toBeCloseTo( CUBE_AREA_MM2, 6 )
+  } )
+
+  test( 'a listing the walk skips is not coverage', () => {
+
+    const found = placements( 'data/ap214-shape-aspect-anchor.step' )
+    const body = found.filter( ( placement ) => placement.solid === 'TessBody' )
+
+    // #650, a plain SHAPE_REPRESENTATION, is walked but skips the
+    // TESSELLATED_SOLID (part shape only inside a
+    // TESSELLATED_SHAPE_REPRESENTATION, test-models#62), so the anchor TSR
+    // #653 is the one rendered copy. Counting #650's listing dropped it: 0.
+    // Two 1 mm squares: 2 mm².
+    expect( body.length ).toBe( 1 )
+    expect( body[0].area ).toBeCloseTo( 2, 6 )
   } )
 
   test( 'saved views do not place the part solid again (conway#733)', () => {

@@ -389,5 +389,15 @@ DATA;
 #633 = PROPERTY_DEFINITION('','skin data',#632);
 #634 = SHAPE_REPRESENTATION('',(#1341),#100);
 #635 = SHAPE_DEFINITION_REPRESENTATION(#633,#634);
+/* a tessellated solid a plain SHAPE_REPRESENTATION lists (where the walk skips it: a TESSELLATED_SOLID is part shape only inside a TESSELLATED_SHAPE_REPRESENTATION) and an anchor TSR lists: the anchor is its only rendered copy, kept */
+#640 = COORDINATES_LIST('',8,((300.,0.,0.),(301.,0.,0.),(301.,1.,0.),(300.,1.,0.),(300.,0.,1.),(301.,0.,1.),(301.,1.,1.),(300.,1.,1.)));
+#641 = COMPLEX_TRIANGULATED_FACE('bottom',#640,4,((0.,0.,-1.)),$,(1,4,3,2),(),((1,2,3,4)));
+#642 = COMPLEX_TRIANGULATED_FACE('top',#640,4,((0.,0.,1.)),$,(5,6,7,8),(),((1,2,3,4)));
+#643 = TESSELLATED_SOLID('TessBody',(#641,#642),$);
+#650 = SHAPE_REPRESENTATION('pmi association',(#643),#100);
+#651 = SHAPE_ASPECT('','tessellated data',#411,.F.);
+#652 = PROPERTY_DEFINITION('','tessellated data',#651);
+#653 = TESSELLATED_SHAPE_REPRESENTATION('',(#643),#100);
+#654 = SHAPE_DEFINITION_REPRESENTATION(#652,#653);
 ENDSEC;
 END-ISO-10303-21;

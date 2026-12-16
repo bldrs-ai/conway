@@ -8182,7 +8182,17 @@ export class AP214GeometryExtraction {
           visited.add( node )
 
           try {
+            const inTessellated = node.rep instanceof tessellated_shape_representation
+
             for ( const item of node.rep?.items ?? [] ) {
+              // The same context gate extractRepresentationItem applies
+              // (test-models#62): a TESSELLATED_SOLID listed outside a
+              // TESSELLATED_SHAPE_REPRESENTATION is skipped there, so that
+              // listing places nothing and covers nothing (codex on #883).
+              if ( item instanceof tessellated_solid && !inTessellated ) {
+                continue
+              }
+
               coveredByWalk.add( item.localID )
             }
           } catch {
