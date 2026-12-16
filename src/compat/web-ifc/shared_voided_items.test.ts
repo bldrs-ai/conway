@@ -313,6 +313,11 @@ function expectOwnGeometry( geometryIDs: Map< number, number[] > ) {
         // Derived, so in the band above the file's express IDs...
         expect( id ).toBeGreaterThanOrEqual( 2 ** 31 )
       }
+
+      // ...built from the product's express ID and its ordinal among the
+      // product's results, so no two stores can give two results one ID.
+      expect( ids ).toEqual(
+          ids.map( ( _, ordinal ) => 2 ** 31 + ordinal * 2 ** 26 + product ) )
     }
   }
 
