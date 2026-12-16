@@ -1621,9 +1621,10 @@ export class IfcGeometryExtraction {
       z: from.LocalOrigin.Coordinates[2],
     }
 
-    const [axis1Ref, axis2Ref] = IfcGeometryExtraction.baseAxis2D(
-        IfcGeometryExtraction.extractDirection(from.Axis1),
-        IfcGeometryExtraction.extractDirection(from.Axis2))
+    const axis1Ref: Vector3 =
+      IfcGeometryExtraction.extractDirection(from.Axis1) ?? { x: 1, y: 0, z: 0 }
+    const axis2Ref: Vector3 =
+      IfcGeometryExtraction.extractDirection(from.Axis2) ?? { x: 0, y: 1, z: 0 }
     const axis3Ref: Vector3 =
       IfcGeometryExtraction.extractDirection(from.Axis3) ?? { x: 0, y: 0, z: 1 }
 

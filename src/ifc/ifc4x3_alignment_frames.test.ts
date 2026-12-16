@@ -39,7 +39,8 @@ const WIDTH = 0.01
  * through an IfcDerivedProfileDef whose operator gives only Axis1 ('Rail'),
  * the same as a surface-curve sweep on the plane z = 0 ('Verge'), and once
  * with IfcParameterValue bounds ('Skipped'). 'Lintel' extrudes a 2 × 1
- * rectangle centred at (0.5, 0) through that operator 3 m straight up.
+ * rectangle centred at (0.5, 0) through that operator 3 m straight up, and
+ * 'Lintel3D' maps it through a 3D operator that turns Z to −Y.
  */
 function fixture( schema: string ): string {
   const sin = FULL_ROLL / Math.hypot( 1, FULL_ROLL )
@@ -133,6 +134,13 @@ DATA;
 #101=IFCSHAPEREPRESENTATION(#3,'Body','SweptSolid',(#100));
 #102=IFCPRODUCTDEFINITIONSHAPE($,$,(#101));
 #103=IFCBUILTELEMENT('0000000000000000000009',$,'Lintel',$,$,#71,#102,$);
+#107=IFCDIRECTION((0.,-1.,0.));
+#108=IFCCARTESIANTRANSFORMATIONOPERATOR3D(#31,#30,#1,$,#107);
+#109=IFCREPRESENTATIONMAP(#2,#101);
+#112=IFCMAPPEDITEM(#109,#108);
+#113=IFCSHAPEREPRESENTATION(#3,'Body','MappedRepresentation',(#112));
+#114=IFCPRODUCTDEFINITIONSHAPE($,$,(#113));
+#115=IFCBUILTELEMENT('000000000000000000000C',$,'Lintel3D',$,$,#71,#114,$);
 #110=IFCALIGNMENT('000000000000000000000A',$,'Axis',$,$,$,$,$);
 #111=IFCRELAGGREGATES('000000000000000000000B',$,$,$,#6,(#110));
 ENDSEC;
@@ -306,5 +314,12 @@ describe( 'IfcCartesianTransformationOperator2D axes', () => {
     expect( lintel.min ).toEqual( [ -0.5, -1.5, 0 ].map( ( v ) => expect.closeTo( v, 6 ) ) )
     expect( lintel.max ).toEqual( [ 0.5, 0.5, 3 ].map( ( v ) => expect.closeTo( v, 6 ) ) )
     expect( Math.abs( lintel.volume ) ).toBeCloseTo( 6, 5 )
+
+    // A 3D operator keeps its own axes: Axis1 X, Axis2 Z, Axis3 −Y maps
+    // (x, y, z) → (x, −z, y), out of the XY plane.
+    const mapped = bounds( products, 'Lintel3D' )
+
+    expect( mapped.min ).toEqual( [ -0.5, -3, -1.5 ].map( ( v ) => expect.closeTo( v, 5 ) ) )
+    expect( mapped.max ).toEqual( [ 0.5, 0, 0.5 ].map( ( v ) => expect.closeTo( v, 5 ) ) )
   } )
 } )
