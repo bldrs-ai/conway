@@ -576,6 +576,10 @@ running on the two operands; at the end of the walk it is what stops
 `calculateGeometrySize()` sums it, and the CLI's does not. The ~30% is those
 temporaries.
 
+> **Superseded in part by #874** (next section): the regression child now
+> runs at `OPTIMAL` by default, so its rows agree with the CLI's, and a
+> `capture` column states the mode per row. What follows is the #555 record.
+
 **So "make them agree" is off the table.** The digest below the perf capture
 iterates `model.geometry`, and `FULL` is what puts the intermediates in front
 of it — that is the regression's whole point. Dropping them to make one
@@ -631,6 +635,66 @@ The middle row is worth stating because it is easy to assume the split is only
 CLI-vs-regression. It has not been measured on a shared model — no corpus
 model loads through both children — so it is a structural claim from the code,
 not a number.
+
+## Resolved: the regression child measures the mode users run (#874)
+
+#871 made `OPTIMAL` free each product's CSG temporaries at the next product
+boundary, and `FULL` keeps that release off. With the regression child at
+`FULL`, the rc snapshot could not see #871 at all: a private boolean-heavy
+model the bake-off measured at a ~147 MB wasm heap after #871 stayed at 440
+in the snapshot. #874 asked whether the digest needs `FULL`.
+
+**What `FULL` buys the digest**, from the commit that introduced it
+(ccdd29c3, 2024-08): CSG operations were memoized so they are "exposed on
+top level IfcStepModel and can be tracked", and the digest hashes everything
+in `model.geometry` / `model.voidGeometry`, with operand columns on each
+boolean row. `FULL` keeps the temporaries in those maps, so each boolean
+operand and intermediate gets its own row.
+
+**Measured, public corpus, both modes in one sitting** (`--concurrency 1`,
+`CONWAY_REGRESSION_CAPTURE` selecting the mode): 181 digests, 148 identical,
+33 changed. Every change is rows **removed** at `OPTIMAL` — 8166 in all,
+every one a temporary (extruded and half-space operands, boolean and
+clipping intermediates, a CSG solid's primitives). No row appears only at
+`OPTIMAL`, no surviving row's hash changes, and `errors.csv` and
+`zero_geometry.csv` are identical. A scene item hashes the same in both
+modes, so renders cannot differ. The tier-A goldens in `data/` are
+byte-identical in both modes (none has a boolean).
+
+So the digest does not need `FULL` to detect a change: a moved intermediate
+moves the product it feeds. What `FULL` adds is localisation, the row for
+the operand that moved. #874 makes `OPTIMAL` the default and keeps `FULL`
+behind `CONWAY_REGRESSION_CAPTURE=full` for that diagnosis. The change moves
+the blessed digests once (the removed rows), so the switch lands with a
+re-bless of both corpora.
+
+**What the switch does to the memory columns** (public, three runs per mode,
+every figure repeating):
+
+| model | column | `FULL` | `OPTIMAL` |
+|---|---|---:|---:|
+| MB-Khaya | `geometryMemoryMb` | 22.25 | 16.81 |
+| MB-Khaya | `peakRssMb` | ~321 | ~374 |
+| MB-Khaya | `heapUsedMb` | ~77 | ~143 |
+| S_Office_Integrated Design Archi | `peakWasmHeapMb` | 70.63 | 58.81 |
+| S_Office_Integrated Design Archi | `geometryMemoryMb` | 32.55 | 20.76 |
+| ISSUE_098 | `peakRssMb` | ~443 | ~503 |
+| deep-faceted-difference | `geometryMemoryMb` | 8.92 | 0.77 |
+
+`peakWasmHeapMb` is no longer capture-independent (the #555 measurement
+above predates #871), and the RSS and V8-heap rise at `OPTIMAL` on MB-Khaya
+and ISSUE_098 is #871's own bookkeeping: with
+`releaseTemporariesPerProduct` turned off at `OPTIMAL`, both models read
+their `FULL` RSS again (MB-Khaya ~320, ISSUE_098 ~444). That is a cost of
+#871 on models whose temporaries are small, and it now shows in the
+snapshot, which is the point. Timings moved by less than the run-to-run
+scatter.
+
+`gen_delta_csv.cjs` therefore scopes **every memory column** to `capture`,
+reads a row's own `capture` cell before the writer's historical mode (an
+`ifc-regression` row without the column is `FULL`), and states
+`comparability = crossCapture` on such a row. The first delta after the
+switch carries no memory deltas on its IFC rows, by design.
 
 ### What the delta had to be taught
 
@@ -867,6 +931,7 @@ about the path every Share user takes.
 | #554 | add `retainedRssMb`, `retainedHeapUsedMb`, `retainedExternalMb`; pass `--expose-gc` to the regression children and the render server; add the teardown the regression children never had | nothing measured what is held after teardown, and a peak cannot see it |
 | #557 | IFC regression child extracts on the engine `main()` initialised, not a second one built in `geometryExtraction` | the alloc telemetry described an idle module, and the second engine put a ~55-60 MB constant in every IFC retention and RSS row plus its init in `geometryTimeMs`; those IFC baselines move once |
 | #554 (decision, after the two-pass A/B ran) | the settle stays **always on**; the gc-off control pass and its comparison become opt-in (`perf_ab` dispatch input), off for a release | the question was answered: run 32601886424's public job priced the settle at +2.9% of pass wall-clock with the timing columns unmoved. Re-measuring a settled condition on every rc doubled the perf portion of the most expensive job in CI for no new signal. Not deleted — a between-run comparison cannot answer this, so the in-one-job machinery is the only way to ask again |
+| #874 | the IFC regression child runs at `OPTIMAL` by default (`CONWAY_REGRESSION_CAPTURE=full` for the old mode); every perf row and snapshot row gains a `capture` column; the snapshot README names the mode; `gen_delta_csv.cjs` scopes every memory column to capture | the blessed snapshot measured a mode no user runs, with #871's release off. The digest loses only temporary rows (8166 over 33 public models), with every kept row byte-identical |
 | #555 | add a `writer` column to every perf row; `gen_delta_csv.cjs` refuses to difference `geometryMemoryMb` and the three retention columns across two stated writers that disagree | one column meant two things. The IFC regression child runs at `MemoizationCapture.FULL`, so its `geometryMemoryMb` includes the CSG temporaries the CLI's excludes — 22.3 vs 16.8 MB on MB-Khaya, ~30% of pure methodology, in the column read for memory regressions. Making them agree would move digests, so the divergence is named instead. Additive, and an absent `writer` counts as comparable, so historical deltas survive |
 | #555 (via #570 review) | the cross-writer guard becomes a two-trait matrix (`harness`, `capture`) and covers every process memory column, not just `geometryMemoryMb` and retention; legacy rows get their writer inferred from the scraped columns | withholding only two column families left `rssMb`/`peakRssMb`/heap/external publishing a harness difference as a change, against the snapshot README's own statement that a regression child excludes a GL context and a scene graph. `peakWasmHeapMb` stays comparable: measured at 101.56 MB under **both** capture modes. Treating an unknown writer as comparable was a choice, not a necessity — provenance is recoverable from the scraped columns, and without it a historical headless-three snapshot differences against a regression one and publishes the 16.8-vs-22.3 MB gap as real |
 | #555/#562 (via #570 review, round 3) | `parseTimeMs` and `geometryTimeMs` join the cross-harness guard, which now withholds **every** measurement column, leaving only `filename` / `loadStatus` / `uname` / `schemaVersion` / `engine` and the columns that say why; a `comparability` column states `sameHarness` / `crossHarness` / `unknown` per row. Structural follow-up in conway#572 | the stage clocks subtract non-equivalent intervals too — the child's parse clock includes `parseHeader` and its geometry clock includes constructing `IfcGeometryExtraction` (two native identity matrices, four memory pools), where the loader excludes both. Left comparable for one round because the magnitude was unmeasured, which is the wrong test: unmeasured is not zero and comparability is categorical. With these added the matrix converges — two harnesses share identity columns and nothing else |

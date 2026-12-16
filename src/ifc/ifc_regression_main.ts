@@ -16,7 +16,13 @@ import path from 'path'
 import fsPromises from 'fs/promises'
 import EntityTypesIfc from './ifc4_gen/entity_types_ifc.gen'
 import { IfcBooleanResult } from './ifc4_gen'
-import { MemoizationCapture, RegressionCaptureState } from '../core/regression_capture_state'
+import {
+  MemoizationCapture,
+  REGRESSION_CAPTURE_ENV,
+  RegressionCaptureState,
+  memoizationCaptureName,
+  parseMemoizationCapture,
+} from '../core/regression_capture_state'
 import { wasmHeapByteLength } from '../core/wasm_heap'
 import { extractModelInfo } from '../loaders/loading_utilities'
 import { Ifc4x3IneligibleError } from './ifc4x3_ifc4_compat'
@@ -81,6 +87,32 @@ const UNMEASURED = 'N/A'
 const PERF_WRITER = 'ifc-regression'
 
 /**
+ * The memoization capture mode this child extracts under (conway#874).
+ *
+ * OPTIMAL by default: it is the mode every shipped loader runs, and the one
+ * in which #871's per-product release of CSG temporaries is on, so the perf
+ * row's memory and timing columns are the ones a user's load has.
+ *
+ * Until conway#874 this child ran at FULL, which keeps every CSG temporary
+ * (boolean operands, the intermediate results of nested booleans, a CSG
+ * solid's primitives) in `model.geometry` / `model.voidGeometry` — the maps
+ * the digest hashes item by item — and turns the per-product release off.
+ * Measured over the public corpus (conway#874): the OPTIMAL digest is a
+ * strict subset of the FULL one. 33 of 181 digests lose rows (8166 in all,
+ * every one a temporary), no row's hash changes, no row appears, and
+ * errors.csv and zero_geometry.csv are identical. So a scene item hashes
+ * the same either way and renders cannot differ; what FULL adds is a row
+ * per intermediate, which localises a CSG regression to the operand that
+ * moved rather than only the product it feeds.
+ *
+ * `CONWAY_REGRESSION_CAPTURE=full` brings those rows back for that kind of
+ * diagnosis. Its digests are not comparable with the blessed (OPTIMAL)
+ * baselines, and the perf row's `capture` column says which mode wrote it.
+ */
+const regressionCapture =
+  parseMemoizationCapture( process.env[ REGRESSION_CAPTURE_ENV ], MemoizationCapture.OPTIMAL )
+
+/**
  * The memory figures one perf row carries, each captured at the point in the
  * load where it means what its column name says — not at write time.
  *
@@ -138,19 +170,25 @@ function capturePerfMemory(
  * WHICH PIPELINE PRODUCED THE ROW (conway#555):
  *
  *   writer           The pipeline that measured this row. It is here because
- *                    `geometryMemoryMb` MEANS SOMETHING DIFFERENT depending
- *                    on the answer, and nothing in the file used to say so:
- *                    this child sets
- *                    `RegressionCaptureState.memoization = FULL`, which is
- *                    what stops `deleteTemporaries()` running and keeps every
- *                    CSG intermediate and boolean operand in
- *                    `model.geometry` — the map `calculateGeometrySize()`
- *                    sums. The digest below needs those temporaries, so this
- *                    is not a defect to fix by making the numbers agree; it
- *                    is a divergence to name. MB-Khaya reads 22.3 MB here
- *                    against the CLI's 16.8 MB, a ~30% gap that is pure
- *                    methodology. `gen_delta_csv.cjs` refuses to difference
- *                    the pipeline-dependent columns across two writers.
+ *                    the harness decides what the process-level columns
+ *                    enclose (a regression child, a CLI and the three.js
+ *                    loader hold different things resident), and nothing
+ *                    in the file used to say so. `gen_delta_csv.cjs`
+ *                    refuses to difference measurements across harnesses.
+ *
+ *   capture          `RegressionCaptureState.memoization` for this load,
+ *                    `optimal` or `full` (conway#874). FULL keeps every CSG
+ *                    temporary in `model.geometry`, the map
+ *                    `calculateGeometrySize()` sums, and turns off #871's
+ *                    per-product release, so the memory columns depend on
+ *                    it: MB-Khaya's `geometryMemoryMb` reads 22.3 MB at FULL
+ *                    against 16.8 MB at OPTIMAL (conway#555's whole CLI gap),
+ *                    and its `peakRssMb` / `heapUsedMb` read ~55-65 MB
+ *                    HIGHER at OPTIMAL, from the release's bookkeeping.
+ *                    This child runs OPTIMAL unless
+ *                    `CONWAY_REGRESSION_CAPTURE=full`; the AP214 child is
+ *                    always OPTIMAL. Rows blessed before the column existed
+ *                    are FULL for this writer.
  *
  * WHICH COLUMNS ARE TIME, AND OVER WHAT (conway#562):
  *
@@ -306,12 +344,13 @@ async function writePerfCsvIfRequested(
   const fileName = csvSafeString( path.basename( ifcFile ) )
 
   const header =
-    'file,status,writer,parseTimeMs,geometryTimeMs,totalTimeMs,' +
+    'file,status,writer,capture,parseTimeMs,geometryTimeMs,totalTimeMs,' +
     'parsePlusGeometryMs,geometryMemoryMb,' +
     'peakWasmHeapMb,rssMb,peakRssMb,heapUsedMb,heapTotalMb,externalMb,' +
     'arrayBuffersMb,retainedRssMb,retainedHeapUsedMb,retainedExternalMb\n'
   const row =
-    `${fileName},${status},${PERF_WRITER},${parseTimeMs},${geometryTimeMs},` +
+    `${fileName},${status},${PERF_WRITER},` +
+    `${memoizationCaptureName( regressionCapture )},${parseTimeMs},${geometryTimeMs},` +
     `${totalTimeMs},${parsePlusGeometryMs},` +
     `${geometryMemoryMb},${peakWasmHeapMb},${rssMb},${peakRssMb},` +
     `${heapUsedMb},${heapTotalMb},${externalMb},${arrayBuffersMb},` +
@@ -941,7 +980,12 @@ function geometryExtraction(model: IfcStepModel): IfcSceneBuilder | undefined {
   // diff, where an unguarded empty read would have been a quiet one.
   conwayModel.releaseCanonicalTopology = true
 
-  RegressionCaptureState.memoization = MemoizationCapture.FULL
+  // Set before the walk: the per-product temporary release (#871) and the
+  // end-of-walk deleteTemporaries() read it as they go. At OPTIMAL, the
+  // default, the corpus exercises that release the way a shipped load does,
+  // so a released temporary that a later product still needed shows up as a
+  // digest diff here rather than only in Share (conway#874).
+  RegressionCaptureState.memoization = regressionCapture
 
   // parse + extract data model + geometry data
   const [extractionResult, scene] =

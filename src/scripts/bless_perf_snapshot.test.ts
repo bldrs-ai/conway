@@ -19,17 +19,19 @@ const require_ = createRequire(import.meta.url)
 // Resolved from the repo root: the test runs from compiled/src/scripts, and
 // scripts/ is not part of the tsc build. Jest's rootDir is the repo root.
 const {
-  DETAIL_COLUMNS, findPreviousSnapshot, isChronologicalDelta, removeStaleDeltas,
-  renderReadme, writeDetailCsv, versionCompare,
+  DETAIL_COLUMNS, countCaptures, findPreviousSnapshot, isChronologicalDelta,
+  removeStaleDeltas, renderReadme, writeDetailCsv, versionCompare,
 } =
   require_(path.resolve(process.cwd(), 'scripts/bless_perf_snapshot.cjs')) as {
     DETAIL_COLUMNS: string[],
+    countCaptures: (rows: Record<string, string>[]) => Record<string, number>,
     isChronologicalDelta: (name: string, version: string) => boolean,
     renderReadme: (info: {
       engine: string,
       repoName: string,
       modelCount: number,
       retentionCount: number,
+      captureCounts?: Record<string, number>,
       deltaName: string,
       previousName: string,
     }) => string,
@@ -59,13 +61,14 @@ afterEach(() => {
 
 describe('writeDetailCsv', () => {
 
-  test('maps perf.csv onto the 22-column convention, N/A for unmeasured', () => {
+  test('maps perf.csv onto the fixed column convention, N/A for unmeasured', () => {
     const out = path.join(workDir, 'performance-detail.csv')
 
     writeDetailCsv(
       [{
         file: 'Snowdon Towers Sample Architectural_IFC4.ifc',
         status: 'OK',
+        capture: 'optimal',
         parseTimeMs: '1200',
         geometryTimeMs: '5400',
         totalTimeMs: '6600',
@@ -105,6 +108,8 @@ describe('writeDetailCsv', () => {
     expect(cell('geometryTimeMs')).toBe('5400')
     expect(cell('totalTimeMs')).toBe('6600')
     expect(cell('rssMb')).toBe('812.50')
+    // conway#874: which memoization mode the memory columns were measured in.
+    expect(cell('capture')).toBe('optimal')
 
     // The columns #552 added to the conway-native writer. geometryMemoryMb is
     // what regressed: the writer stopped emitting it, and this mapping
@@ -166,6 +171,8 @@ describe('writeDetailCsv', () => {
     expect(row[DETAIL_COLUMNS.indexOf('retainedRssMb')]).toBe('N/A')
     expect(row[DETAIL_COLUMNS.indexOf('retainedHeapUsedMb')]).toBe('N/A')
     expect(row[DETAIL_COLUMNS.indexOf('retainedExternalMb')]).toBe('N/A')
+    // No capture before conway#874: stated as unknown, not guessed as FULL.
+    expect(row[DETAIL_COLUMNS.indexOf('capture')]).toBe('N/A')
     // The columns it does carry are unaffected.
     expect(row[DETAIL_COLUMNS.indexOf('rssMb')]).toBe('812.50')
   })
@@ -523,25 +530,36 @@ describe('renderReadme', () => {
     expect(text).toContain('on an `OK` row as\nmuch as a failed one')
   })
 
-  test('attributes the geometryMemoryMb split to the writers #555 measured', () => {
-    // #555 measured 16.8 vs 22.3 MB between `ifc_command_line_main` and the
-    // IFC regression child - two IFC pipelines. MB-Khaya never reaches the
-    // AP214 child, so pinning that figure to the IFC-row-vs-STEP-row split
-    // this file mixes would cite evidence for a claim it does not support.
+  test('attributes the memory split to the capture mode (#555, #874)', () => {
+    // #555 measured 16.8 vs 22.3 MB on MB-Khaya between the IFC CLI and the
+    // IFC regression child; #874 traced it to the capture mode and moved the
+    // child to OPTIMAL. The README has to say which mode older rows are in,
+    // or the first delta after the switch reads as a memory win.
     const text = renderReadme(info)
 
-    expect(text).toContain('The IFC **CLI** and the IFC\nregression child read 16.8 vs 22.3 MB')
-    expect(text).toContain('has not been measured on a shared model')
-
-    // The mechanism, not just the size of the gap: a reader who knows it is
-    // the memoization capture mode can tell which of their own two numbers
-    // is which, and knows the divergence is deliberate rather than a bug
-    // awaiting a fix.
     expect(text).toContain('RegressionCaptureState.memoization')
-    expect(text).toContain('deleteTemporaries')
-
-    // And that the file now discloses it per row rather than in prose only.
+    expect(text).toContain('`capture` column')
+    expect(text).toContain('conway/issues/874')
+    expect(text).toContain('every IFC row of an older\nsnapshot is a `full` row')
     expect(text).toContain('`writer` column')
+  })
+
+  test('names the capture mode the snapshot was measured in', () => {
+    expect(renderReadme({ ...info, captureCounts: { optimal: 3 } }))
+        .toContain('Memoization capture: `optimal` on every row.')
+
+    // A perf.csv from before the column, or an override, must not be
+    // passed off as a single mode.
+    const mixed = renderReadme({ ...info, captureCounts: { 'optimal': 2, 'N/A': 1 } })
+
+    expect(mixed).toContain('Memoization capture is **mixed**')
+    expect(mixed).toContain('`optimal` on 2')
+  })
+
+  test('countCaptures counts a row with no capture as N/A', () => {
+    expect(countCaptures([
+      { capture: 'optimal' }, { capture: 'optimal' }, { capture: '' }, {},
+    ])).toEqual({ 'optimal': 2, 'N/A': 2 })
   })
 
   test('says totalTimeMs is a wall clock, and that it moved once', () => {

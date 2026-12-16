@@ -9,20 +9,20 @@ import { createRequire } from 'module'
  * Two perf-CSV defects that are the same shape: one column, two meanings.
  *
  * **conway#555 — `geometryMemoryMb` depends on which pipeline wrote the row.**
- * The IFC regression child sets
+ * The IFC regression child used to set
  * `RegressionCaptureState.memoization = MemoizationCapture.FULL`, which is
  * what stops `deleteTemporaries()` running and leaves every CSG intermediate
  * and boolean operand in `model.geometry` — the map `calculateGeometrySize()`
- * sums. MB-Khaya therefore reads 22.3 MB there against the CLI's 16.8: a ~30%
- * gap with no change behind it. The digest walks those temporaries, so making
- * the numbers agree is not on the table; the divergence gets NAMED instead,
- * with a `writer` column, and the delta refuses to difference the
- * pipeline-dependent columns across two writers.
+ * sums. MB-Khaya therefore read 22.3 MB there against the CLI's 16.8: a ~30%
+ * gap with no change behind it. The divergence got NAMED, with a `writer`
+ * column, and the delta refuses to difference the pipeline-dependent columns
+ * across two writers.
  *
- * It is not only CLI-vs-regression, which is worth pinning because it is
- * easy to assume otherwise: `memoization` is a process-global and the two
- * regression children are separate processes, so only the IFC one sets FULL.
- * A mixed IFC/STEP corpus aggregates two capture modes into one column.
+ * conway#874 moved the IFC child to OPTIMAL by default (FULL stays behind
+ * `CONWAY_REGRESSION_CAPTURE=full`) and added a `capture` column, so a row
+ * states its mode rather than the reader inferring it from the writer.
+ * `memoization` is a process-global and the two regression children are
+ * separate processes, so the AP214 child never honours the override.
  *
  * **conway#562 §1 — `totalTimeMs` was not the load's total.** On the
  * regression children it was `geomEndMs - parseStartMs` with `geomStartMs`
@@ -139,14 +139,21 @@ describe('the perf row says which pipeline measured it (conway#555)', () => {
     expect(writerOf(ap214Source)).toBe('ap214-regression')
   })
 
-  test('only the IFC child raises memoization capture to FULL', () => {
-    // The mechanism behind the 16.8-vs-22.3 MB gap, pinned so that a later
-    // change making the two children agree is noticed here rather than
-    // leaving the `writer` column explaining a divergence that no longer
-    // exists. `memoization` is a process-global and these are separate
-    // processes, so this really is per-child state.
-    expect(ifcSource).toMatch(/RegressionCaptureState\.memoization =\s*\n?\s*MemoizationCapture\.FULL/)
+  test('the IFC child defaults to OPTIMAL capture and only it reads the override', () => {
+    // conway#874: the blessed perf numbers have to come from the mode users
+    // run. A default that drifted back to FULL would put #871's release
+    // back out of the snapshot without anything else noticing, so the
+    // default is pinned here. `memoization` is a process-global and these
+    // are separate processes, so the override really is per-child state.
+    expect(ifcSource).toMatch(
+        /parseMemoizationCapture\(\s*process\.env\[\s*REGRESSION_CAPTURE_ENV\s*\],\s*MemoizationCapture\.OPTIMAL\s*\)/)
+    expect(ifcSource).toMatch(/RegressionCaptureState\.memoization = regressionCapture/)
+    expect(ap214Source).not.toContain('REGRESSION_CAPTURE_ENV')
     expect(ap214Source).not.toContain('MemoizationCapture.FULL')
+  })
+
+  test('both children write the capture column', () => {
+    expect(perfHeaderOf(ifcSource).split(',')).toContain('capture')
   })
 
   test('writeDetailCsv carries the writer through, or N/A without one', () => {
@@ -753,14 +760,19 @@ describe('legacy provenance is inferred, not assumed comparable', () => {
 describe('the comparability guard covers the harness columns', () => {
 
   /**
-   * Difference two single-row snapshots that differ only in writer.
+   * Difference two single-row snapshots that differ only in writer and,
+   * optionally, the stated capture mode.
    *
    * @param writer1 Older row's writer.
    * @param writer2 Newer row's writer.
+   * @param capture1 Older row's `capture` cell; omitted, the file has no
+   * `capture` column at all, as every snapshot before conway#874.
+   * @param capture2 Newer row's `capture` cell, likewise.
    * @return {(column: string) => string} Cell accessor.
    */
   function acrossWriters(
-      writer1: string, writer2: string ): (column: string) => string {
+      writer1: string, writer2: string,
+      capture1?: string, capture2?: string ): (column: string) => string {
 
     const columns = 'loadStatus,writer,uname,engine,filename,schemaVersion,' +
       'parseTimeMs,geometryTimeMs,totalTimeMs,parsePlusGeometryMs,' +
@@ -775,17 +787,22 @@ describe('the comparability guard covers the harness columns', () => {
      * @param name File name.
      * @param writer The writer cell.
      * @param bump Added to every numeric column.
+     * @param capture The capture cell, or undefined for no column.
      * @return {string} Path.
      */
-    const write = (name: string, writer: string, bump: number) => {
+    const write = (
+        name: string, writer: string, bump: number, capture?: string) => {
       const file = path.join(workDir, name)
       const n = (base: number) => (base + bump).toFixed(2)
+      const captureHeader = capture !== undefined ? ',capture' : ''
+      const captureCell = capture !== undefined ? `,${capture}` : ''
 
       fs.writeFileSync(file,
-          `${columns}\n` +
+          `${columns}${captureHeader}\n` +
           `OK,${writer},x64,conway1.0.0-ci,mep.ifc,N/A,10,20,35,30,` +
           `${n(20)},${n(100)},${n(400)},${n(410)},${n(200)},${n(220)},` +
-          `${n(50)},${n(48)},${n(300)},${n(9)},${n(46)},N/A,N/A\n`, 'utf8')
+          `${n(50)},${n(48)},${n(300)},${n(9)},${n(46)},N/A,N/A` +
+          `${captureCell}\n`, 'utf8')
 
       return file
     }
@@ -793,7 +810,8 @@ describe('the comparability guard covers the harness columns', () => {
     const out = path.join(workDir, 'guard-delta.csv')
 
     generateDeltaCSV(
-        write('g-older.csv', writer1, 0), write('g-newer.csv', writer2, 1), out)
+        write('g-older.csv', writer1, 0, capture1),
+        write('g-newer.csv', writer2, 1, capture2), out)
 
     const records = parseCsv(fs.readFileSync(out, 'utf8'))
 
@@ -818,27 +836,72 @@ describe('the comparability guard covers the harness columns', () => {
     }
   })
 
-  test('the same harness at a different capture withholds only the payload', () => {
-    // ifc-regression vs ap214-regression: one process shape, two capture
-    // modes. Only the column the capture mode reaches is withheld.
+  const TIMING_COLUMNS = [
+    'parseTimeMsDelta', 'geometryTimeMsDelta', 'totalTimeMsDelta',
+  ]
+
+  test('the same harness at a different capture withholds every memory column', () => {
+    // ifc-regression (no capture column: a pre-#874 row, so FULL) vs
+    // ap214-regression (always OPTIMAL): one process shape, two capture
+    // modes. Since #871 OPTIMAL frees each product's temporaries, so the
+    // mode reaches the wasm heap and the process memory too — measured at
+    // #874, S_Office's peakWasmHeapMb 70.63 FULL vs 58.81 OPTIMAL and
+    // MB-Khaya's peakRssMb ~321 vs ~374. The timings stay comparable.
     const cell = acrossWriters('ap214-regression', 'ifc-regression')
 
     expect(cell('geometryMemoryMbDelta')).toBe('N/A')
+    expect(cell('peakWasmHeapMbDelta')).toBe('N/A')
 
     for (const column of HARNESS_COLUMNS) {
-      expect(Number(cell(column))).toBeCloseTo(1, 5)
+      expect(cell(column)).toBe('N/A')
     }
+
+    // The fixture's timing cells are the same on both sides (only the
+    // memory cells are bumped), so a kept timing column reads 0, not N/A.
+    for (const column of TIMING_COLUMNS) {
+      expect(cell(column)).toBe('0')
+    }
+
+    expect(cell('comparability')).toBe('crossCapture')
   })
 
-  test('peakWasmHeapMb survives a capture change, because it is measured to', () => {
-    // Measured, not assumed: MB-Khaya reads peakWasmHeapMb 101.56 MB under
-    // BOTH capture modes, against a geometryMemoryMb of 16.82 vs 22.26. The
-    // linear memory is a grow-only high-water and the temporaries are
-    // allocated either way; FULL only keeps the JS-side handles. Withholding
-    // it would cost a real signal for a difference that does not exist.
-    const cell = acrossWriters('ap214-regression', 'ifc-regression')
+  test('a stated capture overrides the writer\'s historical mode', () => {
+    // conway#874: an ifc-regression row that says `optimal` is an OPTIMAL
+    // row, so it differences fully against the AP214 child...
+    const same = acrossWriters(
+        'ap214-regression', 'ifc-regression', 'optimal', 'optimal')
+
+    expect(Number(same('geometryMemoryMbDelta'))).toBeCloseTo(1, 5)
+    expect(Number(same('peakWasmHeapMbDelta'))).toBeCloseTo(1, 5)
+    expect(same('comparability')).toBe('sameHarness')
+
+    // ...and NOT against a pre-#874 ifc-regression row, which has no column
+    // and was FULL. This is the first delta after the switch.
+    const switched = acrossWriters(
+        'ifc-regression', 'ifc-regression', undefined, 'optimal')
+
+    expect(switched('geometryMemoryMbDelta')).toBe('N/A')
+    expect(switched('peakRssMbDelta')).toBe('N/A')
+    expect(switched('geometryTimeMsDelta')).toBe('0')
+    expect(switched('comparability')).toBe('crossCapture')
+  })
+
+  test('two stated captures that differ withhold the memory columns', () => {
+    const cell = acrossWriters(
+        'ifc-regression', 'ifc-regression', 'full', 'optimal')
+
+    expect(cell('peakWasmHeapMbDelta')).toBe('N/A')
+    expect(cell('comparability')).toBe('crossCapture')
+  })
+
+  test('an unrecognised capture cell falls back to the writer', () => {
+    // A guess is worse than the writer's own history: an unknown value
+    // neither invents a mode nor blanks a column on its own.
+    const cell = acrossWriters(
+        'ifc-regression', 'ifc-regression', 'N/A', 'N/A')
 
     expect(Number(cell('peakWasmHeapMbDelta'))).toBeCloseTo(1, 5)
+    expect(cell('comparability')).toBe('sameHarness')
   })
 
   test('one harness and one capture differences everything', () => {
