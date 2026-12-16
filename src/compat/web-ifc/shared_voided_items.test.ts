@@ -309,9 +309,24 @@ function expectOwnGeometry( geometryIDs: Map< number, number[] > ) {
     if ( voided.has( product ) ) {
       for ( const id of ids ) {
         expect( users.get( id ) ).toBe( 1 )
+
+        // Derived, so in the band above the file's express IDs...
+        expect( id ).toBeGreaterThanOrEqual( 2 ** 31 )
       }
     }
   }
+
+  // ...and every ID fits the Uint32Arrays consumers pack them into (Share's
+  // engine-worker placement stream and GLB instance tables): a wider one is
+  // truncated there and can collide with another.
+  const all = [ ...users.keys() ]
+
+  for ( const id of all ) {
+    expect( Number.isInteger( id ) ).toBe( true )
+    expect( id ).toBeLessThanOrEqual( 0xFFFFFFFF )
+  }
+
+  expect( [ ...Uint32Array.from( all ) ] ).toEqual( all )
 }
 
 /**

@@ -35,6 +35,7 @@ export class IfcModelGeometry implements ModelGeometry {
   private derivedExpressIDs_?: number[]
   private derivedKeys_?: Map< string, number >
   private derivedExpressIDsTaken_?: Set< number >
+  private derivedByOwner_?: Map< number, number[] >
 
   /**
    * Where derived local IDs start: above any element local ID (they are
@@ -107,13 +108,14 @@ export class IfcModelGeometry implements ModelGeometry {
 
       localID = IfcModelGeometry.DERIVED_LOCAL_ID_BASE + sources.length
 
-      // A collision of the 52-bit hash is not expected on any real model
-      // (about n^2 / 2^53 for n results); probing keeps IDs unique in this
-      // store should one happen, at the cost of that one ID's agreement
-      // with another store's.
+      // The hash is 31 bits, so two of one store's n results collide with
+      // probability about n^2 / 2^32 (D3D224's ~13.6k: about 4 %), and a
+      // real express ID can sit in the band in principle. Probing past both
+      // keeps every ID unique within this store; the probed one alone loses
+      // its agreement with other stores (see derivedExpressID_).
       let expressID = this.derivedExpressID_( sourceLocalID, ownerLocalID, placementLocalID )
 
-      while ( taken.has( expressID ) ) {
+      while ( taken.has( expressID ) || this.model.resolveExpressID( expressID ) !== void 0 ) {
         expressID = expressID + 1 < IfcModelGeometry.DERIVED_EXPRESS_ID_END ?
           expressID + 1 : IfcModelGeometry.DERIVED_EXPRESS_ID_BASE
       }
@@ -122,19 +124,49 @@ export class IfcModelGeometry implements ModelGeometry {
       sources.push( sourceLocalID )
       expressIDs.push( expressID )
       keys.set( triple, localID )
+
+      const byOwner = ( this.derivedByOwner_ ??= new Map() )
+      const owned = byOwner.get( ownerLocalID )
+
+      if ( owned === void 0 ) {
+        byOwner.set( ownerLocalID, [ localID ] )
+      } else {
+        owned.push( localID )
+      }
     }
 
     return localID
   }
 
+  /**
+   * The derived keys minted for one product, in the order they were first
+   * minted: where its voided results are stored, rather than under its
+   * items' own keys (see {@link derivedLocalID}). The stored mesh may since
+   * have been evicted.
+   *
+   * @param ownerLocalID The product.
+   * @return {number[]} Its derived keys; empty for none.
+   */
+  public derivedLocalIDsOf( ownerLocalID: number ): readonly number[] {
+    return this.derivedByOwner_?.get( ownerLocalID ) ?? []
+  }
+
   /* eslint-disable no-magic-numbers -- the hash's bit widths and mixing
      constants are the hash. */
 
-  /** Where derived express IDs start: 2^52, above any real express ID. */
-  public static readonly DERIVED_EXPRESS_ID_BASE = 2 ** 52
+  /**
+   * Where derived express IDs start: 2^31, above the express IDs real files
+   * use (they are dense from #1; a clash is probed past in derivedLocalID).
+   */
+  public static readonly DERIVED_EXPRESS_ID_BASE = 2 ** 31
 
-  /** Where they end: 2^53, the last exactly representable integer. */
-  public static readonly DERIVED_EXPRESS_ID_END = 2 ** 53
+  /**
+   * Where they end: 2^32, so an ID survives a Uint32Array. Consumers pack
+   * geometry IDs into one (Share's engine-worker placement stream and its
+   * GLB BLDRS_instance_tables); a wider ID would be truncated there and
+   * collide again.
+   */
+  public static readonly DERIVED_EXPRESS_ID_END = 2 ** 32
 
   /**
    * The express ID a derived result is identified by, from what it is: its
@@ -149,10 +181,18 @@ export class IfcModelGeometry implements ModelGeometry {
    * different products' cuts there, and the consumer reused the first cut
    * for the second (codex finding on bldrs-ai/conway#884).
    *
+   * The cost of fitting in 32 bits: two different results hash alike with
+   * probability about n^2 / 2^32 over a model's n. Within one store the
+   * collision is probed past (derivedLocalID). Across stores it is not
+   * seen: two shards that each hold one of the pair both send the same ID,
+   * and a consumer keying its buffers on it draws one product's cut for
+   * the other — the pre-#825 symptom, for that one pair. A preview
+   * generation's collision is replaced when the durable pump re-extracts.
+   *
    * @param sourceLocalID The representation item.
    * @param ownerLocalID The product.
    * @param placementLocalID The scene transform's local ID, or -1.
-   * @return {number} An integer in [2^52, 2^53).
+   * @return {number} An integer in [2^31, 2^32).
    */
   private derivedExpressID_(
       sourceLocalID: number,
@@ -163,8 +203,7 @@ export class IfcModelGeometry implements ModelGeometry {
     const stable = ( localID: number ) =>
       localID < 0 ? -1 : ( model.getExpressIDByLocalID( localID ) ?? -( localID + 2 ) )
 
-    // Two independent 32-bit mixes (murmur3's finalizer over a
-    // multiply-xor fold) give 52 bits between them.
+    // A multiply-xor fold with murmur3's finalizer, 31 bits of it kept.
     const fold = ( seed: number ) => {
 
       let h = seed
@@ -181,10 +220,7 @@ export class IfcModelGeometry implements ModelGeometry {
       return ( h ^ ( h >>> 16 ) ) >>> 0
     }
 
-    const high = fold( 0x2545f491 )
-    const low = fold( 0x5bd1e995 ) >>> 12
-
-    return IfcModelGeometry.DERIVED_EXPRESS_ID_BASE + high * 2 ** 20 + low
+    return IfcModelGeometry.DERIVED_EXPRESS_ID_BASE + ( fold( 0x2545f491 ) >>> 1 )
   }
   /* eslint-enable no-magic-numbers */
 
@@ -227,8 +263,8 @@ export class IfcModelGeometry implements ModelGeometry {
    * be — that is the collision conway#825 is about: Share keys its buffers
    * on this ID and would draw one product's cut for every product sharing
    * the item — so it is a hash of its item, product and placement in
-   * [2^52, 2^53), above any real express ID and the same in every geometry
-   * store over the file (see derivedExpressID_). It names no record:
+   * [2^31, 2^32), which fits the Uint32Arrays consumers pack IDs into, and
+   * the same in every geometry store over the file (see derivedExpressID_). It names no record:
    * GetLine on it finds nothing, as for any geometry ID that is not an
    * item's.
    *
