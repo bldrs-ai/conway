@@ -1006,6 +1006,218 @@ export class LevelCurve implements LinearReferenceCurve {
 
 
 /**
+ * One segment of a cant layout: how far the reference point is raised
+ * above its base curve (the "deviating elevation") and how far the frame is
+ * rolled about the tangent, over a span of distance along.
+ *
+ * Both are given at the span's two ends, read from the placements of this
+ * segment and of the next one (ADD2 IfcSegmentedReferenceCurve: "the axes
+ * … are interpolated between the initial curve segment placement and the
+ * placement of the subsequent curve segment"), and the parent curve's
+ * curvature gives the shape between them (see {@link cantShape}).
+ */
+export interface CantSpan {
+
+  /** Distance along the base curve where the span starts and ends. */
+  startDistance: number
+  endDistance: number
+
+  /** Deviating elevation at each end. */
+  startElevation: number
+  endElevation: number
+
+  /**
+   * tan ψ at each end, ψ the roll about the tangent, positive when the
+   * frame's `up` turns towards its `lateral` (left), as it does when the
+   * right rail is the raised one. tan ψ is the cant over the rail-head
+   * distance, D / b, so a value interpolated as tan ψ is the cant itself
+   * interpolated.
+   */
+  startRoll: number
+  endRoll: number
+
+  /**
+   * The transition's shape: 0 at the start, 1 at the end, as a function of
+   * the distance from the span's start.
+   */
+  shape: ( s: number ) => number
+}
+
+
+/**
+ * The transition shape of a cant segment from its parent curve's curvature
+ * κ, normalised to run 0 → 1 over the segment:
+ *
+ *   f(s) = (κ(s) − κ(0)) / (κ(L) − κ(0))
+ *
+ * A cant layout reuses the spirals as transition functions: the cant, and
+ * the deviating elevation with it, is affine in the parent's curvature. A
+ * clothoid (κ linear in s) gives ADD2's LINEARTRANSITION, a cosine spiral
+ * (κ = 1/A0 + cos(πs/L)/A1) its COSINECURVE ½(1 − cos πξ), and so on; bSI's
+ * segmented-reference-curve sample bears this out exactly (deviating
+ * elevation L·κ(s), cant D/b in its placement's Axis). A parent of constant
+ * curvature (a line, a circle) is a linear transition, which is constant
+ * when its two ends agree.
+ *
+ * @param curvature κ at a distance s from the segment's start.
+ * @param length The segment's length L.
+ * @return {((s: number) => number) | string} The shape, or why not: a
+ * parent whose curvature varies but ends where it started has no
+ * normalisation.
+ */
+export function cantShape(
+    curvature: ( s: number ) => number, length: number ): ( ( s: number ) => number ) | string {
+
+  if ( !( length > 0 ) ) {
+    return ( _s ) => 0
+  }
+
+  const k0 = curvature( 0 )
+  const k1 = curvature( length )
+  const probes = CANT_SHAPE_PROBES.map( ( probe ) => curvature( probe * length ) )
+  // Relative to the largest curvature seen, so ends that agree only to
+  // rounding (sin 2π) still read as agreeing.
+  const scale = Math.max(
+      Math.abs( k0 ), Math.abs( k1 ), ...probes.map( Math.abs ), DEGENERATE_LENGTH )
+
+  if ( Math.abs( k1 - k0 ) > CANT_SHAPE_EPSILON * scale ) {
+    return ( s ) => ( curvature( s ) - k0 ) / ( k1 - k0 )
+  }
+
+  // Constant curvature: linear. Probe the middle so a curvature that varies
+  // and comes back (no normalisation) is refused, not drawn as linear.
+  for ( const probe of probes ) {
+    if ( Math.abs( probe - k0 ) > CANT_SHAPE_EPSILON * scale ) {
+      return 'its parent curve\'s curvature varies but ends where it started, ' +
+        'so it gives no transition shape'
+    }
+  }
+
+  return ( s ) => s / length
+}
+
+/** Relative curvature difference below which a parent is taken as constant. */
+const CANT_SHAPE_EPSILON = 1e-9
+
+/** Fractions of a segment at which a "constant" curvature is checked. */
+// eslint-disable-next-line no-magic-numbers
+const CANT_SHAPE_PROBES = [ 0.25, 0.5, 0.75 ]
+
+
+/**
+ * IfcSegmentedReferenceCurve: a base curve (an alignment's gradient curve)
+ * with its cant applied. At a distance along, the base frame is raised by
+ * the deviating elevation along its `up`, and rolled by ψ about its tangent
+ * (`up` towards `lateral` for positive ψ). Parameterised like its base
+ * ("The parameterization … is based on the parameterization of the
+ * BaseCurve and is not altered by the Segments", ADD2).
+ *
+ * Outside every span the nearest span's end holds, as the gradient curve
+ * does with its vertical layout.
+ */
+export class CantedCurve implements LinearReferenceCurve {
+
+  public readonly startDistance?: number
+
+  /**
+   * @param base The base curve.
+   * @param spans The cant spans, in order of distance.
+   */
+  constructor(
+      public readonly base: LinearReferenceCurve,
+      public readonly spans: readonly CantSpan[] ) {
+    this.startDistance = base.startDistance
+  }
+
+  /**
+   * @param distance A distance along.
+   * @return {[number, number]} The deviating elevation and tan ψ there.
+   */
+  public cantAt( distance: number ): [ number, number ] {
+
+    const spans = this.spans
+
+    if ( spans.length === 0 ) {
+      return [ 0, 0 ]
+    }
+
+    let span = spans[ 0 ]
+
+    for ( const candidate of spans ) {
+
+      if ( candidate.endDistance <= candidate.startDistance && span !== candidate ) {
+        // A zero-length span (the end marker) only holds its own point.
+        continue
+      }
+
+      span = candidate
+
+      if ( distance < candidate.endDistance ) {
+        break
+      }
+    }
+
+    const width = span.endDistance - span.startDistance
+    const s = Math.min( Math.max( distance - span.startDistance, 0 ), Math.max( width, 0 ) )
+    const f = width > 0 ? span.shape( s ) : 0
+
+    return [
+      span.startElevation + ( ( span.endElevation - span.startElevation ) * f ),
+      span.startRoll + ( ( span.endRoll - span.startRoll ) * f ),
+    ]
+  }
+
+  /** @inheritdoc */
+  public frameAt( distance: number ): SpatialFrame {
+
+    const { point, tangent, lateral, up } = this.base.frameAt( distance )
+    const [ elevation, roll ] = this.cantAt( distance )
+    const norm = Math.sqrt( 1 + ( roll * roll ) )
+    const cos = 1 / norm
+    const sin = roll / norm
+
+    return {
+      point: [
+        point[ 0 ] + ( up[ 0 ] * elevation ),
+        point[ 1 ] + ( up[ 1 ] * elevation ),
+        point[ 2 ] + ( up[ 2 ] * elevation ),
+      ],
+      tangent,
+      lateral: [
+        ( lateral[ 0 ] * cos ) - ( up[ 0 ] * sin ),
+        ( lateral[ 1 ] * cos ) - ( up[ 1 ] * sin ),
+        ( lateral[ 2 ] * cos ) - ( up[ 2 ] * sin ),
+      ],
+      up: [
+        ( up[ 0 ] * cos ) + ( lateral[ 0 ] * sin ),
+        ( up[ 1 ] * cos ) + ( lateral[ 1 ] * sin ),
+        ( up[ 2 ] * cos ) + ( lateral[ 2 ] * sin ),
+      ],
+    }
+  }
+
+  /** @inheritdoc */
+  public breakpoints(): number[] {
+
+    const points = new Set< number >( this.base.breakpoints() )
+    const all = [ ...points ]
+    const start = Math.min( ...all )
+    const end = Math.max( ...all )
+
+    for ( const span of this.spans ) {
+      for ( const distance of [ span.startDistance, span.endDistance ] ) {
+        if ( distance >= start && distance <= end ) {
+          points.add( distance )
+        }
+      }
+    }
+
+    return [ ...points ].sort( ( a, b ) => a - b )
+  }
+}
+
+
+/**
  * The frame of IfcPointByDistanceExpression on a basis curve: the curve's
  * frame at DistanceAlong, moved OffsetLateral along `lateral` (positive to
  * the left), OffsetVertical along `up`, and OffsetLongitudinal along the

@@ -101,7 +101,8 @@ function angleBetween( a: readonly number[], b: readonly number[] ): number {
 
 /**
  * Distances along at which to sample `curve` between `start` and `end` so
- * that the tangent turns at most `angularTolerance` between neighbours. The
+ * that the tangent, and `up`, turn at most `angularTolerance` between
+ * neighbours. The
  * curve's own breakpoints and `extra` are always included.
  *
  * @param curve The curve.
@@ -138,9 +139,14 @@ export function sampleDistances(
     const mid = ( a + b ) / 2
     const tm = curve.frameAt( mid )
 
+    // `up` too, for a canted curve's roll (CantedCurve). On an uncanted
+    // curve `up` turns no more than the tangent does, so this adds no
+    // sample there.
     if ( depth >= MAX_SAMPLE_DEPTH || b - a <= tolerance ||
       ( angleBetween( ta.tangent, tm.tangent ) <= angularTolerance &&
-        angleBetween( tm.tangent, tb.tangent ) <= angularTolerance ) ) {
+        angleBetween( tm.tangent, tb.tangent ) <= angularTolerance &&
+        angleBetween( ta.up, tm.up ) <= angularTolerance &&
+        angleBetween( tm.up, tb.up ) <= angularTolerance ) ) {
       return
     }
 

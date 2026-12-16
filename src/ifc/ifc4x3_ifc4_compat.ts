@@ -48,8 +48,13 @@ import { Ifc4x3Overlay } from './ifc4x3_overlay'
  *     mask hides. Anywhere else, an unknown keyword refuses the file;
  *  4. a shared keyword with a layout override (IFC4X3_SHARED_OVERRIDES),
  *     used as the keyword of a simple top-level record whose overridden
- *     fields pass {@link checkParameterValueField}. Such a keyword inside a
- *     complex instance refuses the file;
+ *     fields pass {@link checkParameterValueField}. Under a header that
+ *     admits foreign records (rule 6), a sweep's `IFCLENGTHMEASURE`
+ *     parameter passes too: IFC4 reads the field as `$`
+ *     ({@link Ifc4x3CompatIndex.maskedFields}) and the record is listed in
+ *     {@link Ifc4x3CompatIndex.alongCurveRecords}, which the extractor
+ *     sweeps through the IFC4X3 overlay. Such a keyword inside a complex
+ *     instance refuses the file;
  *  5. a shared keyword whose only layout difference is ADD2 values added to
  *     scalar enumerations (DECODE_COMPAT.widenedEnums, rule (e) of
  *     ifc4x3_decode_compat_derive.ts), used as the keyword of a simple
@@ -326,6 +331,8 @@ function attributeText(
 const BARE_REAL = /^[+-]?[0-9][0-9.]*(E[+-]?[0-9]+)?$/i
 // An enumeration value as STEP writes it: `.PIERCAP.`.
 const ENUM_VALUE = /^\.([A-Z0-9_]+)\.$/i
+const TYPED_LENGTH_MEASURE = /^IFCLENGTHMEASURE\([+-]?[0-9][0-9.]*(E[+-]?[0-9]+)?\)$/i
+
 const TYPED_PARAMETER_VALUE = /^IFCPARAMETERVALUE\([+-]?[0-9][0-9.]*(E[+-]?[0-9]+)?\)$/i
 
 
@@ -408,8 +415,14 @@ class Ifc4x3EligibilityCollector {
   /** IFC4X3 types of admitted foreign records, by express ID. */
   public readonly foreignTypes = new Map< number, EntityTypesIfc4x3 >()
 
-  /** Fields holding an ADD2-only enumeration value, by express ID (rule 5). */
+  /**
+   * Fields IFC4 reads as `$`, by express ID: an ADD2-only enumeration value
+   * (rule 5), or a sweep's distance-along parameter (rule 4).
+   */
   public readonly maskedFields = new Map< number, number[] >()
+
+  /** Sweeps with a distance-along parameter, read through the overlay (rule 4). */
+  public readonly alongCurveRecords = new Set< number >()
 
   // Set from the header (see onHeaderParsed). The header precedes every
   // record and a grow-and-restart parses the same header again, so this is
@@ -607,7 +620,19 @@ class Ifc4x3EligibilityCollector {
 
     for ( const field of override.parameterValueFields ?? [] ) {
 
-      const problem = checkParameterValueField( attributeText( buffer, from, end, field ) )
+      const text = attributeText( buffer, from, end, field )
+
+      // A distance along the directrix: IFC4 reads the field as `$`, and
+      // the extractor reads the record through the overlay (see
+      // Ifc4x3SharedOverride.parameterValueFields).
+      if ( this.admitsForeign_ && text !== void 0 && TYPED_LENGTH_MEASURE.test( text ) ) {
+        this.alongCurveRecords.add( expressID )
+        const masked = this.maskedFields.get( expressID ) ?? []
+        this.maskedFields.set( expressID, [ ...masked, field ] )
+        continue
+      }
+
+      const problem = checkParameterValueField( text )
 
       if ( problem !== void 0 ) {
         this.refuse( `#${expressID}: ${own.name} attribute ${field} ${problem}, ` +
@@ -663,6 +688,7 @@ class Ifc4x3EligibilityCollector {
     this.fieldMasks.clear()
     this.foreignTypes.clear()
     this.maskedFields.clear()
+    this.alongCurveRecords.clear()
   }
 
   /**
@@ -762,6 +788,14 @@ export interface Ifc4x3CompatIndex extends StreamingColumnarIndexResult< EntityT
    * enumeration value only ADD2 has (see rule 5 above).
    */
   maskedFields: ReadonlyMap< number, readonly number[] >
+
+  /**
+   * Directrix sweeps whose StartParam or EndParam is an IfcLengthMeasure
+   * (a distance along), by express ID: IFC4 reads the field as `$`, and the
+   * extractor sweeps them through the IFC4X3 overlay instead (see
+   * Ifc4x3SharedOverride.parameterValueFields).
+   */
+  alongCurveRecords: ReadonlySet< number >
 }
 
 
@@ -791,6 +825,7 @@ export function buildIfc4x3CompatIndex( source: ByteSource, pool: number ): Ifc4
     fieldMasks: collector.fieldMasks,
     foreignTypes: collector.foreignTypes,
     maskedFields: collector.maskedFields,
+    alongCurveRecords: collector.alongCurveRecords,
   }
 }
 
@@ -824,6 +859,7 @@ export async function buildIfc4x3CompatIndexAsync(
     fieldMasks: collector.fieldMasks,
     foreignTypes: collector.foreignTypes,
     maskedFields: collector.maskedFields,
+    alongCurveRecords: collector.alongCurveRecords,
   }
 }
 
@@ -867,8 +903,9 @@ export function applyIfc4x3CompatDecoding(
 
   // Only when there is something foreign to read: an eligible file without
   // alignments keeps exactly the IFC4 pipeline it had.
-  model.ifc4x3Overlay = index.foreignTypes.size > 0 ?
-    new Ifc4x3Overlay( model, index.foreignTypes, index.fieldMasks ) : void 0
+  model.ifc4x3Overlay = index.foreignTypes.size > 0 || index.alongCurveRecords.size > 0 ?
+    new Ifc4x3Overlay( model, index.foreignTypes, index.fieldMasks, index.alongCurveRecords ) :
+    void 0
 }
 
 

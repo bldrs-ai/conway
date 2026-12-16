@@ -46,13 +46,25 @@ export class Ifc4x3Overlay {
    * @param ifc4 The IFC4 model over the compat index.
    * @param foreignTypes IFC4X3 types of the foreign records, by express ID.
    * @param fieldMasks The compat index's field masks, by express ID.
+   * @param alongCurveRecords Sweeps IFC4 reads with a distance-along
+   * parameter masked, by express ID (Ifc4x3CompatIndex.alongCurveRecords).
    */
   constructor(
       public readonly ifc4: IfcStepModel,
       foreignTypes: ReadonlyMap< number, EntityTypesIfc4x3 >,
-      private readonly fieldMasks: ReadonlyMap< number, number > ) {
+      private readonly fieldMasks: ReadonlyMap< number, number >,
+      private readonly alongCurveRecords: ReadonlySet< number > = new Set() ) {
 
     this.foreignByExpressID_ = foreignTypes
+  }
+
+  /**
+   * @param expressID A record's express ID.
+   * @return {boolean} Whether it is a directrix sweep with a distance-along
+   * parameter, which only this overlay reads as written.
+   */
+  public isAlongCurve( expressID: number ): boolean {
+    return this.alongCurveRecords.has( expressID )
   }
 
   /** @return {number} How many foreign records the file has. */
