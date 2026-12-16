@@ -2327,10 +2327,19 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
 
     // A foreign IFC4X3 record is named by its ADD2 layout, never by
     // ifc2x4_helper's converter for the same code (ifc4x3_foreign_lines.ts).
+    // It is flattened like any other line: an ordinary record reaches
+    // records through it (an IfcReferent's IfcLinearPlacement holds its
+    // RelativePlacement), and a flattened read promises no handles left.
     const foreignType = this.model[0].ifc4x3Overlay?.foreignType(expressID)
 
     if (foreignType !== void 0) {
-      return foreignLine(expressID, foreignLineLayout(foreignType)!, rawLineData.arguments)
+      const foreign = foreignLine(expressID, foreignLineLayout(foreignType)!, rawLineData.arguments)
+
+      if (flatten) {
+        this.flattenLine(foreign, skipRepresentations)
+      }
+
+      return foreign
     }
 
     // Check if the type exists in FromRawLineData mapping

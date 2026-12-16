@@ -280,6 +280,33 @@ describe( 'IFC4X3 ADD2: foreign records on the line lists', () => {
 } )
 
 
+describe( 'IFC4X3 ADD2: flattened reads through foreign records', () => {
+
+  test( 'a flattened GetLine resolves the handles inside a foreign record, ' +
+      'down to the records an ordinary one reaches through it', () => {
+
+    const modelID = api.OpenModel( bytes, SETTINGS )
+    const station = api.GetLine( modelID, STATION, true ) as any
+
+    // #46 IfcReferent → #42 IfcLinearPlacement (foreign) →
+    // #41 IfcAxis2PlacementLinear → #40 IfcPointByDistanceExpression → #15.
+    const placement = station.ObjectPlacement
+
+    expect( placement.expressID ).toBe( 42 )
+    expect( placement.type ).toBe( webIfcTypeCode( 'IFCLINEARPLACEMENT' ) )
+    expect( placement.RelativePlacement.expressID ).toBe( 41 )
+    expect( placement.RelativePlacement.Location.expressID ).toBe( 40 )
+    expect( placement.RelativePlacement.Location.OffsetLateral ).toEqual( { type: 4, value: 2 } )
+    expect( placement.RelativePlacement.Location.BasisCurve.expressID ).toBe( 15 )
+
+    // Unflattened, the same record keeps its handles.
+    expect( ( api.GetLine( modelID, 42 ) as any ).RelativePlacement ).toEqual( { type: 5, value: 41 } )
+
+    api.CloseModel( modelID )
+  }, 120000 )
+} )
+
+
 describe( 'IFC4X3 ADD2: alignment geometry on the compat surface', () => {
 
   // A fresh IfcAPI per open: on one IfcAPI, CloseModel frees conway-geom's
