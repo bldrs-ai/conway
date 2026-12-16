@@ -7700,6 +7700,15 @@ export class IfcGeometryExtraction {
 
     if (mesh !== undefined && mesh.type === CanonicalMeshType.BUFFER_GEOMETRY) {
 
+      // The result is this product's, at this placement of the item, so it
+      // is stored under a key of its own rather than the item's (conway#825;
+      // see IfcModelGeometry.derivedLocalID). The node's material still
+      // resolves through the item, as it did when the result was stored
+      // under the item's key.
+      const geometryLocalID = this.model.geometry.derivedLocalID(
+          from.localID, owningElementLocalID, this.scene.currentTransformLocalID )
+      const materialLocalID = materialOverrideId ?? from.localID
+
       flattenedGeometry = mesh.geometry.clone()
 
       if (itemTransform !== void 0) {
@@ -7712,14 +7721,14 @@ export class IfcGeometryExtraction {
         const canonicalMesh: CanonicalMesh = {
           type: CanonicalMeshType.BUFFER_GEOMETRY,
           geometry: mesh.geometry,
-          localID: from.localID,
+          localID: geometryLocalID,
           model: this.model,
           temporary: false,
         }
 
         // add mesh to the list of mesh objects
         this.model.geometry.add(canonicalMesh)
-        this.scene.addGeometry(from.localID, owningElementLocalID, isSpace, materialOverrideId)
+        this.scene.addGeometry(geometryLocalID, owningElementLocalID, isSpace, materialLocalID)
 
         return
       }
@@ -7775,40 +7784,41 @@ export class IfcGeometryExtraction {
       const canonicalMesh: CanonicalMesh = {
         type: CanonicalMeshType.BUFFER_GEOMETRY,
         geometry: booleanGeometryObject,
-        localID: from.localID,
+        localID: geometryLocalID,
         model: this.model,
         temporary: false,
       }
 
-      // A representation item several products share is voided once per
-      // product and stored under the ITEM's local ID, so each product's
-      // result replaces the last one's in the store (1,234 shared items,
-      // 4,214 replaced results on one large model; the per-product keying
-      // itself is #825). Nothing in the store or the residency accounting
-      // keeps a replaced result after this add — it was stored under this
-      // one key only — but something may still hold its handle or a heap
-      // view over its buffers from when the earlier product was added: a
-      // pump batch whose meshes have not been copied out yet, or a scene
-      // listener that cached it (SceneObject.getMeshItem). So it is
-      // queued for releaseReplacedGeometry, which says when each of those
-      // is safe. What the store ends up holding is unchanged.
+      // The key is this product's own (conway#825), so what it replaces is
+      // the same product's result from an earlier extraction of it — a
+      // second walk, or a demand extraction after the walk — never another
+      // product's.
+      // (Before #825 the key was the item's, and on one large model 4,214
+      // results were replaced by other products sharing 1,234 items.)
+      // Nothing in the store or the residency accounting keeps a replaced
+      // result after this add — it was stored under this one key only — but
+      // something may still hold its handle or a heap view over its buffers
+      // from when it was added: a pump batch whose meshes have not been
+      // copied out yet, or a scene listener that cached it
+      // (SceneObject.getMeshItem). So it is queued for
+      // releaseReplacedGeometry, which says when each of those is safe.
       //
       // The one exception is the whole-model walk with no geometry listener
       // on either scene (conway#827): the walk hands meshes to nobody while
       // it runs (the proxy stops its preview channel before the walk and
       // reads the store only after it returns), so nothing can hold the
-      // replaced result and it is freed here. Queued, D3D224's 4,214
-      // replaced results stayed live to the walk's end and kept its wasm
-      // high-water at 429 MB instead of 357.5.
+      // replaced result and it is freed here. (Queued, D3D224's 4,214
+      // results replaced by other products before #825 stayed live to the
+      // walk's end and kept its wasm high-water at 429 MB instead of 357.5.)
       //
       // Coupling (conway#818): this read only takes the replaced handle's
       // IDENTITY. A change that instead reuses or clones an earlier
-      // product's stored result here (a #825 fix, say) re-reads canonical
-      // topology the walk may already have released, and has to add a skip
-      // to IfcGeometryExtraction.releaseAddedTopology_. (Freeing it, as the
+      // stored result here re-reads canonical topology the walk may
+      // already have released, and has to add a skip to
+      // IfcGeometryExtraction.releaseAddedTopology_. (Freeing it, as the
       // exception above does, is safe: releaseAddedTopology_ skips any
       // recorded mesh that is no longer the one stored under its key.)
-      const replaced = this.model.geometry.getByLocalID(from.localID)
+      const replaced = this.model.geometry.getByLocalID(geometryLocalID)
 
       if (replaced !== void 0 && this.relVoidResults_.has(replaced.geometry)) {
         if ( this.wholeModelWalkDepth_ > 0 && !this.hasGeometryListeners_() ) {
@@ -7820,7 +7830,7 @@ export class IfcGeometryExtraction {
 
       this.model.geometry.add(canonicalMesh)
       this.relVoidResults_.add(booleanGeometryObject)
-      this.scene.addGeometry(from.localID, owningElementLocalID, isSpace, materialOverrideId)
+      this.scene.addGeometry(geometryLocalID, owningElementLocalID, isSpace, materialLocalID)
 
       relatedBuildingElementMeshVector.delete()
       // relVoidMeshVector_.delete()
@@ -11804,12 +11814,14 @@ export class IfcGeometryExtraction {
         continue
       }
 
-      // The void store's own native, shared in under the same local ID by
+      // The void store's own native, shared in by
       // applyRelVoidToRepresentation when a product's openings subtract
-      // nothing; later products' rel-void passes clone it. By identity, not
-      // by key: a rel-void RESULT is also stored under a key the void store
-      // holds (the host item's), but it is a fresh native nothing clones.
-      const voidMesh = voidStore.peekByLocalID( mesh.localID )
+      // nothing; later products' rel-void passes clone it. It is stored
+      // under a key derived from the item's (conway#825), so the void
+      // store is read under the item's own. By identity, not by key: a
+      // rel-void RESULT derives from the same item, but it is a fresh
+      // native nothing clones.
+      const voidMesh = voidStore.peekByLocalID( store.sourceLocalID( mesh.localID ) )
 
       if ( voidMesh?.type === CanonicalMeshType.BUFFER_GEOMETRY &&
           voidMesh.geometry === mesh.geometry ) {

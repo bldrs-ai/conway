@@ -217,6 +217,16 @@ export class IfcSceneBuilder implements WalkableScene< StepEntityBase< EntityTyp
   }
 
   /**
+   * The current parent's local ID (the placement or mapped item it was
+   * added for), without building a view of it.
+   *
+   * @return {number} The local ID, or -1 with no current parent.
+   */
+  public get currentTransformLocalID(): number {
+    return this.currentParent_ !== NONE ? this.localID_[ this.currentParent_ ] : NONE
+  }
+
+  /**
    * @return {number|undefined} The current parent's node index.
    */
   public get currentTransformIndex(): number | undefined {

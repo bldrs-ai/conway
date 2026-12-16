@@ -26,6 +26,21 @@ export class IfcModelGeometry implements ModelGeometry {
    * Undefined, and add() pays one test, when nobody is tracking. */
   private temporaryAdditions_?: CanonicalMesh[]
 
+  /* Derived geometry keys (conway#825), see {@link derivedLocalID}: the
+   * source item of each, by `key - DERIVED_LOCAL_ID_BASE`, and the key each
+   * (source, owner, placement) triple was given, so a re-walk of the same
+   * product lands on the same key. Undefined until the first is minted. */
+  private derivedSources_?: number[]
+  private derivedKeys_?: Map< string, number >
+  private derivedExpressIDBase_?: number
+
+  /**
+   * Where derived local IDs start: above any element local ID (they are
+   * dense from 0 and a model would need 2^31 entities to reach it), and
+   * still inside the scene's Uint32 local ID column.
+   */
+  public static readonly DERIVED_LOCAL_ID_BASE = 0x80000000
+
   /**
    * Construct this with an IFC step model.
    *
@@ -37,6 +52,122 @@ export class IfcModelGeometry implements ModelGeometry {
     // So a budget enabled after extraction has started can seed from what
     // this already holds — see GeometryResidency.setBudgetBytes.
     model.geometryResidency.registerStore( this )
+  }
+
+  /**
+   * A geometry key of its own for a result derived from a representation
+   * item for one placement of it in one product — a product's openings
+   * subtracted from the item (conway#825).
+   *
+   * Item geometry is stored under the item's local ID, and that is right
+   * for what the item IS. A voided result is not: an item several products
+   * share (walls with one body, a representation map's items) is cut by
+   * each product's own openings, and a mapped item placed twice in one
+   * product is cut differently at each placement. Stored under the item's
+   * key, each result replaced the last, and every product's scene node
+   * resolved to whichever product was voided last. A product with no
+   * openings that shares the item fared no better: its plain extraction
+   * found the key taken and drew someone else's cut, or the cut overwrote
+   * its plain geometry.
+   *
+   * So each (item, owner, placement) gets its own key here. It is stable: a
+   * second extraction of the same product (another walk, a demand
+   * extraction after one) gets the same key back, and replaces its own
+   * earlier result there rather than adding another. The item keeps its own
+   * key for its plain geometry.
+   *
+   * A derived key is not an element's local ID, so
+   * `model.getElementByLocalID` knows nothing of it: resolve it with
+   * {@link sourceLocalID} (the item it came from) or {@link expressIDOf}
+   * (the express ID a consumer identifies it by).
+   *
+   * @param sourceLocalID The representation item.
+   * @param ownerLocalID The product it is voided for.
+   * @param placementLocalID The local ID of the scene transform it is
+   * placed under (a mapped item's own, else the product's placement), or
+   * -1 for none.
+   * @return {number} The key.
+   */
+  public derivedLocalID(
+      sourceLocalID: number,
+      ownerLocalID: number,
+      placementLocalID: number ): number {
+
+    const keys = ( this.derivedKeys_ ??= new Map() )
+    const sources = ( this.derivedSources_ ??= [] )
+    const triple = `${sourceLocalID},${ownerLocalID},${placementLocalID}`
+
+    let localID = keys.get( triple )
+
+    if ( localID === void 0 ) {
+
+      localID = IfcModelGeometry.DERIVED_LOCAL_ID_BASE + sources.length
+
+      sources.push( sourceLocalID )
+      keys.set( triple, localID )
+    }
+
+    return localID
+  }
+
+  /**
+   * Whether a geometry key was minted by {@link derivedLocalID}.
+   *
+   * @param localID The geometry's key.
+   * @return {boolean} True for a derived key.
+   */
+  public isDerivedLocalID( localID: number ): boolean {
+
+    const ordinal = localID - IfcModelGeometry.DERIVED_LOCAL_ID_BASE
+
+    return ordinal >= 0 && ordinal < ( this.derivedSources_?.length ?? 0 )
+  }
+
+  /**
+   * The representation item a geometry key stands for: the key itself for
+   * an item's own geometry, the item it was derived from for a key from
+   * {@link derivedLocalID}. Use it wherever a geometry key is looked up as
+   * an element (its type, its material, its digest line).
+   *
+   * @param localID The geometry's key.
+   * @return {number} The item's local ID.
+   */
+  public sourceLocalID( localID: number ): number {
+
+    if ( !this.isDerivedLocalID( localID ) ) {
+      return localID
+    }
+
+    return this.derivedSources_![ localID - IfcModelGeometry.DERIVED_LOCAL_ID_BASE ]
+  }
+
+  /**
+   * The express ID a consumer identifies a geometry by (`PlacedGeometry.
+   * geometryExpressID`, `GetGeometry`, the preview's payload dedup).
+   *
+   * An item's own geometry is its item's express ID. A derived one cannot
+   * be — that is the collision conway#825 is about: Share keys its buffers
+   * on this ID and would draw one product's cut for every product sharing
+   * the item — so it is given one past every express ID in the file
+   * (never below 2^31, so a prefix index whose maximum may still grow is
+   * not a risk in practice), in the order the keys were minted. It names
+   * no record: GetLine on it finds nothing, as for any geometry ID that is
+   * not an item's.
+   *
+   * @param localID The geometry's key.
+   * @return {number | undefined} The express ID, undefined for an inline
+   * item.
+   */
+  public expressIDOf( localID: number ): number | undefined {
+
+    if ( !this.isDerivedLocalID( localID ) ) {
+      return this.model.getElementByLocalID( localID )?.expressID
+    }
+
+    const base = ( this.derivedExpressIDBase_ ??=
+      Math.max( IfcModelGeometry.DERIVED_LOCAL_ID_BASE, this.model.maxIndexedExpressID + 1 ) )
+
+    return base + ( localID - IfcModelGeometry.DERIVED_LOCAL_ID_BASE )
   }
 
   /**
@@ -321,8 +452,11 @@ export class IfcModelGeometry implements ModelGeometry {
 
     const model = this.model
 
-    for ( const [localID, mesh] of this.meshes_ ) {
+    for ( const [key, mesh] of this.meshes_ ) {
 
+      // A voided result keyed per product is dumped as its item, one entry
+      // per product (conway#825), so an unshared item's line is unchanged.
+      const localID = this.sourceLocalID( key )
       const geometryItem = model.getElementByLocalID( localID )
 
       if ( !( geometryItem instanceof IfcGeometricRepresentationItem ) ) {

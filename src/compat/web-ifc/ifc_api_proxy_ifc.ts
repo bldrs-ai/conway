@@ -5047,7 +5047,7 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
       // (see geometry_recentre).
       const center = normalizeWithCentreF64(geometry.geometry)
 
-      const expressID = model.getElementByLocalID(geometry.localID)?.expressID as number
+      const expressID = model.geometry.expressIDOf(geometry.localID) as number
 
       // Full-precision float64 placement: the doubles the scene read out of
       // the glm::dmat4 it composed, kept in its Float64Array column
@@ -5736,7 +5736,7 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
         const center = normalizeWithCentreF64(geometry.geometry)
 
         // create PlacedGeometry
-        const expressID = model.getElementByLocalID(geometry.localID)?.expressID as number
+        const expressID = model.geometry.expressIDOf(geometry.localID) as number
 
         // Full-precision float64 placement, the glm::dmat4 doubles the scene
         // keeps in its column (conway#817) — never truncated through a gl-matrix Float32Array;
@@ -5895,7 +5895,9 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
         }
 
         // type check
-        const typedElement = model.getElementByLocalID(geometry.localID)
+        // A voided result is keyed per product; its type is its item's (conway#825).
+        const typedElement =
+          model.getElementByLocalID(model.geometry.sourceLocalID(geometry.localID))
 
         if (typedElement !== void 0) {
           if (conwayTypesArray.indexOf(typedElement.type.valueOf()) === -1) {
@@ -5914,7 +5916,7 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
         const center = normalizeWithCentreF64(geometry.geometry)
 
         // create PlacedGeometry
-        const expressID = model.getElementByLocalID(geometry.localID)?.expressID as number
+        const expressID = model.geometry.expressIDOf(geometry.localID) as number
 
         // Full-precision float64 placement, the glm::dmat4 doubles the scene
         // keeps in its column (conway#817) — never truncated through a gl-matrix Float32Array;
@@ -6080,7 +6082,7 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
         const center = normalizeWithCentreF64(geometry.geometry)
 
         // create PlacedGeometry
-        const expressID = model.getElementByLocalID(geometry.localID)?.expressID as number
+        const expressID = model.geometry.expressIDOf(geometry.localID) as number
 
         // Full-precision float64 placement, the glm::dmat4 doubles the scene
         // keeps in its column (conway#817) — never truncated through a gl-matrix Float32Array;
