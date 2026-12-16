@@ -606,7 +606,7 @@ export function ifcPreviewGeneration(
       return drained
     },
     geometryExpressID: ( geometryLocalID ) =>
-      model.getElementByLocalID( geometryLocalID )?.expressID,
+      model.geometry.expressIDOf( geometryLocalID ),
     recenter: true,
     dispose: () => {
       releaseModelGeometry( model.geometry )

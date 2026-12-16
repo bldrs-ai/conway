@@ -479,74 +479,117 @@ describe( 'native handles a load leaves behind (conway#816)', () => {
   } )
 } )
 
+/**
+ * Load data/native_handle_leaks.ifc for extraction.
+ *
+ * @return {Array} The model, an extraction over it, and a lookup of the
+ * stored rel-void result of each wall.
+ */
+function loadSharedVoids() {
+
+  const input = new ParsingBuffer( fs.readFileSync( 'data/native_handle_leaks.ifc' ) )
+  const parser = IfcStepParser.Instance
+  const [ header ] = parser.parseHeader( input )
+  const [ , model ] = parser.parseDataToModelForHeader( header, input )
+  const extraction = new IfcGeometryExtraction( geometry, model! )
+  const resolve = ( expressID: number ) => model!.resolveExpressID( expressID )!
+
+  // Express ID of the body both walls share, in data/native_handle_leaks.ifc.
+  const SHARED_BODY_EXPRESS_ID = 112
+  const SHARED_BODY = resolve( SHARED_BODY_EXPRESS_ID )
+
+  // Each wall's result has a key of its own (conway#825), minted in the
+  // order the walls are first voided — wall A's first, in file order and in
+  // every test below.
+  const resultOf = ( wall: 0 | 1 ) => {
+
+    const keys = [ ...model!.geometry ]
+        .map( ( mesh ) => mesh.localID )
+        .filter( ( key ) =>
+          model!.geometry.isDerivedLocalID( key ) &&
+          model!.geometry.sourceLocalID( key ) === SHARED_BODY )
+        .sort( ( a, b ) => a - b )
+
+    return model!.geometry.peekByLocalID( keys[ wall ] )?.geometry as any
+  }
+
+  return { model: model!, extraction, resolve, resultOf }
+}
+
 describe( 'a replaced rel-void result outlives its product (conway#816)', () => {
 
-  test( 'freed by releaseReplacedGeometry, not when the next product replaces it', () => {
-    // Two walls share one voided body (#112): each wall's result is stored
-    // under the item's local ID, so wall B's replaces wall A's. A consumer
-    // may still hold A's (a scene listener, an uncopied pump batch), so it
-    // must stay valid until the pump's next batch head or the walk's end.
-    const input = new ParsingBuffer( fs.readFileSync( 'data/native_handle_leaks.ifc' ) )
-    const parser = IfcStepParser.Instance
-    const [ header ] = parser.parseHeader( input )
-    const [ , model ] = parser.parseDataToModelForHeader( header, input )
-    const extraction = new IfcGeometryExtraction( geometry, model! )
-    const resolve = ( expressID: number ) => model!.resolveExpressID( expressID )!
+  // Express IDs in data/native_handle_leaks.ifc.
+  const WALL_A = 100
+  const WALL_B = 102
 
-    // Express IDs in data/native_handle_leaks.ifc.
-    const WALL_A = 100
-    const WALL_B = 102
-    const SHARED_BODY = 112
+  test( 'another product sharing the item does not replace a result (conway#825)', () => {
+    // Two walls share one voided body (#112). Each wall's result is its own,
+    // so voiding wall B leaves wall A's stored and queues nothing.
+    const { extraction, resolve, resultOf } = loadSharedVoids()
 
     extraction.prepareDemandExtraction()
     expect( extraction.extractProductGeometryByLocalID( resolve( WALL_A ) ) ).toBe( true )
 
-    const resultA = model!.geometry.getByLocalID( resolve( SHARED_BODY ) )!.geometry
+    const resultA = resultOf( 0 )
 
     expect( extraction.extractProductGeometryByLocalID( resolve( WALL_B ) ) ).toBe( true )
 
-    const resultB = model!.geometry.getByLocalID( resolve( SHARED_BODY ) )!.geometry
-
-    expect( resultB ).not.toBe( resultA )
-    expect( ( resultA as any ).isDeleted() ).toBe( false )
-    expect( resultA.getVertexCount() ).toBeGreaterThan( 0 )
+    expect( resultOf( 0 ) ).toBe( resultA )
+    expect( resultOf( 1 ) ).not.toBe( resultA )
+    expect( ( extraction as any ).replacedRelVoidResults_.length ).toBe( 0 )
 
     extraction.releaseReplacedGeometry()
 
-    expect( ( resultA as any ).isDeleted() ).toBe( true )
-    expect( ( resultB as any ).isDeleted() ).toBe( false )
+    expect( resultA.isDeleted() ).toBe( false )
+  } )
+
+  test( 'freed by releaseReplacedGeometry, not when a re-extraction replaces it', () => {
+    // Extracting wall A again (a rebuild, or the durable pass after another)
+    // replaces its own result. A consumer may still hold the first (a scene
+    // listener, an uncopied pump batch), so it must stay valid until the
+    // pump's next batch head or the walk's end.
+    const { extraction, resolve, resultOf } = loadSharedVoids()
+
+    extraction.prepareDemandExtraction()
+    expect( extraction.extractProductGeometryByLocalID( resolve( WALL_A ) ) ).toBe( true )
+
+    const first = resultOf( 0 )
+
+    expect( extraction.extractProductGeometryByLocalID( resolve( WALL_A ) ) ).toBe( true )
+
+    const second = resultOf( 0 )
+
+    expect( second ).not.toBe( first )
+    expect( first.isDeleted() ).toBe( false )
+    expect( first.getVertexCount() ).toBeGreaterThan( 0 )
+
+    extraction.releaseReplacedGeometry()
+
+    expect( first.isDeleted() ).toBe( true )
+    expect( second.isDeleted() ).toBe( false )
   } )
 
   test( 'freed at the replacement on a walk with no scene listener (conway#827)', () => {
     // The whole-model walk hands meshes to nobody while it runs, so with no
-    // listener attached nothing can hold wall A's result once wall B's
-    // replaces it. Freed there, not queued to the walk's end: queued, a
-    // model's replaced results all stay live at once and set the wasm
-    // heap's high-water (D3D224: 429 MB against 357.5).
-    const input = new ParsingBuffer( fs.readFileSync( 'data/native_handle_leaks.ifc' ) )
-    const parser = IfcStepParser.Instance
-    const [ header ] = parser.parseHeader( input )
-    const [ , model ] = parser.parseDataToModelForHeader( header, input )
-    const extraction = new IfcGeometryExtraction( geometry, model! )
-    // Express ID in data/native_handle_leaks.ifc.
-    const SHARED_BODY_EXPRESS_ID = 112
-    const SHARED_BODY = model!.resolveExpressID( SHARED_BODY_EXPRESS_ID )!
+    // listener attached nothing can hold a result once a re-walk replaces
+    // it. Freed there, not queued to the walk's end: queued, a model's
+    // replaced results all stay live at once and set the wasm heap's
+    // high-water (D3D224: 429 MB against 357.5, when other products'
+    // results still replaced each other before conway#825).
+    const { extraction, resultOf } = loadSharedVoids()
 
-    // Every handle the store held under the shared item, in order, and the
-    // queue's length at every tick — sampled between products, while the
-    // walk is still running.
-    const stored: any[] = []
+    extraction.extractIFCGeometryData()
+
+    const firstWalk = [ resultOf( 0 ), resultOf( 1 ) ]
+
+    // Every handle each wall's key has held, and the queue's length at every
+    // tick — sampled between products, while the second walk is running.
     const freedDuringWalk = new Set< any >()
     let maxQueued = 0
 
     const sample = () => {
-      const current = model!.geometry.getByLocalID( SHARED_BODY )?.geometry
 
-      if ( current !== void 0 && stored[ stored.length - 1 ] !== current ) {
-        stored.push( current )
-      }
-
-      for ( const handle of stored ) {
+      for ( const handle of firstWalk ) {
         if ( handle.isDeleted() ) {
           freedDuringWalk.add( handle )
         }
@@ -557,63 +600,50 @@ describe( 'a replaced rel-void result outlives its product (conway#816)', () => 
 
     extraction.extractIFCGeometryData( sample )
 
-    // Wall B's result replaced wall A's...
-    expect( stored.length ).toBe( 2 )
-    // ...and A's was freed before the walk ended, never queued.
+    const secondWalk = [ resultOf( 0 ), resultOf( 1 ) ]
+
+    // The second walk's results replaced the first's under the same keys...
+    expect( secondWalk[ 0 ] ).not.toBe( firstWalk[ 0 ] )
+    expect( secondWalk[ 1 ] ).not.toBe( firstWalk[ 1 ] )
+    // ...and the first's were freed before the walk ended, never queued.
     expect( maxQueued ).toBe( 0 )
-    expect( freedDuringWalk.has( stored[ 0 ] ) ).toBe( true )
-    expect( stored[ 1 ].isDeleted() ).toBe( false )
-    expect( stored[ 1 ].getVertexCount() ).toBeGreaterThan( 0 )
+    expect( freedDuringWalk.has( firstWalk[ 0 ] ) ).toBe( true )
+    expect( secondWalk.every( ( handle ) => !handle.isDeleted() ) ).toBe( true )
+    expect( secondWalk[ 1 ].getVertexCount() ).toBeGreaterThan( 0 )
   } )
 
   test( 'a finished walk leaves the demand path deferring (conway#827)', () => {
     // The walk's depth count must close when it ends: left open, the demand
-    // calls below would free wall A's result at the replacement, while a
-    // pump batch could still hold it.
-    const input = new ParsingBuffer( fs.readFileSync( 'data/native_handle_leaks.ifc' ) )
-    const parser = IfcStepParser.Instance
-    const [ header ] = parser.parseHeader( input )
-    const [ , model ] = parser.parseDataToModelForHeader( header, input )
-    const extraction = new IfcGeometryExtraction( geometry, model! )
-    const resolve = ( expressID: number ) => model!.resolveExpressID( expressID )!
-
-    // Express IDs in data/native_handle_leaks.ifc.
-    const WALL_A = 100
-    const WALL_B = 102
-    const SHARED_BODY = 112
+    // call below would free the walk's result for wall A at the replacement,
+    // while a pump batch could still hold it.
+    const { extraction, resolve, resultOf } = loadSharedVoids()
 
     extraction.extractIFCGeometryData()
     extraction.prepareDemandExtraction()
 
+    const walked = resultOf( 0 )
+
     expect( extraction.extractProductGeometryByLocalID( resolve( WALL_A ) ) ).toBe( true )
 
-    const resultA = model!.geometry.getByLocalID( resolve( SHARED_BODY ) )!.geometry
-
-    expect( extraction.extractProductGeometryByLocalID( resolve( WALL_B ) ) ).toBe( true )
-
-    expect( model!.geometry.getByLocalID( resolve( SHARED_BODY ) )!.geometry ).not.toBe( resultA )
-    expect( ( resultA as any ).isDeleted() ).toBe( false )
-    expect( ( extraction as any ).replacedRelVoidResults_ ).toContain( resultA )
+    expect( resultOf( 0 ) ).not.toBe( walked )
+    expect( walked.isDeleted() ).toBe( false )
+    expect( ( extraction as any ).replacedRelVoidResults_ ).toContain( walked )
 
     extraction.releaseReplacedGeometry()
 
-    expect( ( resultA as any ).isDeleted() ).toBe( true )
+    expect( walked.isDeleted() ).toBe( true )
   } )
 
   test( 'kept while a scene listener is attached, freed once it is gone', () => {
     // A listener may cache a heap view of a mesh it was handed
     // (SceneObject.getMeshItem), and is not re-notified on replacement.
-    const input = new ParsingBuffer( fs.readFileSync( 'data/native_handle_leaks.ifc' ) )
-    const parser = IfcStepParser.Instance
-    const [ header ] = parser.parseHeader( input )
-    const [ , model ] = parser.parseDataToModelForHeader( header, input )
-    const extraction = new IfcGeometryExtraction( geometry, model! )
+    const { model, extraction } = loadSharedVoids()
     const handed: any[] = []
     const listener: any = {
       onTransformAdded() { /* not needed */ },
       onTransformRemoved() { /* not needed */ },
       onGeometryAdded( node: any ) {
-        const mesh = model!.geometry.getByLocalID( node.localID )
+        const mesh = model.geometry.getByLocalID( node.localID )
         if ( mesh !== void 0 ) {
           handed.push( mesh.geometry )
         }
@@ -623,29 +653,33 @@ describe( 'a replaced rel-void result outlives its product (conway#816)', () => 
     }
 
     extraction.scene.addSceneListener( listener )
+
+    // Walked twice: the second walk's two wall results replace the first's.
+    extraction.extractIFCGeometryData()
     extraction.extractIFCGeometryData()
 
     // The walk's end did not free what the listener was handed.
     expect( handed.length ).toBeGreaterThan( 0 )
     expect( handed.every( ( handle ) => !handle.isDeleted() ) ).toBe( true )
-    expect( ( extraction as any ).replacedRelVoidResults_.length ).toBe( 1 )
+    expect( ( extraction as any ).replacedRelVoidResults_.length ).toBe( 2 )
 
     extraction.scene.removeSceneListener( listener )
     extraction.releaseReplacedGeometry()
 
     expect( ( extraction as any ).replacedRelVoidResults_.length ).toBe( 0 )
-    expect( handed.filter( ( handle ) => handle.isDeleted() ).length ).toBe( 1 )
+    expect( handed.filter( ( handle ) => handle.isDeleted() ).length ).toBe( 2 )
   } )
 
   /**
-   * Pump a deferred open of the shared-voids fixture through the web-ifc
-   * API until nothing remains, and return a reader of the extraction's
-   * queue of replaced results.
+   * Open the shared-voids fixture deferred through the web-ifc API, with
+   * readers of the extraction's queue of replaced results and a way to
+   * re-extract one product, which is what replaces a result now that each
+   * product's is its own (conway#825).
    *
-   * @param batchSize Products per pump call.
-   * @return {Promise<object>} The API, the model ID and the queue reader.
+   * @return {Promise<object>} The API, the model ID, the queue reader and the
+   * re-extraction.
    */
-  async function pumpSharedVoids( batchSize: number ) {
+  async function openSharedVoids() {
 
     const api = new IfcAPI()
 
@@ -657,23 +691,34 @@ describe( 'a replaced rel-void result outlives its product (conway#816)', () => 
 
     expect( modelID ).toBeGreaterThanOrEqual( 0 )
 
-    const queued = () =>
-      ( ( api as any ).models.get( modelID ).conwayGeometry_ as any )
-          .replacedRelVoidResults_.length as number
+    const extraction = ( api as any ).models.get( modelID ).conwayGeometry_ as IfcGeometryExtraction
 
-    // Stops at `remaining === 0`, without the extra zero-work call Share's
-    // loop makes, so no batch head runs after the last batch.
-    while ( api.ExtractGeometryBatch( modelID, batchSize ).remaining > 0 ) {
-      // pump
+    const queued = () => ( extraction as any ).replacedRelVoidResults_.length as number
+
+    const reextract = ( expressID: number ) => {
+      const localID = extraction.model.resolveExpressID( expressID )!
+
+      expect( extraction.extractProductGeometryByLocalID( localID ) ).toBe( true )
     }
 
-    return { api, modelID, queued }
+    return { api, modelID, queued, reextract }
   }
 
   test( 'the pump frees a replacement at its next batch head', async () => {
-    // One product per batch: wall B replaces wall A's result in one batch,
-    // and the next batch's head frees it.
-    const { api, modelID, queued } = await pumpSharedVoids( 1 )
+
+    const { api, modelID, queued, reextract } = await openSharedVoids()
+
+    while ( api.ExtractGeometryBatch( modelID, 1 ).remaining > 0 ) {
+      // pump
+    }
+
+    reextract( WALL_A )
+
+    expect( queued() ).toBe( 1 )
+
+    // The next call's head frees it, even with nothing left to extract
+    // (Share's loop ends on such a call).
+    api.ExtractGeometryBatch( modelID, 1 )
 
     expect( queued() ).toBe( 0 )
 
@@ -681,9 +726,16 @@ describe( 'a replaced rel-void result outlives its product (conway#816)', () => 
   } )
 
   test( 'ReleaseModelGeometry frees a replacement the last batch made', async () => {
-    // Everything in one batch: no later batch head runs to free it.
-    const EVERY_PRODUCT = 100000
-    const { api, modelID, queued } = await pumpSharedVoids( EVERY_PRODUCT )
+
+    const { api, modelID, queued, reextract } = await openSharedVoids()
+
+    // Stops at `remaining === 0`, without the extra zero-work call Share's
+    // loop makes, so no batch head runs after the last batch.
+    while ( api.ExtractGeometryBatch( modelID, 1 ).remaining > 0 ) {
+      // pump
+    }
+
+    reextract( WALL_A )
 
     expect( queued() ).toBe( 1 )
     expect( api.ReleaseModelGeometry( modelID ) ).toBe( true )
