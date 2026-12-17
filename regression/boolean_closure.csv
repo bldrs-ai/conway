@@ -7,8 +7,18 @@
 #   python3 .github/actions/regression-shard/boolean_closure.py run \
 #     --expect regression/boolean_closure.csv --root ../test-models --write
 # Models are paths in bldrs-ai/test-models; each must be in coverage-1.txt.
+#
+# deep-faceted-difference is one flattened 53-link chain (conway#800), so it
+# is ONE composition of 29 closed cuts; its 24 open cutters are left out as
+# over budget, which `--boolean-diagnostics` counts on its [csg-chains] line
+# (depth-skipped). Link by link it was 19 compositions, mostly over open
+# operands, with 34 links skipped. Its kernel_open 1 is the kernel failing
+# where a cutter re-cuts a face an earlier coincident or coplanar cutter
+# already cut (the chain repeats the same few cutters up to 8 times). Two
+# such cutters alone, in two plain passes, open the result on main's wasm
+# as well; batching and the retry are not involved.
 model,compositions,open_operands,open,kernel_open,open_edges,non_manifold_edges
-ifc/thatopen/fixtures/boolean-performance/deep-faceted-difference.ifc,19,17,16,0,5640,2281
+ifc/thatopen/fixtures/boolean-performance/deep-faceted-difference.ifc,1,0,1,1,3266,499
 ifc/thatopen/fixtures/boolean-robustness/misaligned-opening-brep.ifc,1,0,0,0,0,0
 ifc/thatopen/fixtures/boolean-robustness/misaligned-opening-extruded.ifc,1,0,0,0,0,0
 ifc/thatopen/fixtures/boolean-robustness/misaligned-opening-skin.ifc,1,0,0,0,0,0
