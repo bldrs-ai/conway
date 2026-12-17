@@ -293,9 +293,10 @@ function attributeIndexAt( buffer: Uint8Array, from: number, at: number ): numbe
 
 
 /**
- * The bytes of top-level attribute `index` of a record whose attributes
- * start at `from`, trimmed of surrounding whitespace, under the same
- * comment and string rules as {@link attributeIndexAt}.
+ * The text of top-level attribute `index` of a record whose attributes
+ * start at `from`, with comments read as a space and trimmed of
+ * surrounding whitespace, under the same comment and string rules as
+ * {@link attributeIndexAt}.
  *
  * @param buffer The record's bytes.
  * @param from Start of the first attribute.
@@ -311,12 +312,21 @@ function attributeText(
   let at = 0
   let inString = false
   let start = at === index ? from : -1
+  // The attribute's text read so far, up to `start`, with each comment
+  // replaced by a space: the parser skips comments as whitespace, so the
+  // version rules must neither see a comment as a value (`/* x */ $` is
+  // absent) nor let one hide a value from them.
+  let text = ''
 
   for ( let cursor = from; cursor < end; ++cursor ) {
 
     const byte = buffer[ cursor ]
 
     if ( !inString && byte === SLASH && buffer[ cursor + 1 ] === STAR ) {
+
+      if ( start >= 0 ) {
+        text += `${ASCII.decode( buffer.subarray( start, cursor ) )} `
+      }
 
       cursor += 2
 
@@ -326,6 +336,10 @@ function attributeText(
       }
 
       ++cursor
+
+      if ( start >= 0 ) {
+        start = cursor + 1
+      }
       continue
     }
 
@@ -337,7 +351,7 @@ function attributeText(
       } else if ( ( byte === COMMA && depth === 0 ) || ( byte === CLOSE_PAREN && depth === 0 ) ) {
 
         if ( start >= 0 ) {
-          return ASCII.decode( buffer.subarray( start, cursor ) ).trim()
+          return ( text + ASCII.decode( buffer.subarray( start, cursor ) ) ).trim()
         }
 
         if ( byte === CLOSE_PAREN ) {

@@ -279,6 +279,22 @@ describe( 'a record whose layout differs in its version', () => {
     }
   } )
 
+  test( 'reads a comment as whitespace, as the parser does', () => {
+
+    // A comment beside an absent Normals leaves it absent...
+    expect( refusal( file( '\'IFC4X3\'',
+        CONTEXT + '#6=IFCTRIANGULATEDFACESET(#5,/* no normals */ $,.T.,((1,2,3)),$);\n' ) ) )
+        .toBeUndefined()
+
+    // ...and one before the old order's Closed doesn't hide it.
+    expect( refusal( file( '\'IFC4X3\'',
+        CONTEXT + '#6=IFCTRIANGULATEDFACESET(#5,/* closed */.T.,$,((1,2,3)),$);\n' ) )?.reasons )
+        .toEqual( [
+          '#6: IFCTRIANGULATEDFACESET attribute 1 (Closed is Normals in IFC4X3_ADD2) in ' +
+            'IFC4X3 (IFC 4.3), which conway reads as IFC4X3_ADD2',
+        ] )
+  } )
+
   test( 'a longer record is masked to ADD2\'s length once its extra attributes are `$`', () => {
 
     const conversion = ( tail: string ) =>
