@@ -2108,13 +2108,16 @@ export class IfcGeometryExtraction {
    * @param isRelVoid Is this part of a relative void subtraction?
    * @param temporary Mark the stand-in geometry temporary.
    * @param representationItem The item to associate an inherited style with.
+   * @param styleOperand The operand whose style `from` inherits when it has
+   * none of its own: its first operand, or a flattened chain's base.
    */
   private passThroughFirstOperand(
       from: IfcBooleanResult,
       firstMesh: CanonicalMesh,
       isRelVoid: boolean,
       temporary: boolean,
-      representationItem?: IfcRepresentationItem ) {
+      representationItem?: IfcRepresentationItem,
+      styleOperand: BooleanOperand = from.FirstOperand ) {
 
     if ( firstMesh.type !== CanonicalMeshType.BUFFER_GEOMETRY ) {
       return
@@ -2159,7 +2162,7 @@ export class IfcGeometryExtraction {
     } else {
       // get material from first operand
       const firstOperandStyledItemLocalID_ =
-      this.materials.styledItemMap.get(from.FirstOperand.localID)
+      this.materials.styledItemMap.get(styleOperand.localID)
       if (firstOperandStyledItemLocalID_ !== undefined) {
         const firstOperandStyledItem =
         this.model.getElementByLocalID(firstOperandStyledItemLocalID_) as IfcStyledItem
@@ -2258,7 +2261,7 @@ export class IfcGeometryExtraction {
 
           // No cutter is left (each repeated a cut already made, was open
           // past the budget, or failed to extract): the chain is its base.
-          this.passThroughFirstOperand( from, firstMesh, isRelVoid, false, from )
+          this.passThroughFirstOperand( from, firstMesh, isRelVoid, false, from, flat.base )
           return
         }
 
@@ -2310,9 +2313,11 @@ export class IfcGeometryExtraction {
           const styledItem_ = this.model.getElementByLocalID(styledItemLocalID_) as IfcStyledItem
           this.extractStyledItem(styledItem_)
         } else {
-          // get material from first operand
+          // get material from first operand; for a flattened chain, from its
+          // base, which the links in between (unstyled, or the walk would
+          // have stopped at them) used to pass up one at a time.
           const firstOperandStyledItemLocalID_ =
-          this.materials.styledItemMap.get(from.FirstOperand.localID)
+          this.materials.styledItemMap.get((flat?.base ?? from.FirstOperand).localID)
           if (firstOperandStyledItemLocalID_ !== undefined) {
             const firstOperandStyledItem =
             this.model.getElementByLocalID(firstOperandStyledItemLocalID_) as IfcStyledItem
@@ -2481,7 +2486,8 @@ export class IfcGeometryExtraction {
 
             // No cutter is left (each repeated a cut already made, was open
             // past the budget, or failed to extract): the chain is its base.
-            this.passThroughFirstOperand( from, firstMesh, isRelVoid, true, representationItem )
+            this.passThroughFirstOperand(
+                from, firstMesh, isRelVoid, true, representationItem, flat.base )
             return
           }
 
@@ -2514,9 +2520,11 @@ export class IfcGeometryExtraction {
           const styledItem_ = this.model.getElementByLocalID(styledItemLocalID_) as IfcStyledItem
           this.extractStyledItem(styledItem_)
         } else {
-          // get material from first operand
+          // get material from first operand; for a flattened chain, from its
+          // base, which the links in between (unstyled, or the walk would
+          // have stopped at them) used to pass up one at a time.
           const firstOperandStyledItemLocalID_ =
-          this.materials.styledItemMap.get(from.FirstOperand.localID)
+          this.materials.styledItemMap.get((flat?.base ?? from.FirstOperand).localID)
           if (firstOperandStyledItemLocalID_ !== undefined) {
             const firstOperandStyledItem =
             this.model.getElementByLocalID(firstOperandStyledItemLocalID_) as IfcStyledItem

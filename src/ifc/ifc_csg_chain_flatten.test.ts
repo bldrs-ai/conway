@@ -52,6 +52,9 @@ const TOUCHING_COUNT = 30
 const OVERLAPPING_COUNT = 30
 const CLIPPED_CUT_COUNT = 25
 
+/** Cuts in the chain whose base alone is styled. */
+const STYLED_COUNT = 3
+
 /** Open faceted-brep cutters in one chain, past the depth budget of 20. */
 const OPEN_COUNT = 25
 
@@ -73,6 +76,9 @@ const CLIPPED_VOLUME = 10 + (50 * CLIP_SLOPE)
  *   OverlappingChain  notches half a notch apart: each overlaps the next
  *   ClippedChain      the host clipped to a 6 degree plane, the same clip
  *                     repeated as a plain boolean, then notches
+ *   OpenCutterChain   OPEN_COUNT notches as open faceted breps
+ *   OpposedSheetsChain two open sheets either side of the host, clear of it
+ *   StyledChain       STYLED_COUNT notches under a red-styled copy of the host
  *
  * @return {string} The IFC text.
  */
@@ -168,6 +174,34 @@ function buildFixture(): string {
 
   product('OpenCutterChain', openChain)
 
+  // Two single-face sheets either side of the host, far wider than it, the
+  // lower facing down and the upper facing up, as a box's bottom and top
+  // would. Neither one's bounds meet the host, so one at a time neither
+  // cuts it; but their winding numbers add to about 0.9 over the host, so
+  // the two in one mesh would read as a solid enclosing it.
+  const sheet = (z: number, up: boolean): string => {
+
+    const corners = [ [-20, -20], [30, -20], [30, 21], [-20, 21] ].map(
+        ([x, y]) => add(`IFCCARTESIANPOINT((${x}.,${y}.,${z.toFixed(1)}))`))
+    const loop = up ? corners : [ ...corners ].reverse()
+    const face = add(`IFCFACE((${add(`IFCFACEOUTERBOUND(${
+      add(`IFCPOLYLOOP((${loop.join(',')}))`)},.T.)`)}))`)
+
+    return add(`IFCFACETEDBREP(${add(`IFCCLOSEDSHELL((${face}))`)})`)
+  }
+
+  // A chain whose base alone carries a style (red): the product inherits it
+  // through the chain, as it did link by link.
+  const styledBase = add('IFCEXTRUDEDAREASOLID(#12,#6,#4,3.)')
+  const red = add(`IFCSURFACESTYLE('Red',.BOTH.,(${
+    add(`IFCSURFACESTYLESHADING(${add('IFCCOLOURRGB($,1.,0.,0.)')},$)`)}))`)
+
+  add(`IFCSTYLEDITEM(${styledBase},(${red}),$)`)
+  product('StyledChain', notchCuts(styledBase, STYLED_COUNT, 0.24))
+
+  product('OpposedSheetsChain', add(`IFCBOOLEANRESULT(.DIFFERENCE.,${
+    add(`IFCBOOLEANRESULT(.DIFFERENCE.,#13,${sheet(-1, false)})`)},${sheet(4, true)})`))
+
   const clipped = add(`IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#13,${clip()})`)
   const repeat = add(`IFCBOOLEANRESULT(.DIFFERENCE.,${clipped},${clip()})`)
 
@@ -200,6 +234,7 @@ END-ISO-10303-21;
 }
 
 interface ProductMesh {
+  color: number[] | undefined
   volume: number
   min: number[]
   max: number[]
@@ -244,7 +279,7 @@ async function extractFixture(flatten: boolean): Promise<Extracted> {
   const batching = conwayGeometry.takeCutterBatchingCounts()
   const products = new Map<string, ProductMesh>()
 
-  for (const [transform, geometry, , entity] of scene.walk()) {
+  for (const [transform, geometry, material, entity] of scene.walk()) {
 
     const placed = geometry.geometry.clone()
 
@@ -293,7 +328,7 @@ async function extractFixture(flatten: boolean): Promise<Extracted> {
 
     const name = (entity as unknown as { Name: string | null } | undefined)?.Name ?? ''
 
-    products.set(name, { volume, min, max })
+    products.set(name, { color: material?.baseColor.slice(0, 3), volume, min, max })
   }
 
   return { result, products, extraction, batching }
@@ -395,27 +430,47 @@ describe('flattened DIFFERENCE chains (conway#800)', () => {
         .toBeCloseTo(CLIPPED_VOLUME - (CLIPPED_CUT_COUNT * NOTCH_VOLUME), 3)
   })
 
+  test('open cutters never share a kernel pass', () => {
+
+    // Batched, the two sheets' summed winding number classified the whole
+    // host as inside them, and the difference removed it.
+    expect(volumeOf(flattened, 'OpposedSheetsChain')).toBeCloseTo(HOST_VOLUME, 3)
+  })
+
+  test('a flattened chain inherits its base\'s style', () => {
+
+    const product = flattened.products.get('StyledChain')
+
+    expect(product).toBeDefined()
+    expect(product!.color).toEqual([1, 0, 0])
+    expect(product!.volume).toBeCloseTo(HOST_VOLUME - (STYLED_COUNT * NOTCH_VOLUME), 3)
+    expect(linkByLink.products.get('StyledChain')?.color).toEqual([1, 0, 0])
+  })
+
   test('the chains were flattened, and disjoint cutters shared kernel passes', () => {
 
     // DeepChain, ShortChain, TouchingChain, OverlappingChain, ClippedChain,
-    // OpenCutterChain.
-    expect(flattened.extraction.flattenedCsgChainCount).toBe(6)
+    // OpenCutterChain, StyledChain, OpposedSheetsChain.
+    expect(flattened.extraction.flattenedCsgChainCount).toBe(8)
     // The ClippedChain's repeated half-space was dropped from its cutters.
     expect(flattened.extraction.flattenedCsgCutterCount).toBe(
         DEEP_COUNT + SHORT_COUNT + TOUCHING_COUNT + OVERLAPPING_COUNT + CLIPPED_CUT_COUNT +
-        OPEN_COUNT)
+        OPEN_COUNT + STYLED_COUNT + 2)
 
     const batching = flattened.batching
 
     expect(batching).toBeDefined()
-    expect(batching!.subtractions).toBe(5)
+    // OpposedSheetsChain's subtraction is counted, but its open sheets are
+    // not: they take a pass each, outside any batch.
+    expect(batching!.subtractions).toBe(7)
     // The open chain's left-out cutters never reach the kernel.
     expect(batching!.cutters).toBe(
-        DEEP_COUNT + SHORT_COUNT + TOUCHING_COUNT + OVERLAPPING_COUNT + CLIPPED_CUT_COUNT)
+        DEEP_COUNT + SHORT_COUNT + TOUCHING_COUNT + OVERLAPPING_COUNT + CLIPPED_CUT_COUNT +
+        STYLED_COUNT)
 
     // Disjoint chains take one pass each; touching ones alternate between
     // two; half-overlapping ones need three (each notch meets the next two).
-    expect(batching!.passes).toBe(1 + 1 + 2 + 3 + 1)
+    expect(batching!.passes).toBe(1 + 1 + 2 + 3 + 1 + 1)
 
     expect(linkByLink.extraction.flattenedCsgChainCount).toBe(0)
   })
