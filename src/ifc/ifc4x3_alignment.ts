@@ -25,10 +25,14 @@ import {
 import { LoftSection, sectionRotation } from '../core/alignment/sectioned_solid'
 import { Point2 } from '../core/polygon_triangulation'
 import {
+  IfcArbitraryClosedProfileDef,
+  IfcArbitraryOpenProfileDef,
+  IfcArbitraryProfileDefWithVoids,
   IfcAxis2Placement2D,
   IfcAxis2Placement3D,
   IfcAxis2PlacementLinear,
   IfcCartesianPoint,
+  IfcCartesianPointList2D,
   IfcCircle,
   IfcClothoid,
   IfcCompositeCurve,
@@ -37,8 +41,10 @@ import {
   IfcCurveSegment,
   IfcDirection,
   IfcGradientCurve,
+  IfcIndexedPolyCurve,
   IfcLengthMeasure,
   IfcLine,
+  IfcOpenCrossProfileDef,
   IfcParameterValue,
   IfcPlacement,
   IfcPointByDistanceExpression,
@@ -47,6 +53,7 @@ import {
   IfcProfileDef,
   IfcSecondOrderPolynomialSpiral,
   IfcSectionedSolidHorizontal,
+  IfcSectionedSurface,
   IfcSegment,
   IfcSegmentedReferenceCurve,
   IfcSeventhOrderPolynomialSpiral,
@@ -86,6 +93,54 @@ import EntityTypesIfc4x3 from './ifc4x3_gen/entity_types_ifc4x3.gen'
 export class AlignmentCurves {
 
   private readonly curves_ = new Map< number, LinearReferenceCurve | string >()
+  private readonly directrices_ = new Map< number, LinearReferenceCurve | string >()
+
+  /**
+   * @param sampleCurve Samples a curve this module does not read (an IFC4
+   * curve: an indexed poly curve, a trimmed curve, …) with the caller's own
+   * curve pipeline, as 3D points in order, or says why not. Only
+   * `directrix` uses it.
+   */
+  constructor(
+      private readonly sampleCurve?:
+        ( curve: IfcCurve ) => ( readonly [ number, number, number ] )[] | string ) {}
+
+  /**
+   * A sectioned solid's or surface's directrix: `curve`, or else, for a
+   * curve that is no alignment curve (ADD2 asks only that it be 3D), its
+   * samples as a polyline. Its frames are then a polyline's: `up` in the
+   * vertical plane through the tangent, as on a gradient curve, and its
+   * distances are 3D lengths along the samples.
+   *
+   * Placements keep reading `curve` alone: a basis curve this module can't
+   * read falls back to the placement's CartesianPosition, which is exact,
+   * where samples would not be.
+   *
+   * @param curve The directrix.
+   * @return {LinearReferenceCurve | string} The curve, or why not.
+   */
+  public directrix( curve: IfcCurve ): LinearReferenceCurve | string {
+
+    let result = this.directrices_.get( curve.localID )
+
+    if ( result === void 0 ) {
+
+      result = this.curve( curve )
+
+      if ( typeof result === 'string' && this.sampleCurve !== void 0 ) {
+
+        const points = this.sampleCurve( curve )
+
+        if ( typeof points !== 'string' && points.length >= 2 ) {
+          result = new PolylineCurve( points )
+        }
+      }
+
+      this.directrices_.set( curve.localID, result )
+    }
+
+    return result
+  }
 
   /**
    * @param curve A basis curve or directrix.
@@ -661,8 +716,9 @@ function directionOf( direction: IfcDirection | null ): number[] | undefined {
 
 
 /**
- * The directrix and cross sections of an IfcSectionedSolidHorizontal, ready
- * for `loftSections` (core/alignment/sectioned_solid.ts).
+ * The directrix and cross sections of an IfcSectionedSolidHorizontal or an
+ * IfcSectionedSurface, ready for `loftSections`
+ * (core/alignment/sectioned_solid.ts).
  *
  * Each CrossSectionPosition is read on the Directrix (ADD2: the positions
  * are distances along it); OffsetLongitudinal is added to the distance,
@@ -670,20 +726,34 @@ function directionOf( direction: IfcDirection | null ): number[] | undefined {
  * curve an alignment uses. Axis and RefDirection, when given, turn the
  * section (see `sectionRotation`).
  *
- * @param solid The solid.
+ * A directrix that is not an alignment curve (a 3D IfcIndexedPolyCurve, a
+ * trimmed curve, …) is read through `AlignmentCurves.directrix`, which
+ * samples it with the caller's own curve pipeline.
+ *
+ * A surface's sections are open (IfcOpenCrossProfileDef, or an open
+ * profile's curve); a solid's are closed. Tags come from
+ * IfcOpenCrossProfileDef.Tags, or from the TagList of an
+ * IfcIndexedPolyCurve's point list in an arbitrary profile, matched to the
+ * profile's points by position.
+ *
+ * @param solid The solid or surface.
  * @param curves The curve builder.
  * @param profileLoops The profile's loops (outline, then holes) as 2D
  * points, or why not; the caller extracts profiles with its own pipeline.
- * @return {{ curve: LinearReferenceCurve, sections: LoftSection[] } | string}
- * The curve and sections, or why not.
+ * @param radiansPerAngleUnit The project's plane angle unit, in radians
+ * (IfcOpenCrossProfileDef.Slopes); 1 when it declares none.
+ * @return {{ curve: LinearReferenceCurve, sections: LoftSection[], open: boolean } | string}
+ * The curve and sections, whether they are open, or why not.
  */
-export function sectionedSolidSections(
-    solid: IfcSectionedSolidHorizontal,
+export function sectionedSections(
+    solid: IfcSectionedSolidHorizontal | IfcSectionedSurface,
     curves: AlignmentCurves,
-    profileLoops: ( profile: IfcProfileDef ) => Point2[][] | string ):
-    { curve: LinearReferenceCurve, sections: LoftSection[] } | string {
+    profileLoops: ( profile: IfcProfileDef ) => Point2[][] | string,
+    radiansPerAngleUnit: number = 1 ):
+    { curve: LinearReferenceCurve, sections: LoftSection[], open: boolean } | string {
 
-  const curve = curves.curve( solid.Directrix )
+  const open = solid instanceof IfcSectionedSurface
+  const curve = curves.directrix( solid.Directrix )
 
   if ( typeof curve === 'string' ) {
     return curve
@@ -715,10 +785,10 @@ export function sectionedSolidSections(
         'which is read only as a length yet'
     }
 
-    const loops = profileLoops( profiles[ index ] )
+    const profile = sectionProfile( profiles[ index ], open, profileLoops, radiansPerAngleUnit )
 
-    if ( typeof loops === 'string' ) {
-      return loops
+    if ( typeof profile === 'string' ) {
+      return profile
     }
 
     const distance = along.Value + ( location.OffsetLongitudinal ?? 0 )
@@ -727,12 +797,177 @@ export function sectionedSolidSections(
 
     sections.push( {
       distance,
-      loops,
+      loops: profile.loops,
+      tags: profile.tags,
       rotation: sectionRotation( curve.frameAt( distance ), axis, refDirection ),
       offsetLateral: location.OffsetLateral ?? 0,
       offsetVertical: location.OffsetVertical ?? 0,
     } )
   }
 
-  return { curve, sections }
+  return { curve, sections, open }
 }
+
+
+/** A cross section's points, and the string-line tag of each, if any. */
+interface SectionProfile {
+  loops: Point2[][]
+  tags: ( string | undefined )[][]
+}
+
+
+/**
+ * One cross section's profile.
+ *
+ * @param profile The profile.
+ * @param open Whether the section is a surface's (an open polyline).
+ * @param profileLoops The caller's profile pipeline.
+ * @param radiansPerAngleUnit The plane angle unit, in radians.
+ * @return {SectionProfile | string} The profile, or why not.
+ */
+function sectionProfile(
+    profile: IfcProfileDef,
+    open: boolean,
+    profileLoops: ( profile: IfcProfileDef ) => Point2[][] | string,
+    radiansPerAngleUnit: number ): SectionProfile | string {
+
+  if ( profile instanceof IfcOpenCrossProfileDef ) {
+
+    if ( !open ) {
+      return `#${profile.expressID}: an IfcOpenCrossProfileDef bounds no area, so it ` +
+        'sections a surface, not a solid'
+    }
+
+    return openCrossProfile( profile, radiansPerAngleUnit )
+  }
+
+  const loops = profileLoops( profile )
+
+  if ( typeof loops === 'string' ) {
+    return loops
+  }
+
+  if ( open && loops.length !== 1 ) {
+    return `#${profile.expressID}: a surface's section must be one open curve`
+  }
+
+  const tagged = taggedPoints( profile )
+
+  return {
+    loops,
+    tags: loops.map( ( loop ) => loop.map( ( [ x, y ] ) => {
+      const match = tagged.find( ( point ) =>
+        Math.abs( point.x - x ) <= TAG_MATCH_EPSILON * Math.max( 1, Math.abs( x ) ) &&
+        Math.abs( point.y - y ) <= TAG_MATCH_EPSILON * Math.max( 1, Math.abs( y ) ) )
+      return match?.tag
+    } ) ),
+  }
+}
+
+/** Relative tolerance matching a profile point to a tagged list point. */
+const TAG_MATCH_EPSILON = 1e-9
+
+
+/**
+ * The tagged points of an arbitrary profile's indexed poly curves.
+ *
+ * @param profile The profile.
+ * @return {{ x: number, y: number, tag: string }[]} Each tagged point.
+ */
+function taggedPoints( profile: IfcProfileDef ): { x: number, y: number, tag: string }[] {
+
+  const curves: IfcCurve[] = []
+
+  if ( profile instanceof IfcArbitraryClosedProfileDef ) {
+    curves.push( profile.OuterCurve )
+    if ( profile instanceof IfcArbitraryProfileDefWithVoids ) {
+      curves.push( ...profile.InnerCurves )
+    }
+  } else if ( profile instanceof IfcArbitraryOpenProfileDef ) {
+    curves.push( profile.Curve )
+  }
+
+  const result: { x: number, y: number, tag: string }[] = []
+
+  for ( const curve of curves ) {
+
+    if ( !( curve instanceof IfcIndexedPolyCurve ) ) {
+      continue
+    }
+
+    const points = curve.Points
+
+    if ( !( points instanceof IfcCartesianPointList2D ) ) {
+      continue
+    }
+
+    const tags = points.TagList ?? []
+
+    points.CoordList.forEach( ( [ x, y ], index ) => {
+      const tag = tags[ index ]
+      if ( tag !== void 0 && tag !== null && tag !== '' ) {
+        result.push( { x, y, tag } )
+      }
+    } )
+  }
+
+  return result
+}
+
+
+/**
+ * An IfcOpenCrossProfileDef's polyline. It starts at OffsetPoint (else the
+ * origin, where the directrix crosses the section) and each segment runs at
+ * its slope for its width. The slope is measured from the profile's +X (the
+ * directrix's left) towards +Y (ADD2's figure: "clockwise" as drawn facing
+ * forward, with X to the left); a horizontal width is the segment's run
+ * along X, otherwise its length.
+ *
+ * @param profile The profile.
+ * @param radiansPerAngleUnit The plane angle unit, in radians.
+ * @return {SectionProfile | string} One open loop and its tags, or why not.
+ */
+export function openCrossProfile(
+    profile: IfcOpenCrossProfileDef, radiansPerAngleUnit: number = 1 ): SectionProfile | string {
+
+  const widths = profile.Widths
+  const slopes = profile.Slopes
+  const tags = profile.Tags
+
+  if ( widths.length !== slopes.length || widths.length === 0 ) {
+    return `#${profile.expressID}: ${widths.length} widths but ${slopes.length} slopes`
+  }
+
+  if ( tags !== null && tags.length !== widths.length + 1 ) {
+    return `#${profile.expressID}: ${tags.length} tags for ${widths.length + 1} points`
+  }
+
+  const offset = profile.OffsetPoint?.Coordinates ?? [ 0, 0 ]
+  let x = offset[ 0 ] ?? 0
+  let y = offset[ 1 ] ?? 0
+  const points: Point2[] = [ [ x, y ] ]
+
+  for ( let index = 0; index < widths.length; ++index ) {
+
+    const slope = slopes[ index ] * radiansPerAngleUnit
+    const [ dx, dy ] = [ Math.cos( slope ), Math.sin( slope ) ]
+
+    if ( profile.HorizontalWidths && Math.abs( dx ) < DEGENERATE_SLOPE ) {
+      return `#${profile.expressID}: segment ${index + 1} is vertical, so it has no horizontal width`
+    }
+
+    const length = profile.HorizontalWidths ? widths[ index ] / Math.abs( dx ) : widths[ index ]
+
+    x += dx * length
+    y += dy * length
+    points.push( [ x, y ] )
+  }
+
+  return {
+    loops: [ points ],
+    tags: [ points.map( ( _point, index ) => tags?.[ index ] || void 0 ) ],
+  }
+}
+
+/** |cos| below which a slope is taken as vertical. */
+const DEGENERATE_SLOPE = 1e-12

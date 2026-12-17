@@ -68,6 +68,30 @@ function bounds( mesh: LoftMesh ): [ number[], number[] ] {
 
 const RECTANGLE: [ number, number ][] = [ [ -1, -1.5 ], [ 1, -1.5 ], [ 1, 1.5 ], [ -1, 1.5 ] ]
 
+/** A loft that must succeed. */
+function solid( mesh: LoftMesh | string ): LoftMesh {
+  if ( typeof mesh === 'string' ) {
+    throw new Error( mesh )
+  }
+  return mesh
+}
+
+/** Total triangle area. */
+function area( mesh: LoftMesh ): number {
+  const { points, indices } = mesh
+  let total = 0
+  for ( let i = 0; i < indices.length; i += 3 ) {
+    const [ a, b, c ] = [ 0, 1, 2 ].map( ( k ) => ( indices[ i + k ] - 1 ) * 3 )
+    const u = [ 0, 1, 2 ].map( ( k ) => points[ b + k ] - points[ a + k ] )
+    const v = [ 0, 1, 2 ].map( ( k ) => points[ c + k ] - points[ a + k ] )
+    total += Math.hypot(
+        ( u[ 1 ] * v[ 2 ] ) - ( u[ 2 ] * v[ 1 ] ),
+        ( u[ 2 ] * v[ 0 ] ) - ( u[ 0 ] * v[ 2 ] ),
+        ( u[ 0 ] * v[ 1 ] ) - ( u[ 1 ] * v[ 0 ] ) ) / 2
+  }
+  return total
+}
+
 
 describe( 'Polygon triangulation', () => {
 
@@ -249,6 +273,101 @@ describe( 'Loft', () => {
     ] )
 
     expect( typeof result ).toBe( 'string' )
+  } )
+
+  test( 'a section written the other way round is lofted as the same prism, not a twist', () => {
+
+    // The second rectangle clockwise, from another corner: reversed and
+    // started at the corner nearest the first's.
+    const curve = new PolylineCurve( [ [ 0, 0, 0 ], [ 10, 0, 0 ] ] )
+    const clockwise = [ RECTANGLE[ 2 ], RECTANGLE[ 1 ], RECTANGLE[ 0 ], RECTANGLE[ 3 ] ]
+    const mesh = solid( loftSections( curve, [
+      { distance: 0, loops: [ RECTANGLE ] },
+      { distance: 10, loops: [ clockwise ] },
+    ] ) )
+
+    expect( isClosed( mesh ) ).toBe( true )
+    expect( volume( mesh ) ).toBeCloseTo( 60, 10 )
+  } )
+
+  test( 'a section wound like a re-aligned neighbour keeps its pairing (CCW, CW, CW)', () => {
+
+    // The second and third are the same clockwise list: the third pairs
+    // with the second index for index, so it takes the second's new start.
+    const curve = new PolylineCurve( [ [ 0, 0, 0 ], [ 20, 0, 0 ] ] )
+    const clockwise = [ RECTANGLE[ 2 ], RECTANGLE[ 1 ], RECTANGLE[ 0 ], RECTANGLE[ 3 ] ]
+    const mesh = solid( loftSections( curve, [
+      { distance: 0, loops: [ RECTANGLE ] },
+      { distance: 10, loops: [ clockwise ] },
+      { distance: 20, loops: [ clockwise ] },
+    ] ) )
+
+    expect( isClosed( mesh ) ).toBe( true )
+    expect( volume( mesh ) ).toBeCloseTo( 120, 10 )
+  } )
+
+  test( 'tagged sections with different point counts pair by tag (a frustum)', () => {
+
+    // A 2 × 2 square to a 4 × 4 one over 10 m; the second has an untagged
+    // point half way along an edge, which pairs with the same fraction of
+    // the first's edge. Frustum: h/3 (A1 + A2 + √(A1 A2)).
+    const curve = new PolylineCurve( [ [ 0, 0, 0 ], [ 10, 0, 0 ] ] )
+    const square = ( half: number ): [ number, number ][] =>
+      [ [ -half, -half ], [ half, -half ], [ half, half ], [ -half, half ] ]
+    const corners = [ 'a', 'b', 'c', 'd' ]
+    const big = square( 2 )
+    const mesh = solid( loftSections( curve, [
+      { distance: 0, loops: [ square( 1 ) ], tags: [ corners ] },
+      { distance: 10, loops: [ [ big[ 0 ], [ 0, -2 ], ...big.slice( 1 ) ] ],
+        tags: [ [ 'a', void 0, 'b', 'c', 'd' ] ] },
+    ] ) )
+
+    expect( volume( mesh ) ).toBeCloseTo( ( 10 / 3 ) * ( 4 + 16 + 8 ), 9 )
+
+    const [ min, max ] = bounds( mesh )
+    expect( min ).toEqual( [ 0, -2, -2 ] )
+    expect( max ).toEqual( [ 10, 2, 2 ] )
+  } )
+
+  test( 'a tag starts the match, wherever each section starts its list', () => {
+
+    const curve = new PolylineCurve( [ [ 0, 0, 0 ], [ 10, 0, 0 ] ] )
+    const shifted = [ ...RECTANGLE.slice( 2 ), ...RECTANGLE.slice( 0, 2 ) ]
+    const mesh = solid( loftSections( curve, [
+      { distance: 0, loops: [ RECTANGLE ], tags: [ [ 'a', 'b', 'c', 'd' ] ] },
+      { distance: 10, loops: [ shifted ], tags: [ [ 'c', 'd', 'a', 'b' ] ] },
+    ] ) )
+
+    expect( volume( mesh ) ).toBeCloseTo( 60, 10 )
+  } )
+
+  test( 'tags in a different order round the loop are refused', () => {
+
+    const curve = new PolylineCurve( [ [ 0, 0, 0 ], [ 10, 0, 0 ] ] )
+    const result = loftSections( curve, [
+      { distance: 0, loops: [ RECTANGLE ], tags: [ [ 'a', 'b', 'c', 'd' ] ] },
+      { distance: 10, loops: [ RECTANGLE ], tags: [ [ 'a', 'c', 'b', 'd' ] ] },
+    ] )
+
+    expect( result ).toMatch( /different order/ )
+  } )
+
+  test( 'open sections loft to the surface between them, with no caps', () => {
+
+    // A 10 m wide strip rising 1 m over 10 m: a parallelogram of
+    // |(0, 10, 0) × (10, 0, 1)| = √10100. The first section has a centre
+    // point the second lacks (a branching string line), tagged at the ends.
+    const curve = new PolylineCurve( [ [ 0, 0, 0 ], [ 10, 0, 0 ] ] )
+    const mesh = solid( loftSections( curve, [
+      { distance: 0, loops: [ [ [ -5, 0 ], [ 0, 0 ], [ 5, 0 ] ] ], tags: [ [ 'L', 'C', 'R' ] ] },
+      { distance: 10, loops: [ [ [ -5, 1 ], [ 5, 1 ] ] ], tags: [ [ 'L', 'R' ] ] },
+    ], void 0, { open: true } ) )
+
+    expect( area( mesh ) ).toBeCloseTo( Math.sqrt( 10100 ), 9 )
+
+    const [ min, max ] = bounds( mesh )
+    expect( min ).toEqual( [ 0, -5, 0 ] )
+    expect( max ).toEqual( [ 10, 5, 1 ] )
   } )
 
   test( 'sampling keeps the turn per step within tolerance', () => {

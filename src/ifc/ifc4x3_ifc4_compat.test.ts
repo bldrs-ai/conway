@@ -144,8 +144,8 @@ describe( 'IFC4X3 eligibility for the IFC4-compatible route', () => {
   test( 'an IFC4X3-only keyword that is neither translated nor foreign refuses the file', () => {
 
     expect( refusal( ifc4x3(
-        "#1=IFCSECTIONEDSURFACE(#2,(#3,#4),(#5,#6));\n" ) ) ).toEqual( [
-      '#1: keyword IFCSECTIONEDSURFACE is unknown to IFC4 and has no IFC4X3 translation',
+        "#1=IFCOFFSETCURVEBYDISTANCES(#2,(#3),$);\n" ) ) ).toEqual( [
+      '#1: keyword IFCOFFSETCURVEBYDISTANCES is unknown to IFC4 and has no IFC4X3 translation',
     ] )
   } )
 

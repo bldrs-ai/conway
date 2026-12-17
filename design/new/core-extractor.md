@@ -288,7 +288,8 @@ Order, with what each step proves:
   `src/core/alignment/sectioned_solid.ts` (rings in curve-relative coordinates, ear-clipped
   caps from `src/core/polygon_triangulation.ts`), handed to conway-geom as a triangulated
   face set. Profiles come from the IFC4 profile pipeline, so every profile kind it reads is
-  available. Tag-matched profiles (`TagList`) and `IfcSectionedSurface` are not done.
+  available. Tag-matched profiles (`TagList`) and `IfcSectionedSurface` came in the fourth
+  slice (below).
 
 *Third slice (conway#879):* cant and reference sweeps by distance along.
 
@@ -302,6 +303,22 @@ Order, with what each step proves:
   swept with conway-geom's `SweepWithReference` as before. Their directrix is the alignment curve
   sampled between the two distances (`sampleDistances`) instead of an IFC4 curve trimmed by
   parameter. An `IfcParameterValue` range on such a directrix is refused rather than guessed.
+
+*Fourth slice (conway#880):* the rest of step 5.
+
+- **One loft for solids and surfaces.** `loftSections` pairs each span's two sections on its own
+  (`pairSections`): index for index when they match, by tag where they don't, with the points
+  between two tagged anchors paired by their fraction of the length between them. A span ring is
+  shared with the next span when both pair the section as its own points, so an untagged loft is
+  the mesh it was. `{ open: true }` lofts open polylines with no caps (`IfcSectionedSurface`).
+- **Profiles.** `IfcOpenCrossProfileDef` is built in `ifc4x3_alignment.ts` (`openCrossProfile`);
+  every other profile comes from the IFC4 pipeline, and tags are matched to its points by
+  position from the overlay's `TagList`.
+- **Directrices.** `AlignmentCurves.directrix` falls back to the IFC4 curve pipeline's samples as
+  a polyline for a curve that is no alignment curve.
+- **Directrix-derived reference sweeps** loft one profile along `ReferenceSweepCurve`, whose
+  frame is the fixed reference projected normal to the tangent and turned by the directrix's
+  change in roll.
 
 Steps 1, 5 and 6 use shared code from the start. Steps 2–4 are IFC-only by content but sit
 in core, so a later schema with linear referencing (a future AP or IFCX's alignment layer)
