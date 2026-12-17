@@ -202,6 +202,12 @@ export const IFC4X3_FOREIGN_KEYWORDS: ReadonlySet<string> = new Set( [
   'IFCAXIS2PLACEMENTLINEAR',
   'IFCLINEARPLACEMENT',
   'IFCSECTIONEDSOLIDHORIZONTAL',
+
+  // Built along a curve too (#880): the sectioned surface and its open
+  // cross profile, and the sweep whose reference rolls with the directrix.
+  'IFCSECTIONEDSURFACE',
+  'IFCOPENCROSSPROFILEDEF',
+  'IFCDIRECTRIXDERIVEDREFERENCESWEPTAREASOLID',
 ] )
 
 

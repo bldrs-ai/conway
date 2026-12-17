@@ -424,6 +424,12 @@ class Ifc4x3EligibilityCollector {
   /** Sweeps with a distance-along parameter, read through the overlay (rule 4). */
   public readonly alongCurveRecords = new Set< number >()
 
+  /**
+   * Records whose field mask is a shared keyword's IFC4 prefix: the overlay
+   * reads them whole (see Ifc4x3CompatIndex.overlayFieldMasks).
+   */
+  public readonly sharedTailRecords = new Set< number >()
+
   // Set from the header (see onHeaderParsed). The header precedes every
   // record and a grow-and-restart parses the same header again, so this is
   // not part of what discardAbandonedParse forgets.
@@ -642,6 +648,7 @@ class Ifc4x3EligibilityCollector {
 
     if ( override.decodedPrefix !== void 0 ) {
       this.fieldMasks.set( expressID, override.decodedPrefix )
+      this.sharedTailRecords.add( expressID )
     }
   }
 
@@ -689,6 +696,7 @@ class Ifc4x3EligibilityCollector {
     this.foreignTypes.clear()
     this.maskedFields.clear()
     this.alongCurveRecords.clear()
+    this.sharedTailRecords.clear()
   }
 
   /**
@@ -796,6 +804,17 @@ export interface Ifc4x3CompatIndex extends StreamingColumnarIndexResult< EntityT
    * Ifc4x3SharedOverride.parameterValueFields).
    */
   alongCurveRecords: ReadonlySet< number >
+
+  /**
+   * The field masks the IFC4X3 overlay reads with: `fieldMasks` less the
+   * shared keywords' IFC4 prefixes. A shared keyword is the same entity in
+   * both schemas, so the overlay, which reads ADD2's layout, can read the
+   * tail IFC4 drops (IfcCartesianPointList2D.TagList, the string lines of a
+   * sectioned solid, #880). A translated record keeps its mask: the overlay
+   * reads it under its IFC4 target's name, whose ADD2 layout is not the
+   * record's.
+   */
+  overlayFieldMasks: ReadonlyMap< number, number >
 }
 
 
@@ -826,6 +845,7 @@ export function buildIfc4x3CompatIndex( source: ByteSource, pool: number ): Ifc4
     foreignTypes: collector.foreignTypes,
     maskedFields: collector.maskedFields,
     alongCurveRecords: collector.alongCurveRecords,
+    overlayFieldMasks: overlayFieldMasks( collector ),
   }
 }
 
@@ -860,6 +880,7 @@ export async function buildIfc4x3CompatIndexAsync(
     foreignTypes: collector.foreignTypes,
     maskedFields: collector.maskedFields,
     alongCurveRecords: collector.alongCurveRecords,
+    overlayFieldMasks: overlayFieldMasks( collector ),
   }
 }
 
@@ -904,7 +925,7 @@ export function applyIfc4x3CompatDecoding(
   // Only when there is something foreign to read: an eligible file without
   // alignments keeps exactly the IFC4 pipeline it had.
   model.ifc4x3Overlay = index.foreignTypes.size > 0 || index.alongCurveRecords.size > 0 ?
-    new Ifc4x3Overlay( model, index.foreignTypes, index.fieldMasks, index.alongCurveRecords ) :
+    new Ifc4x3Overlay( model, index.foreignTypes, index.overlayFieldMasks, index.alongCurveRecords ) :
     void 0
 }
 
@@ -946,4 +967,15 @@ export function maskRawArguments(
   }
 
   return masked
+}
+
+
+/**
+ * @param collector The eligibility collector, after the parse.
+ * @return {Map<number, number>} Its field masks less the shared keywords'
+ * prefixes (Ifc4x3CompatIndex.overlayFieldMasks).
+ */
+function overlayFieldMasks( collector: Ifc4x3EligibilityCollector ): Map< number, number > {
+  return new Map( [ ...collector.fieldMasks ]
+      .filter( ( [ expressID ] ) => !collector.sharedTailRecords.has( expressID ) ) )
 }

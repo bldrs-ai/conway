@@ -265,7 +265,7 @@ regression golden for each, and the differential run (`ifc-t105`) showing extent
 |---|---|---|---|---|
 | `ifc-122` | CSG primitives and solids with voids | ✔ | 12 files with no geometry; 3 with half the triangles | `IfcCsgSolid`, `IfcSphere`, `IfcRightCircularCone`, `IfcRightCircularCylinder`, `IfcRectangularPyramid` are logged `Unsupported type` and skipped. `IfcBlock` renders as a direct item (#292) but not under `IfcCsgSolid`. `IfcSphere` refusals are also seen in production (#794). `IfcFacetedBrepWithVoids` gave its outer shell only in this run. STEP's `BREP_WITH_VOIDS` has the same gap (#737). |
 | `ifc-121` | Swept solids, complete | ✔ | 5 files with no geometry; 11 with wrong extent | Done 2026-12-09 for IFC4; the two IFC4X3 sweep fixtures wait on `ifc-111`'s decode gate. See below. |
-| `ifc-111` | IFC4X3 as a schema of its own, and alignment geometry | 🟡 | 4 files refused at open | First slice done (conway PR "IFC4X3 alignment geometry"): horizontal and vertical alignment curves, `IfcLinearPlacement` and `IfcSectionedSolidHorizontal` on the IFC4-compatible route, as foreign records read through an IFC4X3 overlay. Second slice (conway#878): ADD2's widened enums, `IfcPropertySetDefinitionSet` and alignment records on the compat line lists. Third (conway#879): cant, and the reference sweeps along an alignment by distance. `IfcSectionedSurface` and `IfcOpenCrossProfileDef` remain. See below. |
+| `ifc-111` | IFC4X3 as a schema of its own, and alignment geometry | 🟡 | 4 files refused at open | First slice done (conway PR "IFC4X3 alignment geometry"): horizontal and vertical alignment curves, `IfcLinearPlacement` and `IfcSectionedSolidHorizontal` on the IFC4-compatible route, as foreign records read through an IFC4X3 overlay. Second slice (conway#878): ADD2's widened enums, `IfcPropertySetDefinitionSet` and alignment records on the compat line lists. Third (conway#879): cant, and the reference sweeps along an alignment by distance. Fourth (conway#880): `IfcSectionedSurface` and `IfcOpenCrossProfileDef`, tag-matched sections, a 3D directrix, `IfcDirectrixDerivedReferenceSweptAreaSolid`. See below. |
 | `ifc-131` | Surface faces, curve and annotation geometry | 🟡 | 1 file with no triangles; 1 refused (counted in `ifc-111`) | Surface faces done 2026-12-09: an `IfcFaceSurface` bounded by an `IfcPolyLoop` parsed the loop's references as coordinates and was dropped. Curve and annotation geometry remain, see below. |
 | `ifc-t105` | Differential conformance against web-ifc | 🟡 | 89 fixtures | `scripts/conformance/web_ifc_compare.mjs`; latest report in `regression/conformance/`. The web-ifc issue models are not imported yet. |
 
@@ -361,8 +361,11 @@ Left over:
   refused with a warning: ADD2 leaves its scale to the curve.
 - A cant segment whose parent curve's curvature varies but ends where it started (a full sine
   wave, say) has no transition shape and refuses its curve.
-- `IfcSectionedSurface`, `IfcSectionedSolid` with a 3D directrix, tag-matched profiles,
-  `IfcOpenCrossProfileDef`.
+- Tags on a profile under an `IfcDerivedProfileDef` (or any profile whose points the IFC4
+  pipeline moves) are not matched: the sections pair index for index, or are refused when their
+  counts differ. Guide curves named by a tag (ADD2's interpolation along a string line) are not
+  read; tagged points move linearly between sections.
+- An `IfcDirectrixDerivedReferenceSweptAreaSolid` with an `IfcParameterValue` range is refused.
 - An alignment's own `Axis` curve is not drawn: Conway has no line channel (`ifc-131`).
 - RC2 files with alignments stay refused: the overlay decodes with ADD2's layouts. So does an RC2
   sweep with an `IfcLengthMeasure` range.
@@ -387,6 +390,26 @@ Done in the third slice (conway#879, frames along an alignment):
   collapsed the profile it turned. It is not IFC4X3-specific.
 - #690 (the IFC4 surface-curve sweep) was covered by `ifc-121`; its fixtures are `ok` in
   conformance.
+
+Done in the fourth slice (conway#880, the rest of the sectioned and directrix solids):
+
+- `IfcSectionedSurface` of `IfcOpenCrossProfileDef` (or open arbitrary) sections, lofted to the
+  surface between them. An open cross profile runs from its `OffsetPoint` at each slope (from
+  profile +X, the directrix's left, towards +Y) for its width, horizontal or along the slope.
+- Tag-matched sections: points that carry the same tag (`IfcOpenCrossProfileDef.Tags`, or an
+  indexed poly curve's `IfcCartesianPointList2D.TagList`) pair across a span, and the points
+  between two such anchors pair by their fraction of the length between them, so consecutive
+  sections may differ in point count (ADD2's branching string lines). The IFC4X3 overlay now
+  reads a shared keyword's ADD2 tail (`Ifc4x3CompatIndex.overlayFieldMasks`), which is how it
+  sees `TagList`.
+- A closed section written in the opposite winding to the one before it is reversed and started
+  at the point nearest the other's first, not lofted as a twist.
+- A directrix that is no alignment curve (a 3D `IfcIndexedPolyCurve`, …) is sampled by the IFC4
+  curve pipeline and read as a polyline (`AlignmentCurves.directrix`).
+- `IfcDirectrixDerivedReferenceSweptAreaSolid`: the fixed reference turned about the tangent by
+  the directrix's change in roll since its start (`ReferenceSweepCurve`), lofted from StartParam to
+  EndParam. Without cant it is a fixed-reference sweep. `IfcSectionedSolid` and
+  `IfcDirectrixCurveSweptAreaSolid` are abstract.
 
 **`ifc-131` Surface faces, curves, annotations.** A library user sees space-boundary and
 surface-model faces on curved surfaces, and the curve and text items a model carries outside
