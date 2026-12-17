@@ -441,6 +441,14 @@ const COORD_INDEX_FIELD_OFFSET = 0
 const POLYGONAL_INDEX_SINK_CAPACITY = 65536
 const POLYGONAL_FACE_SINK_CAPACITY = 16384
 
+/** What an IfcBooleanResult's FirstOperand / SecondOperand can be. */
+type BooleanOperand =
+  IfcBooleanResult |
+  IfcCsgPrimitive3D |
+  IfcHalfSpaceSolid |
+  IfcSolidModel |
+  IfcTessellatedFaceSet
+
 
 export { RELEASED_TOPOLOGY_EXIT_CODE } from './released_topology_exit'
 
@@ -679,6 +687,29 @@ export class IfcGeometryExtraction {
    * blessed regression runs at OPTIMAL, so they exercise this (conway#874).
    */
   public releaseTemporariesPerProduct: boolean = true
+
+  /**
+   * When true (the default), a left-deep chain of DIFFERENCE booleans is
+   * evaluated as one subtraction of all its cutters from its base, instead
+   * of link by link ({@link flattenDifferenceChain}, conway#800). Such a
+   * chain is then never cut off by the CSG depth budget. False restores the
+   * link-by-link evaluation, for A/B runs.
+   */
+  public flattenCsgChains: boolean = true
+
+  /**
+   * Chains {@link flattenCsgChains} flattened in this extraction, and the
+   * cutters they carried.
+   */
+  public flattenedCsgChainCount: number = 0
+  public flattenedCsgCutterCount: number = 0
+
+  /**
+   * Booleans the CSG depth budget passed through as their first operand, in
+   * this extraction: cuts that were not applied. Zero when no chain
+   * outgrows the budget after flattening.
+   */
+  public csgDepthLimitSkipCount: number = 0
 
   /**
    * Temporaries {@link releaseTemporariesPerProduct} freed in this
@@ -1712,6 +1743,211 @@ export class IfcGeometryExtraction {
   }
 
   /**
+   * Flatten a left-deep chain of DIFFERENCE booleans into its base and its
+   * cutters, so the whole chain is one kernel call instead of one per link
+   * (conway#800).
+   *
+   * `((A - B1) - B2) - ... - Bn` is `A - B1 - ... - Bn`. Evaluated link by
+   * link it was n kernel passes, each re-processing the whole accumulated
+   * result, so its cost grew roughly as n^2 and the CSG depth budget cut
+   * it off: a chain longer than the budget lost its innermost cuts. One call
+   * with n cutters lets conway-geom batch the disjoint ones into a single
+   * pass each (operations/cutter_batching.h), so a 712-link chain is a
+   * handful of passes and nothing is dropped.
+   *
+   * The walk goes down first operands and stops at:
+   * - a clipping result: its half-space trim keeps the clip-specific
+   *   handling (exempt from the budget, repeat detection);
+   * - a link of another operator (a union or an intersection is not a cut);
+   * - a link with its own style: its result is what the style applies to;
+   * - a link already extracted (shared with another representation): its
+   *   stored result is reused, as the memo would.
+   *
+   * The intermediate links are never built or stored. A half-space cutter
+   * that repeats one already in the chain, or the one the clip at its base
+   * just cut, is dropped: `(A - H) - H` is `A - H`, and re-cutting the face
+   * the same plane just made is a fully coplanar boolean the kernel does not
+   * survive (see isRepeatedHalfSpaceCut).
+   *
+   * @param from The outermost boolean of the chain.
+   * @param isRelVoid Whether this is void geometry.
+   * @return {object | undefined} The base and the cutters, innermost
+   * first, or undefined when `from` is not a chain of at least two links.
+   */
+  private flattenDifferenceChain( from: IfcBooleanResult, isRelVoid: boolean ):
+    { base: BooleanOperand, cutters: BooleanOperand[] } | undefined {
+
+    if ( !this.flattenCsgChains ||
+      from instanceof IfcBooleanClippingResult ||
+      from.Operator !== IfcBooleanOperator.DIFFERENCE ) {
+      return void 0
+    }
+
+    const cache = isRelVoid ? this.model.voidGeometry : this.model.geometry
+    const outermostFirst: BooleanOperand[] = [ from.SecondOperand ]
+
+    let base: BooleanOperand = from.FirstOperand
+
+    while ( base instanceof IfcBooleanResult &&
+      !( base instanceof IfcBooleanClippingResult ) &&
+      base.Operator === IfcBooleanOperator.DIFFERENCE &&
+      !this.materials.styledItemMap.has( base.localID ) &&
+      cache.getByLocalID( base.localID ) === void 0 ) {
+
+      outermostFirst.push( base.SecondOperand )
+      base = base.FirstOperand
+    }
+
+    if ( outermostFirst.length < 2 ) {
+      return void 0
+    }
+
+    // Innermost first, the order the links would have been evaluated in.
+    const ordered = outermostFirst.reverse()
+    const halfSpacesSeen = new Set< string >()
+
+    const halfSpaceIdentity = ( cutter: unknown ): string | undefined => {
+
+      if ( !( cutter instanceof IfcHalfSpaceSolid ) ) {
+        return void 0
+      }
+
+      return this.halfSpaceKey( cutter ) ?? `id;${cutter.localID}`
+    }
+
+    if ( this.isHalfSpaceClip( base ) &&
+      ( base as IfcBooleanClippingResult ).Operator === IfcBooleanOperator.DIFFERENCE ) {
+
+      const clipIdentity =
+        halfSpaceIdentity( ( base as IfcBooleanClippingResult ).SecondOperand )
+
+      if ( clipIdentity !== void 0 ) {
+        halfSpacesSeen.add( clipIdentity )
+      }
+    }
+
+    const cutters: BooleanOperand[] = []
+
+    for ( const cutter of ordered ) {
+
+      const identity = halfSpaceIdentity( cutter )
+
+      if ( identity !== void 0 ) {
+
+        if ( halfSpacesSeen.has( identity ) ) {
+          continue
+        }
+
+        halfSpacesSeen.add( identity )
+      }
+
+      cutters.push( cutter )
+    }
+
+    return { base, cutters }
+  }
+
+  /**
+   * Gather the cutter meshes of a flattened chain into a native vector.
+   *
+   * A cutter that fails to extract is skipped with an error, as a link
+   * whose second operand failed was before (that link was then left out of
+   * its result), rather than failing the whole chain.
+   *
+   * A chain longer than the remaining CSG depth budget applies only its
+   * closed cutters (every edge shared by two triangles); its open ones are
+   * left out and counted in {@link csgDepthLimitSkipCount}. The kernel has a
+   * cost cliff on open faceted cutters cut into an already heavily cut
+   * solid: web-ifc's deep-faceted-difference fixture (53 cuts, 24 open) did
+   * not finish in 7 minutes with all of them, nor with its 29 closed cutters
+   * plus the 19 outermost open ones, while the 29 closed ones alone batch in
+   * 3.6 s. The budget used to drop every link past it, open or closed;
+   * now only open ones, which are rare in long chains (25 of 19,039 sampled
+   * chain cutters on one private model). A chain within the budget applies
+   * everything, as before.
+   *
+   * @param cutters The cutter operands, innermost first.
+   * @param isRelVoid Whether this is void geometry.
+   * @return {object} The vector (the caller deletes it) and the meshes in it.
+   */
+  private gatherCutterMeshes( cutters: BooleanOperand[], isRelVoid: boolean ):
+    { vector: StdVector<GeometryObject>, meshes: CanonicalMesh[] } {
+
+    const vector = this.nativeVectorGeometry()
+    const meshes: CanonicalMesh[] = []
+
+    const applyOpenCutters = !this.limitCSGDepth ||
+      cutters.length <= Math.max( 0, this.csgDepthLimit - this.csgDepth )
+
+    for ( const cutter of cutters ) {
+
+      const mesh = this.getOperandGeometry( cutter, true, isRelVoid, undefined )
+
+      if ( mesh !== void 0 && mesh.type === CanonicalMeshType.BUFFER_GEOMETRY ) {
+
+        // A half-space is open by construction and a single bounded trim;
+        // it is never budgeted (as isBeyondCsgDepthLimit exempts clips).
+        // undefined (an older wasm) counts as closed: nothing is dropped.
+        if ( !( cutter instanceof IfcHalfSpaceSolid ) &&
+          this.conwayModel.isClosedMesh( mesh.geometry ) === false ) {
+
+          if ( !applyOpenCutters ) {
+            ++this.csgDepthLimitSkipCount
+            continue
+          }
+        }
+
+        vector.push_back( mesh.geometry )
+        meshes.push( mesh )
+      } else {
+
+        Logger.error(
+            `Error extracting boolean cutter geometry for expressID: ${cutter.expressID} - ` +
+            `type: ${EntityTypesIfc[cutter.type]} - isRelVoid: ${isRelVoid ? 'True' : 'False'}`)
+      }
+    }
+
+    return { vector, meshes }
+  }
+
+  /**
+   * The second-operand meshes of one boolean evaluation: a flattened
+   * chain's cutters, or the boolean's own second operand.
+   *
+   * @param from The boolean being evaluated.
+   * @param flat Its flattened chain, if it is one.
+   * @param isRelVoid Whether this is void geometry.
+   * @return {object} The vector (the caller deletes it) and the meshes in
+   * it; no meshes when nothing could be extracted.
+   */
+  private gatherSecondOperandMeshes_(
+      from: IfcBooleanResult,
+      flat: { cutters: BooleanOperand[] } | undefined,
+      isRelVoid: boolean ):
+    { vector: StdVector<GeometryObject>, meshes: CanonicalMesh[] } {
+
+    if ( flat !== void 0 ) {
+
+      ++this.flattenedCsgChainCount
+      this.flattenedCsgCutterCount += flat.cutters.length
+
+      return this.gatherCutterMeshes( flat.cutters, isRelVoid )
+    }
+
+    const vector = this.nativeVectorGeometry()
+    const secondMesh = this.getSecondBooleanOperandGeometry(from, isRelVoid)
+
+    if ( secondMesh !== void 0 && secondMesh.type === CanonicalMeshType.BUFFER_GEOMETRY ) {
+
+      vector.push_back( secondMesh.geometry )
+
+      return { vector, meshes: [ secondMesh ] }
+    }
+
+    return { vector, meshes: [] }
+  }
+
+  /**
    * Is this boolean past the CSG depth budget, so that it is passed through
    * as its first operand instead of evaluated?
    *
@@ -1807,7 +2043,11 @@ export class IfcGeometryExtraction {
       return `pbhs;${baseKey};${positionKey};${points}`
     }
 
-    if ( from.type !== EntityTypesIfc.IFCHALFSPACESOLID ) {
+    // An IfcBoxedHalfSpace removes the same region as a plain one (its
+    // enclosure is only a bounding hint) and is extracted the same way
+    // (extractHalfspaceSolid), so it takes the same key (conway#800).
+    if ( from.type !== EntityTypesIfc.IFCHALFSPACESOLID &&
+      from.type !== EntityTypesIfc.IFCBOXEDHALFSPACE ) {
       return void 0
     }
 
@@ -1960,9 +2200,12 @@ export class IfcGeometryExtraction {
           },
           true )
 
-      // get geometry TODO(nickcastel50): eventually support flattening meshes
+      // get geometry
       let flatFirstMeshVector: StdVector<GeometryObject>// = this.nativeVectorGeometry()
-      const firstMesh = this.getFirstBooleanOperandGeometry(from, isRelVoid, from)
+      const flat = this.flattenDifferenceChain( from, isRelVoid )
+      const firstMesh = flat !== void 0 ?
+        this.getOperandGeometry( flat.base, false, isRelVoid, from ) :
+        this.getFirstBooleanOperandGeometry(from, isRelVoid, from)
 
       if (firstMesh !== void 0 && firstMesh.type === CanonicalMeshType.BUFFER_GEOMETRY) {
 
@@ -1993,7 +2236,9 @@ export class IfcGeometryExtraction {
         return
       }
 
-      if ( this.isRepeatedHalfSpaceCut( from ) ) {
+      // A flattened chain has already dropped its repeated half-space
+      // cutters (flattenDifferenceChain).
+      if ( flat === void 0 && this.isRepeatedHalfSpaceCut( from ) ) {
 
         flatFirstMeshVector.delete()
         this.passThroughFirstOperand( from, firstMesh, isRelVoid, false, from )
@@ -2001,15 +2246,22 @@ export class IfcGeometryExtraction {
         return
       }
 
-      let flatSecondMeshVector: StdVector<GeometryObject>// = this.nativeVectorGeometry()
+      const { vector: flatSecondMeshVector, meshes: secondMeshes } =
+        this.gatherSecondOperandMeshes_( from, flat, isRelVoid )
 
-      const secondMesh = this.getSecondBooleanOperandGeometry(from, isRelVoid)
-      
-      if (secondMesh !== void 0 && secondMesh.type === CanonicalMeshType.BUFFER_GEOMETRY) {
+      if ( secondMeshes.length === 0 ) {
 
-        flatSecondMeshVector = this.nativeVectorGeometry()
-        flatSecondMeshVector.push_back(secondMesh.geometry)
-      } else {
+        flatFirstMeshVector.delete()
+        flatSecondMeshVector.delete()
+
+        if ( flat !== void 0 ) {
+
+          // No cutter is left (each repeated a cut already made, was open
+          // past the budget, or failed to extract): the chain is its base.
+          this.passThroughFirstOperand( from, firstMesh, isRelVoid, false, from )
+          return
+        }
+
         Logger.error(
             `Error extracting secondOperand geometry for expressID: 
           ${from.SecondOperand.localID} - type:
@@ -2043,8 +2295,7 @@ export class IfcGeometryExtraction {
         throw error
       }
 
-      if (firstMesh.type === CanonicalMeshType.BUFFER_GEOMETRY &&
-          secondMesh.type === CanonicalMeshType.BUFFER_GEOMETRY) {
+      {
 
         const canonicalMesh: CanonicalMesh = {
           type: CanonicalMeshType.BUFFER_GEOMETRY,
@@ -2074,7 +2325,10 @@ export class IfcGeometryExtraction {
           if ( ( !this.csgMemoization &&
             RegressionCaptureState.memoization !== MemoizationCapture.FULL ) ) {
             this.dropNonSceneGeometry(firstMesh.localID)
-            this.dropNonSceneGeometry(secondMesh.localID)
+
+            for ( const secondMesh of secondMeshes ) {
+              this.dropNonSceneGeometry(secondMesh.localID)
+            }
           }
 
           this.model.geometry.add(canonicalMesh)
@@ -2083,7 +2337,10 @@ export class IfcGeometryExtraction {
           if ( !this.csgMemoization &&
             RegressionCaptureState.memoization !== MemoizationCapture.FULL ) {
             this.model.voidGeometry.delete(firstMesh.localID)
-            this.model.voidGeometry.delete(secondMesh.localID)
+
+            for ( const secondMesh of secondMeshes ) {
+              this.model.voidGeometry.delete(secondMesh.localID)
+            }
           }
 
           this.model.voidGeometry.add(canonicalMesh)
@@ -2175,9 +2432,21 @@ export class IfcGeometryExtraction {
 
         const maximumCsgMemoizationDepth = this.csgDepthLimit
 
-        const firstMesh = this.getFirstBooleanOperandGeometry(from, isRelVoid, representationItem)
+        // A flattened chain is one subtraction whatever its length, so the
+        // depth budget, which exists to bound chains evaluated link by link,
+        // does not cut it off; and it has already dropped its repeated
+        // half-space cutters (flattenDifferenceChain).
+        const flat = this.flattenDifferenceChain( from, isRelVoid )
+        const firstMesh = flat !== void 0 ?
+          this.getOperandGeometry( flat.base, false, isRelVoid, representationItem ) :
+          this.getFirstBooleanOperandGeometry(from, isRelVoid, representationItem)
 
-        if ( this.isBeyondCsgDepthLimit( from ) || this.isRepeatedHalfSpaceCut( from ) ) {
+        if ( flat === void 0 &&
+          ( this.isBeyondCsgDepthLimit( from ) || this.isRepeatedHalfSpaceCut( from ) ) ) {
+
+          if ( !this.isRepeatedHalfSpaceCut( from ) ) {
+            ++this.csgDepthLimitSkipCount
+          }
 
           if ( firstMesh !== void 0 ) {
             this.passThroughFirstOperand( from, firstMesh, isRelVoid, true, representationItem )
@@ -2200,14 +2469,22 @@ export class IfcGeometryExtraction {
           return
         }
 
-        let flatSecondMeshVector: StdVector<GeometryObject>
-        const secondMesh = this.getSecondBooleanOperandGeometry(from, isRelVoid)
+        const { vector: flatSecondMeshVector, meshes: secondMeshes } =
+          this.gatherSecondOperandMeshes_( from, flat, isRelVoid )
 
-        if (secondMesh !== void 0 && secondMesh.type === CanonicalMeshType.BUFFER_GEOMETRY) {
+        if ( secondMeshes.length === 0 ) {
 
-          flatSecondMeshVector = this.nativeVectorGeometry()
-          flatSecondMeshVector.push_back(secondMesh.geometry)
-        } else {
+          flatFirstMeshVector.delete()
+          flatSecondMeshVector.delete()
+
+          if ( flat !== void 0 ) {
+
+            // No cutter is left (each repeated a cut already made, was open
+            // past the budget, or failed to extract): the chain is its base.
+            this.passThroughFirstOperand( from, firstMesh, isRelVoid, true, representationItem )
+            return
+          }
+
           Logger.error(
               `(Operand) Error extracting secondOperand geometry for expressID: 
             ${from.SecondOperand.expressID} - type:
@@ -2254,7 +2531,10 @@ export class IfcGeometryExtraction {
             RegressionCaptureState.memoization !== MemoizationCapture.FULL ) ||
             this.csgDepth > maximumCsgMemoizationDepth ) {
             this.dropNonSceneGeometry(firstMesh.localID)
-            this.dropNonSceneGeometry(secondMesh.localID)
+
+            for ( const secondMesh of secondMeshes ) {
+              this.dropNonSceneGeometry(secondMesh.localID)
+            }
           }
 
           this.model.geometry.add(canonicalMesh)
@@ -2264,7 +2544,10 @@ export class IfcGeometryExtraction {
             RegressionCaptureState.memoization !== MemoizationCapture.FULL ) ||
             this.csgDepth > maximumCsgMemoizationDepth ) {
             this.model.voidGeometry.delete(firstMesh.localID)
-            this.model.voidGeometry.delete(secondMesh.localID)
+
+            for ( const secondMesh of secondMeshes ) {
+              this.model.voidGeometry.delete(secondMesh.localID)
+            }
           }
 
           this.model.voidGeometry.add(canonicalMesh)
@@ -11401,6 +11684,16 @@ export class IfcGeometryExtraction {
       // The last product's additions: no further boundary will take them.
       this.releaseAddedTopologyGuarded_()
       this.releaseProductTemporaries_()
+
+      // Cuts the depth budget left out, said once per walk so the load log
+      // shows a model whose booleans were truncated instead of only drawing
+      // them uncut (conway#800). Flattened chains never reach the budget, so
+      // this is the rare nesting that is not a chain of differences.
+      if ( this.csgDepthLimitSkipCount > 0 ) {
+        Logger.warning(
+            `${this.csgDepthLimitSkipCount} boolean operation(s) past the CSG depth ` +
+            `budget of ${this.csgDepthLimit} were not applied (conway#800)` )
+      }
 
       if ( RegressionCaptureState.memoization !== MemoizationCapture.FULL ) {
         this.model.geometry.deleteTemporaries()
