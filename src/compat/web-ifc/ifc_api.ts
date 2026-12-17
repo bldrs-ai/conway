@@ -1386,7 +1386,16 @@ export class IfcAPI {
 
     Logger.info(`[CloseModel]: Closing model ${modelID}`)
     this.models.delete(modelID)
-    this.conwaywasm.destroy()
+
+    // The geometry processor is NOT freed here (conway#768, conway#782). It
+    // is one per wasm module, shared by every model this IfcAPI opens, so
+    // freeing it with one model closed left every later open on the same
+    // IfcAPI without one: the processor-backed calls return empty results,
+    // and those models' placements came back zeroed and their geometry
+    // empty. Freeing it never recovered memory in any case, because
+    // conway-geom's freeGeometryProcessor releases the pointer without
+    // deleting the processor. Initialisation (Init) is the only place that
+    // sets it up, so nothing here could have restored it for the next open.
   }
 
   /**
