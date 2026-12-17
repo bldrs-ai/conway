@@ -248,7 +248,7 @@ import IfcStepModel from './ifc_step_model'
 import * as Ifc4x3 from './ifc4x3_gen'
 import EntityTypesIfc4x3 from './ifc4x3_gen/entity_types_ifc4x3.gen'
 import { AlignmentCurves, sectionedSolidSections } from './ifc4x3_alignment'
-import { loftSections } from '../core/alignment/sectioned_solid'
+import { loftSections, sampleDistances } from '../core/alignment/sectioned_solid'
 import { Point2 } from '../core/polygon_triangulation'
 import Logger, { DATA_DEFECT } from '../logging/logger'
 import {
@@ -2920,27 +2920,45 @@ export class IfcGeometryExtraction {
       }
     }
 
-    const sampled = this.extractCurve(from.Directrix)
-    if (sampled === void 0) {
-      Logger.error(`Directrix extraction failed for ${EntityTypesIfc[from.type]}, expressID: ` +
-        `${from.expressID}`)
+    // An IFC4X3 sweep along an alignment (ifc-111): its directrix is a
+    // foreign curve, or its range a distance along. Read through the
+    // overlay; IFC4 would read neither.
+    const alongCurve = this.alongCurveDirectrix_(from)
+
+    if (alongCurve === null) {
       return
     }
 
     const profile: CanonicalProfile | undefined = this.extractProfile(from.SweptArea)
     if (profile?.nativeProfile === void 0) {
+      alongCurve?.delete()
       return
     }
 
-    const trimmed =
-      (from.StartParam !== null && from.EndParam !== null &&
-        !this.isNormalisedWholeRange(from.Directrix, from.StartParam, from.EndParam)) ?
-        this.trimDirectrixByParameter(from.Directrix, sampled, from.StartParam, from.EndParam) :
-        void 0
+    let directrix: CurveObject
+    let trimmed: CurveObject | undefined
+
+    if (alongCurve !== void 0) {
+      directrix = alongCurve
+    } else {
+      const sampled = this.extractCurve(from.Directrix)
+      if (sampled === void 0) {
+        Logger.error(`Directrix extraction failed for ${EntityTypesIfc[from.type]}, expressID: ` +
+          `${from.expressID}`)
+        return
+      }
+
+      trimmed =
+        (from.StartParam !== null && from.EndParam !== null &&
+          !this.isNormalisedWholeRange(from.Directrix, from.StartParam, from.EndParam)) ?
+          this.trimDirectrixByParameter(from.Directrix, sampled, from.StartParam, from.EndParam) :
+          void 0
+      directrix = trimmed ?? sampled
+    }
 
     const parameters: ParamsGetSweptAreaWithReference = {
       profile: profile.nativeProfile,
-      directrix: trimmed ?? sampled,
+      directrix,
       reference,
       crossWithTangent,
     }
@@ -2948,6 +2966,7 @@ export class IfcGeometryExtraction {
     const geometry: GeometryObject = this.conwayModel.getSweptAreaWithReference(parameters)
 
     trimmed?.delete()
+    alongCurve?.delete()
 
     const position = from.Position
     if (position !== null) {
@@ -2971,6 +2990,97 @@ export class IfcGeometryExtraction {
     } else {
       this.model.voidGeometry.add(canonicalMesh)
     }
+  }
+
+
+  /**
+   * The directrix of an IFC4X3 reference sweep that runs along an alignment
+   * curve (ifc-111), sampled in the solid's frame between its start and end
+   * distances: when the compat index listed it as a distance-along sweep
+   * (`Ifc4x3Overlay.isAlongCurve`), or its directrix is a foreign record (an
+   * IfcGradientCurve, IfcSegmentedReferenceCurve, or a composite of curve
+   * segments). It is read through the overlay, since IFC4 reads neither the
+   * IfcLengthMeasure range nor the foreign directrix.
+   *
+   * The range is a distance along, in the curve's own parameterisation: for
+   * a gradient curve the horizontal distance, as for a linear placement. An
+   * absent bound is the curve's own end. An IfcParameterValue on an
+   * alignment curve is refused: ADD2 leaves its scale to the curve, and a
+   * guess would draw a solid of the wrong length (#713's rule).
+   *
+   * The samples hold the tangent to within 1° between neighbours
+   * (`sampleDistances`), and conway-geom's SweepWithReference sets each
+   * section from the reference, as for any other directrix.
+   *
+   * @param from The solid, as IFC4 reads it.
+   * @return {CurveObject | null | undefined} A new curve the caller
+   * deletes; null when the sweep is along an alignment but can't be read
+   * (warned); undefined when it is an ordinary IFC4 sweep.
+   */
+  private alongCurveDirectrix_(
+      from: IfcFixedReferenceSweptAreaSolid | IfcSurfaceCurveSweptAreaSolid):
+      CurveObject | null | undefined {
+
+    const overlay = this.model.ifc4x3Overlay
+
+    if (overlay === void 0) {
+      return
+    }
+
+    const twin = overlay.model.getElementByExpressID(from.expressID!)
+
+    if (!(twin instanceof Ifc4x3.IfcDirectrixCurveSweptAreaSolid)) {
+      return
+    }
+
+    const listed = overlay.isAlongCurve(from.expressID!)
+
+    if (!listed && overlay.foreignType(twin.Directrix.expressID!) === void 0) {
+      return
+    }
+
+    const name = `${EntityTypesIfc[from.type]} #${from.expressID}`
+    const curve = this.alignmentCurves.curve(twin.Directrix)
+
+    if (typeof curve === 'string') {
+      Logger.warning(`${name}: ${curve}`)
+      return null
+    }
+
+    const bounds = curve.breakpoints()
+    const range: number[] = []
+
+    for (const [param, fallback] of [
+      [twin.StartParam, bounds[0]],
+      [twin.EndParam, bounds[bounds.length - 1]],
+    ] as const) {
+
+      if (param === null) {
+        range.push(fallback)
+      } else if (param instanceof Ifc4x3.IfcLengthMeasure) {
+        range.push(param.Value)
+      } else {
+        Logger.warning(`${name}: an IfcParameterValue on an alignment directrix is not ` +
+          'read; only a distance along (IfcLengthMeasure) is')
+        return null
+      }
+    }
+
+    const [start, end] = range
+
+    if (!(end > start)) {
+      Logger.warning(`${name}: its range along the directrix is empty (${start} to ${end})`)
+      return null
+    }
+
+    const directrix = new (this.wasmModule.IfcCurve) as CurveObject
+
+    for (const distance of sampleDistances(curve, start, end)) {
+      const [x, y, z] = curve.frameAt(distance).point
+      directrix.add3d({ x, y, z })
+    }
+
+    return directrix
   }
 
 
@@ -7069,6 +7179,41 @@ export class IfcGeometryExtraction {
 
 
   /**
+   * The 2D axes of a cartesian transformation operator, as the schema's
+   * IfcBaseAxis function derives them. An absent axis is not a fixed (1, 0)
+   * or (0, 1): it is the orthogonal complement of the one given, so an
+   * operator with only Axis1 = (0, -1) is a quarter turn. Defaulting Axis2 to
+   * (0, 1) there made the axes parallel and collapsed the profile (#879's
+   * fixed-reference sample).
+   *
+   * @param axis1 The operator's Axis1, if given.
+   * @param axis2 The operator's Axis2, if given.
+   * @return {[Vector3, Vector3]} The two normalised axes, z = 0.
+   */
+  static baseAxis2D(axis1?: Vector3, axis2?: Vector3): [Vector3, Vector3] {
+    const normalise = (v: Vector3): Vector3 | undefined => {
+      const length = Math.hypot(v.x, v.y)
+      return length > 0 ? { x: v.x / length, y: v.y / length, z: 0 } : void 0
+    }
+    const d1Given = axis1 !== void 0 ? normalise(axis1) : void 0
+    const d2Given = axis2 !== void 0 ? normalise(axis2) : void 0
+
+    if (d1Given !== void 0) {
+      // IfcOrthogonalComplement(D1), flipped to Axis2's side when it is given.
+      let d2: Vector3 = { x: -d1Given.y, y: d1Given.x, z: 0 }
+      if (d2Given !== void 0 && (d2Given.x * d2.x + d2Given.y * d2.y) < 0) {
+        d2 = { x: -d2.x, y: -d2.y, z: 0 }
+      }
+      return [d1Given, d2]
+    }
+    if (d2Given !== void 0) {
+      // D1 := -IfcOrthogonalComplement(D2), keeping the pair right-handed.
+      return [{ x: d2Given.y, y: -d2Given.x, z: 0 }, d2Given]
+    }
+    return [{ x: 1, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }]
+  }
+
+  /**
    * Extracts a 2D Cartesian transformation operator from an IFC Cartesian
    *  transformation operator definition. The transformation can be uniform or non-uniform.
    *
@@ -7100,10 +7245,9 @@ export class IfcGeometryExtraction {
       y: from.LocalOrigin.Coordinates[1],
     }
 
-    const axis1Ref: Vector3 =
-      IfcGeometryExtraction.extractDirection(from.Axis1) ?? { x: 1, y: 0, z: 0 }
-    const axis2Ref: Vector3 =
-      IfcGeometryExtraction.extractDirection(from.Axis2) ?? { x: 0, y: 1, z: 0 }
+    const [axis1Ref, axis2Ref] = IfcGeometryExtraction.baseAxis2D(
+        IfcGeometryExtraction.extractDirection(from.Axis1),
+        IfcGeometryExtraction.extractDirection(from.Axis2))
 
     const axis2Placement2DParameters: ParamsGetAxis2Placement2D = {
       isAxis2Placement2D: false,

@@ -65,8 +65,21 @@ import { Ifc4x3SharedOverride, Ifc4x3Translation } from './ifc4x3_ifc4_translati
  * position is incompatible. A `$` there fails an IFC4 required read, and
  * whether that fails loudly depends on the getter shape.
  *
+ *  (e) NOT a compatibility rule, but a per-record admission the gate makes
+ *      (`widenedEnums`): a keyword whose every incompatible position is a
+ *      scalar enumeration to which ADD2 adds values (IfcBeam's
+ *      PredefinedType gains PIERCAP, IfcSurfaceStyleRendering's
+ *      ReflectanceMethod gains PHYSICAL, …). The keyword says nothing about
+ *      which value a record holds, so it stays `incompatible`. A record
+ *      holding `$` or an IFC4 value decodes identically, and the gate masks
+ *      a field holding an ADD2-only value so IFC4 reads it as `$`
+ *      (ifc4x3_ifc4_compat.ts, rule 5).
+ *
  * Defined types (the keywords of typed values such as `IFCLABEL('x')`) are
- * compatible when both schemas give them the same value shape.
+ * compatible when both schemas give them the same value shape. A defined
+ * type over an entity or a select (IfcPropertySetDefinitionSet, `SET [1:?]
+ * OF IfcPropertySetDefinition`, bldrs-ai/conway#765) has no value shape; it
+ * is compared as an attribute of its rank and base would be, rules (a)-(c).
  *
  * Keywords IFC4 does not know at all are not this table's business. The
  * runtime gate (ifc4x3_ifc4_compat.ts) allows only the translation table's
@@ -416,7 +429,7 @@ function kindOf( schema: ExpressSchema, base: string ): PositionKind {
 /** Outcome of comparing one attribute position. */
 type PositionOutcome =
   { ok: true, rule: 'a' | 'b' | 'c', note?: string } |
-  { ok: false, reason: string }
+  { ok: false, reason: string, widened?: string[] }
 
 /**
  * Compare one explicit-attribute position (rules a-c in the module
@@ -480,6 +493,8 @@ function comparePosition(
       return {
         ok: false,
         reason: `enum ${p3.base} values ${missing.join( ',' )} not in IFC4 ${p4.base}`,
+        // Rule (e): a scalar enumeration can be checked record by record.
+        widened: p4.rank === 0 ? missing : void 0,
       }
     }
 
@@ -567,6 +582,78 @@ export interface Ifc4x3DecodeCompat {
 
   /** Per shared-override entry, the violations found (empty = sound). */
   overrideChecks: Record<string, string[]>
+
+  /**
+   * Rule (e): shared keywords whose ONLY layout difference is that ADD2
+   * adds values to scalar enumerations. They stay in `incompatible` (the
+   * keyword alone does not say which value a record holds), and the gate
+   * admits them record by record (ifc4x3_ifc4_compat.ts).
+   */
+  widenedEnums: Record<string, Ifc4x3WidenedEnumField[]>
+
+  /**
+   * The IFC4X3-only keywords admitted as foreign records, with their ADD2
+   * explicit-attribute names in file order and the web-ifc type code the
+   * compat API reports for them (CRC-32 of the keyword, web-ifc's scheme).
+   */
+  foreignLayouts: Record<string, Ifc4x3ForeignLayout>
+}
+
+
+/** One widened enumeration position of a {@link Ifc4x3DecodeCompat.widenedEnums} row. */
+export interface Ifc4x3WidenedEnumField {
+
+  /** Explicit-attribute index. */
+  field: number
+
+  /** IFC4's attribute name. */
+  name: string
+
+  /** Whether IFC4 declares the attribute OPTIONAL. */
+  optional: boolean
+
+  /** The ADD2 values IFC4's enumeration lacks (upper case, no dots). */
+  values: string[]
+}
+
+
+/** A foreign keyword's layout, for the compat API's line reads. */
+export interface Ifc4x3ForeignLayout {
+
+  /** web-ifc's type code for the keyword. */
+  typeCode: number
+
+  /** ADD2 explicit-attribute names, supertypes first. */
+  attributes: string[]
+}
+
+
+// CRC-32 (IEEE 802.3), reflected: all-ones initial value and final XOR.
+const CRC32_INITIAL = 0xFFFFFFFF
+const CRC32_POLYNOMIAL = 0xEDB88320
+
+
+/**
+ * CRC-32 (IEEE) of an ASCII string: web-ifc's type code for a keyword
+ * (e.g. `IFCWALL` is 2391406946 in both web-ifc's tables and here).
+ *
+ * @param text The keyword.
+ * @return {number} The unsigned checksum.
+ */
+export function webIfcTypeCode( text: string ): number {
+
+  let crc = CRC32_INITIAL
+
+  for ( let at = 0; at < text.length; ++at ) {
+
+    crc ^= text.charCodeAt( at )
+
+    for ( let bit = 0; bit < 8; ++bit ) {
+      crc = ( crc >>> 1 ) ^ ( ( crc & 1 ) !== 0 ? CRC32_POLYNOMIAL : 0 )
+    }
+  }
+
+  return ( crc ^ CRC32_INITIAL ) >>> 0
 }
 
 
@@ -577,13 +664,16 @@ export interface Ifc4x3DecodeCompat {
  * @param add2Express IFC4X3_ADD2 EXPRESS source text.
  * @param translations The translation table.
  * @param overrides The shared-keyword override table.
+ * @param foreignKeywords The IFC4X3-only keywords admitted as foreign
+ * records (ifc4x3_ifc4_translation.ts#IFC4X3_FOREIGN_KEYWORDS).
  * @return {Ifc4x3DecodeCompat} The table.
  */
 export function deriveIfc4x3DecodeCompat(
     ifc4Express: string,
     add2Express: string,
     translations: Readonly<Record<string, Ifc4x3Translation>>,
-    overrides: Readonly<Record<string, Ifc4x3SharedOverride>> = {} ): Ifc4x3DecodeCompat {
+    overrides: Readonly<Record<string, Ifc4x3SharedOverride>> = {},
+    foreignKeywords: Iterable<string> = [] ): Ifc4x3DecodeCompat {
 
   const ifc4 = parseExpressSchema( ifc4Express )
   const add2 = parseExpressSchema( add2Express )
@@ -591,6 +681,7 @@ export function deriveIfc4x3DecodeCompat(
   const compatible: string[] = []
   const relaxed: Record<string, string[]> = {}
   const incompatible: Record<string, string> = {}
+  const widenedEnums: Record<string, Ifc4x3WidenedEnumField[]> = {}
 
   for ( const name of [ ...ifc4.entities.keys() ].sort() ) {
 
@@ -612,15 +703,32 @@ export function deriveIfc4x3DecodeCompat(
     }
 
     const notes: string[] = []
+    const widened: Ifc4x3WidenedEnumField[] = []
     let failure: string | undefined
+    let onlyWidened = true
 
-    for ( let where = 0; where < l4.length && failure === void 0; ++where ) {
+    // Every position is compared, not just up to the first failure: rule
+    // (e) needs to know that ALL of a keyword's failures are widenings.
+    for ( let where = 0; where < l4.length; ++where ) {
 
       const outcome = comparePosition( ifc4, add2, l4[ where ], l3[ where ], translations )
 
       if ( !outcome.ok ) {
-        failure = `${where} ${l4[ where ].name}: ${outcome.reason}`
-        break
+
+        failure ??= `${where} ${l4[ where ].name}: ${outcome.reason}`
+
+        if ( outcome.widened !== void 0 ) {
+          widened.push( {
+            field: where,
+            name: l4[ where ].name,
+            optional: l4[ where ].optional,
+            values: outcome.widened,
+          } )
+        } else {
+          onlyWidened = false
+        }
+
+        continue
       }
 
       if ( outcome.rule !== 'a' ) {
@@ -633,7 +741,13 @@ export function deriveIfc4x3DecodeCompat(
     }
 
     if ( failure !== void 0 ) {
+
       incompatible[ name ] = failure
+
+      if ( onlyWidened ) {
+        widenedEnums[ name ] = widened
+      }
+
       continue
     }
 
@@ -657,9 +771,36 @@ export function deriveIfc4x3DecodeCompat(
 
     if ( s4 !== void 0 && s4 === s3 ) {
       compatible.push( name )
-    } else {
-      incompatible[ name ] = `value shape ${s4} vs ${s3}`
+      continue
     }
+
+    if ( s4 === void 0 && s3 === void 0 ) {
+
+      // A defined type over an entity or a select at some rank
+      // (IfcPropertySetDefinitionSet: SET [1:?] OF IfcPropertySetDefinition,
+      // bldrs-ai/conway#765). Its typed value is read like an attribute of
+      // that rank and base, so it is compared exactly as one would be.
+      const outcome = comparePosition(
+          ifc4, add2,
+          { name, optional: false, derived: false, rank: type.rank, base: type.base },
+          { name, optional: false, derived: false, rank: other.rank, base: other.base },
+          translations )
+
+      if ( outcome.ok ) {
+
+        compatible.push( name )
+
+        if ( outcome.rule !== 'a' ) {
+          relaxed[ name ] = [ `value: (${outcome.rule}) ${outcome.note}` ]
+        }
+      } else {
+        incompatible[ name ] = `value ${outcome.reason}`
+      }
+
+      continue
+    }
+
+    incompatible[ name ] = `value shape ${s4} vs ${s3}`
   }
 
   compatible.sort()
@@ -730,7 +871,29 @@ export function deriveIfc4x3DecodeCompat(
     overrideChecks[ name ] = checkSharedOverride( ifc4, add2, name, override, translations )
   }
 
-  return { compatible, relaxed, incompatible, translationChecks, overrideChecks }
+  const foreignLayouts: Record<string, Ifc4x3ForeignLayout> = {}
+
+  for ( const keyword of [ ...foreignKeywords ].sort() ) {
+
+    if ( ifc4.entities.has( keyword ) || !add2.entities.has( keyword ) ) {
+      throw new Error( `Foreign keyword ${keyword} is not an IFC4X3-only entity` )
+    }
+
+    foreignLayouts[ keyword ] = {
+      typeCode: webIfcTypeCode( keyword ),
+      attributes: flatLayout( add2, keyword ).map( ( attribute ) => attribute.name ),
+    }
+  }
+
+  return {
+    compatible,
+    relaxed,
+    incompatible,
+    translationChecks,
+    overrideChecks,
+    widenedEnums,
+    foreignLayouts,
+  }
 }
 
 

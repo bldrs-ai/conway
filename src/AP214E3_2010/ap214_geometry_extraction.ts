@@ -457,6 +457,53 @@ export function isTransformFinite( transform: NativeTransform4x4 ): boolean {
 }
 
 /**
+ * Signed area a closed loop encloses, projected on the plane with the given
+ * normal (Newell's method). The sign follows the loop's direction around the
+ * normal; take the absolute value to compare sizes.
+ *
+ * Used to find a planar face's outer loop by geometry (conway#734), so it
+ * reads the loop exactly as it was handed to native: the curve's own points,
+ * in the face's representation frame, closing segment included.
+ *
+ * @param loop The loop's native curve.
+ * @param nx Plane normal, x.
+ * @param ny Plane normal, y.
+ * @param nz Plane normal, z.
+ * @return {number} Signed area, in file units squared.
+ */
+export function projectedLoopArea(
+    loop: Pick< CurveObject, 'getPointsSize' | 'get3d' >,
+    nx: number,
+    ny: number,
+    nz: number ): number {
+
+  const pointCount = loop.getPointsSize()
+
+  if ( pointCount < 3 ) {
+    return 0
+  }
+
+  let sx = 0
+  let sy = 0
+  let sz = 0
+
+  let previous = loop.get3d( pointCount - 1 )
+
+  for ( let where = 0; where < pointCount; ++where ) {
+
+    const current = loop.get3d( where )
+
+    sx += ( previous.y - current.y ) * ( previous.z + current.z )
+    sy += ( previous.z - current.z ) * ( previous.x + current.x )
+    sz += ( previous.x - current.x ) * ( previous.y + current.y )
+
+    previous = current
+  }
+
+  return ( ( sx * nx ) + ( sy * ny ) + ( sz * nz ) ) / 2
+}
+
+/**
  * Render something thrown that is not an Error, for a log message.
  *
  * Interpolating a thrown value straight into a template string is how the
@@ -1640,12 +1687,12 @@ export class AP214GeometryExtraction {
    * faces, they decide which geometry object the faces land in:
    * `extractAP214ShellBasedSurfaceModel` accumulates ONE geometry across
    * shells and `extractConnectedFaceSets` does the same per face set, so
-   * neither can consume a flat list without changing that grouping. And
-   * extraction walks only `manifold_solid_brep.outer`, never
-   * `brep_with_voids.voids`, which this must — so a shared helper would
-   * change what extraction extracts. Sharing only the two arms that do line
-   * up would be worse than not sharing: it would look shared while the arms
-   * that actually diverge stayed duplicated.
+   * neither can consume a flat list without changing that grouping. (Both
+   * now walk `brep_with_voids.voids` too, since conway#737; extraction also
+   * flips the sense of a reversed void shell's faces, which a face list
+   * cannot carry.) Sharing only the arms that do line up would be worse
+   * than not sharing: it would look shared while the arms that actually
+   * diverge stayed duplicated.
    *
    * What keeps this in sync is `ap214_extent_coverage.test.ts`, which
    * asserts the two traversals AGREE rather than that they share code —
@@ -4270,6 +4317,14 @@ export class AP214GeometryExtraction {
   private inTessellatedShapeRepresentation_ = false
 
   /**
+   * True while the walk is extracting the faces of a reversed shell — an
+   * ORIENTED_CLOSED_SHELL with orientation .F., the form a BREP_WITH_VOIDS
+   * void takes (conway#737). extractAdvancedFace flips each face's sense
+   * under it. Saved and restored around the one loop that sets it.
+   */
+  private faceSenseReversed_ = false
+
+  /**
    * Increment the geometry-type breakdown counter for a type name.
    *
    * @param name The entity type name.
@@ -4582,7 +4637,49 @@ export class AP214GeometryExtraction {
 
     const faces = from.outer.cfs_faces
 
-    this.extractFaces(faces, from.localID)
+    if ( !( from instanceof brep_with_voids ) ) {
+
+      this.extractFaces(faces, from.localID)
+      return
+    }
+
+    // conway#737: a BREP_WITH_VOIDS's cavity walls are its `voids` shells,
+    // and they are part of the solid's surface: OCCT and SMLib tessellate
+    // them (supercap #123: 31 faces here, 34 there). They go into the same
+    // geometry as the outer shell, so the solid stays one mesh.
+    const geometry = (new (this.wasmModule.IfcGeometry)) as GeometryObject
+
+    this.extractFaces( faces, from.localID, geometry )
+
+    for ( const void_ of from.voids ) {
+
+      // An ORIENTED_CLOSED_SHELL with orientation .F. — the usual form, its
+      // closed_shell_element written as the void's own outward shell —
+      // reverses every face in it (ISO 10303-42 oriented_closed_shell), so
+      // the cavity walls face out of the material, into the void. The
+      // shell's `cfs_faces` getter only reverses the list order, so the
+      // sense is flipped per face, in extractAdvancedFace.
+      const reversed = void_.orientation === false
+      const enclosingReversed = this.faceSenseReversed_
+
+      this.faceSenseReversed_ = enclosingReversed !== reversed
+
+      try {
+        this.extractFaces( void_.closed_shell_element.cfs_faces, from.localID, geometry )
+      } finally {
+        this.faceSenseReversed_ = enclosingReversed
+      }
+    }
+
+    const canonicalMesh: CanonicalMesh = {
+      type: CanonicalMeshType.BUFFER_GEOMETRY,
+      geometry: geometry,
+      localID: from.localID,
+      model: this.model,
+      temporary: false,
+    }
+
+    this.model.geometry.add( canonicalMesh )
   }
 
   /**
@@ -5402,6 +5499,49 @@ export class AP214GeometryExtraction {
       nativeEdgeCurves.delete()
     }
 
+    const faceSurface = from.face_geometry
+
+    // A planar face's outer loop is found by geometry, never taken from the
+    // file's FACE_OUTER_BOUND. Some exporters put the tag on the wrong loop:
+    // nist_stc_06_asme1_ap242-e3 tags the smaller circle of 23 annular faces
+    // (face #2180, conway#734). Trusting the tag turns the true boundary into
+    // a "hole" outside the outer ring, earcut drops it, and the face becomes
+    // the small disc, 158 mm² against 174 for the annulus.
+    //
+    // On a plane, containment implies area. Every hole lies inside the outer
+    // loop, so the outer loop encloses the strictly largest area projected on
+    // the plane. This is a containment test the bounding-box diagonal is not.
+    // It is only sound on a plane: on a closed surface (cylinder, torus) two
+    // loops can bound a band with neither inside the other, and those keep
+    // the tag.
+    if ( loopCurves.length > 1 && faceSurface instanceof plane ) {
+
+      const ratios = faceSurface.position.axis?.direction_ratios
+      const nx = ratios?.[ 0 ] ?? 0
+      const ny = ratios?.[ 1 ] ?? 0
+      const nz = ratios?.[ 2 ] ?? 1
+
+      let largestIndex = -1
+      let largestArea = 0
+
+      for ( let loopIndex = 0; loopIndex < loopCurves.length; ++loopIndex ) {
+
+        const area = Math.abs( projectedLoopArea( loopCurves[ loopIndex ], nx, ny, nz ) )
+
+        if ( area > largestArea ) {
+          largestArea = area
+          largestIndex = loopIndex
+        }
+      }
+
+      // A loop with no enclosed area (all loops degenerate) gives no answer;
+      // the tag, or the extent fallback below, stands.
+      if ( largestIndex >= 0 ) {
+        loopIsOuter.fill( false )
+        loopIsOuter[ largestIndex ] = true
+      }
+    }
+
     // STEP allows a face's loops to all be plain FACE_BOUNDs; without a
     // FACE_OUTER_BOUND the native triangulators would warn ("Expected outer
     // bound, using fallback tesselation") and treat loops[0] as outer, which
@@ -5455,7 +5595,10 @@ export class AP214GeometryExtraction {
 
       const parametersCreateBounds3D: ParamsCreateBound3D = {
         curve: loopCurves[ loopIndex ],
-        orientation: loopOrientations[ loopIndex ],
+        // A face of a reversed shell (conway#737) runs every loop the other
+        // way too: the planar path (TriangulateBounds) winds its triangles
+        // by the loop direction, not by the surface sense set below.
+        orientation: loopOrientations[ loopIndex ] !== this.faceSenseReversed_,
         type: loopIsOuter[ loopIndex ] ? 0 : 1,
         seam: loopSeams[ loopIndex ],
         seamPair: loopSeamPairs[ loopIndex ],
@@ -5472,14 +5615,16 @@ export class AP214GeometryExtraction {
       loopCurves[ loopIndex ].delete()
     }
 
-    const surface = from.face_geometry
+    const surface = faceSurface
 
     // add face to geometry
     const nativeSurface = (new (this.wasmModule.IfcSurface)) as SurfaceObject
     
     this.extractSurface(surface, nativeSurface)
 
-    nativeSurface.sameSense = from.same_sense
+    // A face of a reversed shell (a BREP_WITH_VOIDS void, conway#737) has
+    // the opposite sense to the one it is written with.
+    nativeSurface.sameSense = from.same_sense !== this.faceSenseReversed_
 
     // Declares the flag above as real, so the tessellator may orient the
     // face against the surface normal. Extractors that leave this false
@@ -6015,7 +6160,11 @@ export class AP214GeometryExtraction {
           const bound3D: Bound3DObject = this.conwayModel.createSimpleBound3D(
             pointer,
             length,
-            bound.orientation,
+            // A plain face has no surface sense: TriangulateBounds winds it
+            // by loop direction alone, so a face inside a reversed shell
+            // (a BREP_WITH_VOIDS void, conway#737) is turned by flipping
+            // every loop, as extractAdvancedFace does for its bounds.
+            bound.orientation !== this.faceSenseReversed_,
             bound.type === EntityTypesAP214.FACE_OUTER_BOUND ? 0 : 1,
             // A poly loop IS a closed polygon and does not repeat its head.
             // Passed explicitly rather than re-derived on the wasm side, so the

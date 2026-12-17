@@ -21,6 +21,11 @@ export default interface StepEntityInternalReference< EntityTypeIDs extends numb
    * See StepModelBase.setFieldMasks.
    */
   maskedFieldCount?: number
+  /**
+   * Single fields of this record that read as `$` (an IFC4X3 record whose
+   * enumeration value IFC4 lacks). See StepModelBase.setFieldMasks.
+   */
+  maskedFields?: readonly number[]
   multiMapping?: StepEntityInternalReference<EntityTypeIDs>[]
   multiEntity?: StepEntityBase< EntityTypeIDs >[]
 }

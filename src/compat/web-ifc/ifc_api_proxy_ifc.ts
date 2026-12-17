@@ -95,6 +95,7 @@ import { releaseScratchParsingBuffer } from '../../step/parsing/step_deserializa
 import Memory from '../../memory/memory'
 import { FromRawLineData } from './ifc2x4_helper'
 import { shimIfcEntityMap, shimIfcEntityReverseMap } from './shim_schema_mapping'
+import { foreignLine, foreignLineLayout, foreignTypeOfCode } from './ifc4x3_foreign_lines'
 import { EntityTypesIfcCount } from '../../ifc/ifc4_gen/entity_types_ifc.gen'
 import {
   IfcProduct, IfcProductRepresentation, IfcRelAggregates, IfcRepresentationMap, IfcRoot,
@@ -2324,6 +2325,23 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
       return
     }
 
+    // A foreign IFC4X3 record is named by its ADD2 layout, never by
+    // ifc2x4_helper's converter for the same code (ifc4x3_foreign_lines.ts).
+    // It is flattened like any other line: an ordinary record reaches
+    // records through it (an IfcReferent's IfcLinearPlacement holds its
+    // RelativePlacement), and a flattened read promises no handles left.
+    const foreignType = this.model[0].ifc4x3Overlay?.foreignType(expressID)
+
+    if (foreignType !== void 0) {
+      const foreign = foreignLine(expressID, foreignLineLayout(foreignType)!, rawLineData.arguments)
+
+      if (flatten) {
+        this.flattenLine(foreign, skipRepresentations)
+      }
+
+      return foreign
+    }
+
     // Check if the type exists in FromRawLineData mapping
     const typeConverter = FromRawLineData[rawLineData.type]
     if (typeof typeConverter !== 'function') {
@@ -2881,6 +2899,12 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
     // eslint-disable-next-line no-unused-vars
     const [model, scene] = this.model
 
+    const foreign = this.foreignRawLineData_(expressID)
+
+    if (foreign !== void 0) {
+      return foreign
+    }
+
     const element = model.getElementByExpressID(expressID)
 
     const args: any[] = []
@@ -2916,6 +2940,44 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
     }
 
     return dummyRawLineData
+  }
+
+  /**
+   * The raw line of a FOREIGN IFC4X3 record (ifc4x3_foreign_lines.ts): its
+   * bytes come from the IFC4X3 overlay, which has a type for it, and its
+   * type is web-ifc's code for the ADD2 keyword.
+   *
+   * @param expressID The record's express ID.
+   * @return {RawLineData | undefined} The raw line, or undefined when the
+   * record is not foreign (or its arguments do not parse).
+   */
+  private foreignRawLineData_(expressID: number): RawLineData | undefined {
+
+    const overlay = this.model[0].ifc4x3Overlay
+    const foreignType = overlay?.foreignType(expressID)
+
+    if (foreignType === void 0) {
+      return
+    }
+
+    const element = overlay!.model.getElementByExpressID(expressID)
+
+    if (element === void 0) {
+      return
+    }
+
+    const parsingBuffer = new ParsingBuffer(element.extractLineArguments())
+    const [args, result] = IfcStepParser.Instance.extractArguments(parsingBuffer, expressID)
+
+    if (result !== ParseResult.COMPLETE) {
+      return
+    }
+
+    return {
+      ID: expressID,
+      type: foreignLineLayout(foreignType)!.typeCode,
+      arguments: args,
+    }
   }
 
   /**
@@ -2971,6 +3033,17 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
         }
       }
 
+    } else if (foreignTypeOfCode(type) !== void 0) {
+
+      // A foreign IFC4X3 keyword (ifc4x3_foreign_lines.ts): its records have
+      // no IFC4 type to look up, so they are listed from the overlay.
+      const wanted = foreignTypeOfCode(type)
+
+      for (const [expressID, foreignType] of model.ifc4x3Overlay?.foreignRecords() ?? []) {
+        if (foreignType === wanted) {
+          expressIDVector.push(expressID)
+        }
+      }
     } else {
       // Handle case where key does not exist
       Logger.warning(`[GetLineIDsWithType] Type: ${type} does not exist in shimIfcEntityMap`)
@@ -3020,6 +3093,12 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
           Logger.warning('[GetLineIDsWithType] No express ID found?')
         }
       }
+    }
+
+    // Foreign IFC4X3 records have no IFC4 type, so the walk above misses
+    // them (ifc4x3_foreign_lines.ts).
+    for (const [expressID] of model.ifc4x3Overlay?.foreignRecords() ?? []) {
+      expressIDVector.push(expressID)
     }
 
     return expressIDVector

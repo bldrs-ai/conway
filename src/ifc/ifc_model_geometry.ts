@@ -326,7 +326,13 @@ export class IfcModelGeometry implements ModelGeometry {
   public expressIDOf( localID: number ): number | undefined {
 
     if ( !this.isDerivedLocalID( localID ) ) {
-      return this.model.getElementByLocalID( localID )?.expressID
+      // From the index, not from an entity: a FOREIGN IFC4X3 item (an
+      // IfcSectionedSolidHorizontal on the IFC4-compatible route) has an
+      // express ID but no IFC4 entity, so `getElementByLocalID(...)?.expressID`
+      // left every such geometry keyed `undefined`, and GetGeometry served
+      // all of them the one geometry last stored under that key (conway#878).
+      // An inline item is undefined either way.
+      return this.model.getExpressIDByLocalID( localID )
     }
 
     return this.derivedExpressIDs_![ localID - IfcModelGeometry.DERIVED_LOCAL_ID_BASE ]
