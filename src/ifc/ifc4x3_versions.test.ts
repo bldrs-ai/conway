@@ -279,6 +279,19 @@ describe( 'a record whose layout differs in its version', () => {
     }
   } )
 
+  test( 'skips the attributes a shared override discards', () => {
+
+    // IFC 4.3.0.0's IfcAnnotationTypeEnum has ASBUILTPOINT, ADD2's doesn't;
+    // but IFC4X3_SHARED_OVERRIDES keeps only IfcAnnotation's first 7
+    // attributes, so its PredefinedType is never read.
+    const annotation =
+      '#6=IFCANNOTATION(\'0Annotation000000000000\',$,$,$,$,$,$,.ASBUILTPOINT.);\n'
+
+    const index = compat( file( '\'IFC4X3\'', CONTEXT + annotation ) )
+
+    expect( index.fieldMasks.get( 6 ) ).toBe( 7 )
+  } )
+
   test( 'reads a comment as whitespace, as the parser does', () => {
 
     // A comment beside an absent Normals leaves it absent...

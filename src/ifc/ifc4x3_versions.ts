@@ -206,6 +206,9 @@ export interface Ifc4x3VersionCheck {
  * @param options Which rules apply.
  * @param options.before Attributes at or past this are masked anyway (a
  * translated record's decoded prefix).
+ * @param options.kept Attributes at or past this are discarded by a shared
+ * override (IFC4X3_SHARED_OVERRIDES' `decodedPrefix`): their rules don't
+ * apply, but the record's length is still checked and masked.
  * @param options.skip Attributes another check owns (a shared override's
  * IfcParameterValue fields).
  * @param options.ifc4Reader Whether IFC4's schema decodes the record.
@@ -215,11 +218,16 @@ export function checkVersionRecord(
     entry: Ifc4x3VersionKeyword,
     fieldCount: number,
     fieldText: ( index: number ) => string | undefined,
-    options: { before?: number, skip?: readonly number[], ifc4Reader: boolean } ):
+    options: {
+      before?: number,
+      kept?: number,
+      skip?: readonly number[],
+      ifc4Reader: boolean,
+    } ):
     Ifc4x3VersionCheck {
 
   const problems: string[] = []
-  const before = options.before ?? Infinity
+  const ruled = Math.min( options.before ?? Infinity, options.kept ?? Infinity )
 
   if ( entry.abstractInReference === true && options.before === void 0 ) {
     return { problems: [ 'is abstract in IFC4X3_ADD2' ] }
@@ -244,7 +252,7 @@ export function checkVersionRecord(
 
   for ( const rule of entry.rules ) {
 
-    if ( rule.field >= before || options.skip?.includes( rule.field ) === true ||
+    if ( rule.field >= ruled || options.skip?.includes( rule.field ) === true ||
       ( rule.ifc4 === true && options.ifc4Reader ) ) {
       continue
     }

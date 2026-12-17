@@ -831,6 +831,10 @@ class Ifc4x3EligibilityCollector {
         ( index ) => attributeText( buffer, from, end, index ),
         {
           before: translation?.decodedPrefix,
+          // A shared override that keeps only a prefix (IfcAnnotation's 7)
+          // has already discarded the rest, so a version difference there
+          // misreads nothing.
+          kept: own.override?.decodedPrefix,
           skip: own.override?.parameterValueFields,
           ifc4Reader: own.known === true,
         } )
