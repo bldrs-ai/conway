@@ -423,7 +423,7 @@ async function main() {
     // command handler below, which is `async` -- yargs' own default
     // fail-and-exit already calls `process.exit(1)` for that case
     // (including selectIfcSchemaKindForHeader's UnrecognizedIfc4x3SchemaError
-    // for an unrecognised 4X3-family schema such as IFC4X3_TC1), verified
+    // for an unrecognised 4X3-family schema such as IFC4X3_RC5), verified
     // empirically with `--unhandled-rejections=warn` still exiting 1 -- so
     // this catch's own exitCode assignment is defense for the paths yargs
     // does not own, not a fix for that one. process.exitCode also lets Node

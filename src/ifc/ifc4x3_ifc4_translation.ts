@@ -164,11 +164,12 @@ export const IFC4X3_TO_IFC4_TRANSLATIONS: Readonly<Record<string, Ifc4x3Translat
  * IfcRelPositions, IfcRelContainedInSpatialStructure) are not read for
  * geometry.
  *
- * Only admitted under an IFC4X3_ADD2 (or plain IFC4X3) header. IFC4X3_RC2
- * files carry earlier layouts of several of these entities (RC2's
- * IfcAlignmentHorizontalSegment and IfcCurveSegment differ from ADD2's),
- * and the overlay decodes with ADD2, so an RC2 file with any of them stays
- * refused, as before.
+ * Only admitted under a released IFC 4.3 header (IFC4X3, TC1, ADD1, ADD2),
+ * each record checked against its version's layout (ifc4x3_versions.ts).
+ * The release candidates carry earlier layouts and meanings of several of
+ * these entities (RC2's IfcAlignmentHorizontalSegment and IfcCurveSegment
+ * differ from ADD2's), and the overlay decodes with ADD2, so a release
+ * candidate's file with any of them is refused by name.
  */
 export const IFC4X3_FOREIGN_KEYWORDS: ReadonlySet<string> = new Set( [
 

@@ -16,7 +16,11 @@ import {
   HEADER_PREFIX_RETRY_BYTES,
   assertSidecarDescribesStore,
 } from '../../step/step_index_open'
-import { UnrecognizedIfc4x3SchemaError } from '../../ifc/ifc_schema_selection'
+import {
+  OpenFailureSink,
+  openFailureFromError,
+  statusForOpenError,
+} from './open_failure'
 import { storeOpenRequirement } from './store_open_support'
 import {
   IndexSidecarStaleError,
@@ -54,13 +58,20 @@ function beginOpenStatistics( modelID: number ): void {
  *
  * @param modelID The id the open was attempted under.
  * @param data The bytes (or prefix) detection rejected.
+ * @param sink Where the open's caller reads the failure (conway#720).
  */
-function recordUnrecognizedFormat( modelID: number, data: Uint8Array ): void {
+function recordUnrecognizedFormat(
+    modelID: number, data: Uint8Array, sink?: OpenFailureSink ): void {
   const reason = describeUnrecognizedModel( data )
   const statistics = Logger.getStatistics( modelID ) ?? Logger.createStatistics( modelID )
 
   statistics.setLoadStatus( 'UNRECOGNIZED_FORMAT' )
   statistics.setLoadFailureReason( reason )
+
+  if ( sink !== void 0 ) {
+    sink.failure = {
+      modelID, status: 'UNRECOGNIZED_FORMAT', refused: false, reason }
+  }
 
   Logger.error( `No type detected when constructing model: ${reason}` )
 }
@@ -72,38 +83,42 @@ function recordUnrecognizedFormat( modelID: number, data: Uint8Array ): void {
  * key on those, Share's 4x3 refusal dialog among them — and otherwise sets
  * `OPEN_FAIL`. The reason is the exception's message.
  *
+ * An IFC 4.3 refusal records `UNSUPPORTED_SCHEMA` from the error itself, or
+ * `PARSE_FAIL` when its parse stopped short (open_failure.ts); a FILE_SCHEMA
+ * spelling of the IFC4X3 family that conway does not know (e.g.
+ * IFC4X3_RC5) is refused by selectIfcSchemaKindForHeader during the parse,
+ * the refusal that reached Share as a generic crash before conway#741.
+ *
  * @param modelID The id the open was attempted under.
  * @param error What the constructor threw.
+ * @param sink Where the open's caller reads the failure (conway#720).
  */
-function recordOpenFailure( modelID: number, error: unknown ): void {
+function recordOpenFailure( modelID: number, error: unknown, sink?: OpenFailureSink ): void {
   const statistics = Logger.getStatistics( modelID ) ?? Logger.createStatistics( modelID )
-  const status = statistics.getLoadStatus()
+  let status: string
 
   if ( error instanceof StoreNotSynchronousError ) {
 
     // conway#757: a windowed STEP open over a store with no synchronous
     // read. Not a failure of the file — the same bytes open buffered — so
     // its own status, which an embedder keys its buffered fallback on.
-    statistics.setLoadStatus( 'STORE_NOT_SYNCHRONOUS' )
+    status = 'STORE_NOT_SYNCHRONOUS'
   } else if ( error instanceof IndexSidecarStaleError ) {
 
     // conway#756: the index-first open's "this sidecar is for some other
     // file" — the one failure whose remedy is a parse. Its own status, so an
     // embedder can key that fallback on it instead of on a message.
-    statistics.setLoadStatus( 'INDEX_STALE' )
-  } else if ( error instanceof UnrecognizedIfc4x3SchemaError ) {
-
-    // A FILE_SCHEMA spelling of the IFC4X3 family that conway has not
-    // verified (e.g. IFC4X3_RC4) is refused by selectIfcSchemaKindForHeader
-    // during the parse — a schema refusal like the IFC4X3 ones that already
-    // record UNSUPPORTED_SCHEMA, and the only one that did not say so. Seen
-    // in production (conway#741) reaching Share as a generic crash.
-    statistics.setLoadStatus( 'UNSUPPORTED_SCHEMA' )
-  } else if ( status === void 0 || status === 'OK' ) {
-    statistics.setLoadStatus( 'OPEN_FAIL' )
+    status = 'INDEX_STALE'
+  } else {
+    status = statusForOpenError( error, statistics.getLoadStatus() )
   }
 
+  statistics.setLoadStatus( status )
   statistics.setLoadFailureReason( error instanceof Error ? error.message : String( error ) )
+
+  if ( sink !== void 0 ) {
+    sink.failure = openFailureFromError( modelID, status, error )
+  }
 }
 
 /**
@@ -117,13 +132,15 @@ export class IfcApiModelPassthroughFactory {
    * @param data
    * @param wasmModule
    * @param settings
+   * @param sink Where the caller reads the failure, if it fails (conway#720).
    * @return {IfcApiModelPassthrough | undefined}
    */
   public static from(
       modelID: number,
       data: Uint8Array,
       wasmModule: any,
-      settings?: Loadersettings ): IfcApiModelPassthrough | undefined {
+      settings?: Loadersettings,
+      sink?: OpenFailureSink ): IfcApiModelPassthrough | undefined {
 
     beginOpenStatistics( modelID )
 
@@ -169,7 +186,7 @@ export class IfcApiModelPassthroughFactory {
             Logger.error( `Unknown error loading AP214 model in passthrough factory ${modelID}` )
           }
 
-          recordOpenFailure( modelID, e )
+          recordOpenFailure( modelID, e, sink )
         }
 
         break
@@ -191,14 +208,14 @@ export class IfcApiModelPassthroughFactory {
             Logger.error( `Unknown error loading IFC model in passthrough factory ${modelID}` )
           }
 
-          recordOpenFailure( modelID, e )
+          recordOpenFailure( modelID, e, sink )
         }
 
         break
 
       default:
 
-        recordUnrecognizedFormat( modelID, data )
+        recordUnrecognizedFormat( modelID, data, sink )
     }
   }
 
@@ -215,13 +232,15 @@ export class IfcApiModelPassthroughFactory {
    * @param data
    * @param wasmModule
    * @param settings
+   * @param sink Where the caller reads the failure, if it fails (conway#720).
    * @return {Promise<IfcApiModelPassthrough | undefined>}
    */
   public static async fromStreamed(
       modelID: number,
       data: Uint8Array,
       wasmModule: any,
-      settings?: Loadersettings ): Promise<IfcApiModelPassthrough | undefined> {
+      settings?: Loadersettings,
+      sink?: OpenFailureSink ): Promise<IfcApiModelPassthrough | undefined> {
 
     const modelFormat = ModelFormatDetector.detect( new ParsingBuffer( data ) )
 
@@ -268,7 +287,7 @@ export class IfcApiModelPassthroughFactory {
       }
     }
 
-    return IfcApiModelPassthroughFactory.fromAsync(modelID, data, wasmModule, settings)
+    return IfcApiModelPassthroughFactory.fromAsync(modelID, data, wasmModule, settings, sink)
   }
 
   /**
@@ -283,13 +302,15 @@ export class IfcApiModelPassthroughFactory {
    * @param store External store holding the source bytes.
    * @param wasmModule
    * @param settings
+   * @param sink Where the caller reads the failure, if it fails (conway#720).
    * @return {Promise<IfcApiModelPassthrough | undefined>}
    */
   public static async fromStore(
       modelID: number,
       store: StepExternalByteStore,
       wasmModule: any,
-      settings?: Loadersettings ): Promise<IfcApiModelPassthrough | undefined> {
+      settings?: Loadersettings,
+      sink?: OpenFailureSink ): Promise<IfcApiModelPassthrough | undefined> {
 
     const prefixLen = Math.min( store.byteLength, STORE_DETECT_PREFIX_BYTES )
     const prefix = await store.read( 0, prefixLen )
@@ -319,7 +340,7 @@ export class IfcApiModelPassthroughFactory {
         Logger.warning(
             `Store-backed open failed for model ${modelID}: ${message}` )
 
-        recordOpenFailure( modelID, e )
+        recordOpenFailure( modelID, e, sink )
       }
     } else {
 
@@ -402,6 +423,7 @@ export class IfcApiModelPassthroughFactory {
    * @param sidecar The serialised index.
    * @param wasmModule
    * @param settings
+   * @param sink Where the caller reads the failure, if it fails (conway#720).
    * @return {Promise<IfcApiModelPassthrough | undefined>}
    */
   public static async fromIndex(
@@ -409,7 +431,8 @@ export class IfcApiModelPassthroughFactory {
       store: StepExternalByteStore,
       sidecar: Uint8Array,
       wasmModule: any,
-      settings?: Loadersettings ): Promise<IfcApiModelPassthrough | undefined> {
+      settings?: Loadersettings,
+      sink?: OpenFailureSink ): Promise<IfcApiModelPassthrough | undefined> {
 
     // Detection is INSIDE the guard, and that placement is the contract
     // rather than tidiness. `detectFromStore` reads the store — up to twice
@@ -477,7 +500,7 @@ export class IfcApiModelPassthroughFactory {
 
       // A restore or schema-validation throw keeps the status the proxy set
       // (INDEX_RESTORE_FAIL); a store read that rejected becomes OPEN_FAIL.
-      recordOpenFailure( modelID, e )
+      recordOpenFailure( modelID, e, sink )
     }
   }
 
@@ -492,13 +515,15 @@ export class IfcApiModelPassthroughFactory {
    * @param data
    * @param wasmModule
    * @param settings
+   * @param sink Where the caller reads the failure, if it fails (conway#720).
    * @return {Promise<IfcApiModelPassthrough | undefined>}
    */
   public static async fromAsync(
       modelID: number,
       data: Uint8Array,
       wasmModule: any,
-      settings?: Loadersettings ): Promise<IfcApiModelPassthrough | undefined> {
+      settings?: Loadersettings,
+      sink?: OpenFailureSink ): Promise<IfcApiModelPassthrough | undefined> {
 
     beginOpenStatistics( modelID )
 
@@ -531,7 +556,7 @@ export class IfcApiModelPassthroughFactory {
 
         default:
 
-          recordUnrecognizedFormat( modelID, data )
+          recordUnrecognizedFormat( modelID, data, sink )
           return void 0
       }
     } catch ( e ) {
@@ -545,7 +570,7 @@ export class IfcApiModelPassthroughFactory {
         Logger.error( `Unknown error loading model in passthrough factory ${modelID}` )
       }
 
-      recordOpenFailure( modelID, e )
+      recordOpenFailure( modelID, e, sink )
     }
   }
 }

@@ -320,6 +320,20 @@ Order, with what each step proves:
   frame is the fixed reference projected normal to the tangent and turned by the directrix's
   change in roll.
 
+*Fifth slice (conway#881):* schema versions and refusals.
+
+- **Every 4.3 spelling.** The four release candidates, IFC4X3, TC1, ADD1 and ADD2 are all read
+  as ADD2 record by record (`ifc4x3_versions.ts`). A record whose keyword has another layout in
+  its version is checked against generated rules (`version_layouts.gen.ts`, from
+  `scripts/gen_ifc4x3_version_layouts.py` over IfcOpenShell's schema definitions): it opens when
+  it reads the same under ADD2's layout (the differing attributes are `$`, or its own tokens show
+  ADD2's order) and is masked to ADD2's length; otherwise it refuses the file with a reason naming
+  the attribute and the version. A release candidate's alignment records are refused by name.
+  Any other 4X3 spelling is refused as unknown.
+- **One refusal signal.** `IfcAPI.GetLastOpenFailure()` returns the last failed open's status,
+  FILE_SCHEMA and reasons, built from what the open threw, and `describeOpenFailure` words it for
+  a load report. A 4.3 parse cut short is `PARSE_FAIL`, not `UNSUPPORTED_SCHEMA`.
+
 Steps 1, 5 and 6 use shared code from the start. Steps 2–4 are IFC-only by content but sit
 in core, so a later schema with linear referencing (a future AP or IFCX's alignment layer)
 reuses them.

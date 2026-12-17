@@ -39,11 +39,17 @@ describe( 'selectIfcSchemaKind', () => {
     expect( selectIfcSchemaKind( 'IFC2X3' ) ).toBe( 'ifc4' )
   } )
 
+  // bldrs-ai/conway#881: every IFC 4.3 version whose layouts conway knows
+  // routes to the IFC4X3 path, where each record is checked against its own
+  // version (ifc4x3_versions.ts).
   test( 'each recognised 4X3-family identifier selects ifc4x3', () => {
 
-    expect( selectIfcSchemaKind( 'IFC4X3' ) ).toBe( 'ifc4x3' )
-    expect( selectIfcSchemaKind( 'IFC4X3_RC2' ) ).toBe( 'ifc4x3' )
-    expect( selectIfcSchemaKind( 'IFC4X3_ADD2' ) ).toBe( 'ifc4x3' )
+    for ( const version of [
+      'IFC4X3_RC1', 'IFC4X3_RC2', 'IFC4X3_RC3', 'IFC4X3_RC4',
+      'IFC4X3', 'IFC4X3_TC1', 'IFC4X3_ADD1', 'IFC4X3_ADD2',
+    ] ) {
+      expect( selectIfcSchemaKind( version ) ).toBe( 'ifc4x3' )
+    }
   } )
 
   test( 'is case-insensitive', () => {
@@ -58,23 +64,10 @@ describe( 'selectIfcSchemaKind', () => {
   // under IFC4's ordinals with no error at all.
   test( 'an unrecognised 4X3-family identifier throws rather than falling back', () => {
 
-    expect( () => selectIfcSchemaKind( 'IFC4X3_ADD1' ) )
+    expect( () => selectIfcSchemaKind( 'IFC4X3_ADD3' ) )
         .toThrow( UnrecognizedIfc4x3SchemaError )
-    expect( () => selectIfcSchemaKind( 'IFC4X3_RC1' ) )
-        .toThrow( /IFC4X3_RC1/ )
-  } )
-
-  // codex review of bldrs-ai/conway#713 (P1, round 3): the generated
-  // module this repo routes 4X3 files through comes solely from
-  // IFC4X3_ADD2, and nothing here has ever verified that against a pinned
-  // TC1 schema or a TC1-labelled fixture. Explicitly decided "fail
-  // closed" rather than assume ADD2 covers TC1's entity layout.
-  test( 'IFC4X3_TC1 fails closed rather than routing to the ADD2 module', () => {
-
-    expect( () => selectIfcSchemaKind( 'IFC4X3_TC1' ) )
-        .toThrow( UnrecognizedIfc4x3SchemaError )
-    expect( () => selectIfcSchemaKind( 'IFC4X3_TC1' ) )
-        .toThrow( /IFC4X3_TC1/ )
+    expect( () => selectIfcSchemaKind( 'IFC4X3_RC5' ) )
+        .toThrow( /IFC4X3_RC5/ )
   } )
 } )
 
@@ -114,7 +107,7 @@ describe( 'selectIfcSchemaKindForHeader', () => {
   test( 'an unrecognised 4X3-family entry anywhere in a multi-entry header ' +
       'throws rather than being silently accepted alongside a plain IFC4 entry', () => {
 
-    expect( () => selectIfcSchemaKindForHeader( headerWithSchema( "('IFC4','IFC4X3_ADD1')" ) ) )
+    expect( () => selectIfcSchemaKindForHeader( headerWithSchema( "('IFC4','IFC4X3_RC5')" ) ) )
         .toThrow( UnrecognizedIfc4x3SchemaError )
   } )
 
