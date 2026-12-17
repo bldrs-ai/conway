@@ -389,6 +389,8 @@ interface TaggedLoop {
   points: Point2[]
   tags: ( string | undefined )[]
   reversed: boolean
+  /** How far `alignStart` rotated the loop's start (0 when it didn't). */
+  shift?: number
 }
 
 
@@ -463,9 +465,22 @@ function alignStart( loop: TaggedLoop, reference: readonly Point2[] ): TaggedLoo
     }
   }
 
-  const rotate = <T>( values: T[] ) => [ ...values.slice( best ), ...values.slice( 0, best ) ]
+  return rotateStart( loop, best )
+}
 
-  return { ...loop, points: rotate( loop.points ), tags: rotate( loop.tags ) }
+
+/**
+ * @param loop A loop.
+ * @param shift How many points to move its start forward by.
+ * @return {TaggedLoop} The loop, starting at its point `shift`.
+ */
+function rotateStart( loop: TaggedLoop, shift: number ): TaggedLoop {
+
+  const n = loop.points.length
+  const by = ( ( shift % n ) + n ) % n
+  const rotate = <T>( values: T[] ) => [ ...values.slice( by ), ...values.slice( 0, by ) ]
+
+  return { ...loop, points: rotate( loop.points ), tags: rotate( loop.tags ), shift: by }
 }
 
 
@@ -810,9 +825,16 @@ export function loftSections(
       loops = loops.map( ( loop, index ) => {
         const before = previous[ index ]
         const untagged = loop.tags.every( ( tag ) => tag === void 0 )
-        return before !== void 0 && untagged && loop.reversed !== before.reversed &&
-          loop.points.length === before.points.length ?
-          alignStart( loop, before.points ) : loop
+        if ( before === void 0 || !untagged || loop.points.length !== before.points.length ) {
+          return loop
+        }
+        // Wound against its neighbour: reversed, and started nearest it.
+        // Wound like it: the file pairs the two index for index, so it
+        // takes whatever start its neighbour was moved to (CCW, CW, CW: the
+        // third follows the second's shift, codex on conway#892).
+        return loop.reversed !== before.reversed ?
+          alignStart( loop, before.points ) :
+          ( before.shift ?? 0 ) !== 0 ? rotateStart( loop, before.shift! ) : loop
       } )
     }
 

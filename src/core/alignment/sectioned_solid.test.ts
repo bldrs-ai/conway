@@ -290,6 +290,22 @@ describe( 'Loft', () => {
     expect( volume( mesh ) ).toBeCloseTo( 60, 10 )
   } )
 
+  test( 'a section wound like a re-aligned neighbour keeps its pairing (CCW, CW, CW)', () => {
+
+    // The second and third are the same clockwise list: the third pairs
+    // with the second index for index, so it takes the second's new start.
+    const curve = new PolylineCurve( [ [ 0, 0, 0 ], [ 20, 0, 0 ] ] )
+    const clockwise = [ RECTANGLE[ 2 ], RECTANGLE[ 1 ], RECTANGLE[ 0 ], RECTANGLE[ 3 ] ]
+    const mesh = solid( loftSections( curve, [
+      { distance: 0, loops: [ RECTANGLE ] },
+      { distance: 10, loops: [ clockwise ] },
+      { distance: 20, loops: [ clockwise ] },
+    ] ) )
+
+    expect( isClosed( mesh ) ).toBe( true )
+    expect( volume( mesh ) ).toBeCloseTo( 120, 10 )
+  } )
+
   test( 'tagged sections with different point counts pair by tag (a frustum)', () => {
 
     // A 2 × 2 square to a 4 × 4 one over 10 m; the second has an untagged
