@@ -133,11 +133,12 @@ describe( 'IFC4X3 eligibility for the IFC4-compatible route', () => {
         new Map( [ [ 30, 9 ], [ 37, 9 ], [ 100, 8 ], [ 200, 8 ], [ 300, 8 ] ] ) )
   } )
 
-  test( 'an alignment record refuses an IFC4X3_RC2 file (foreign records are ADD2 only)', () => {
+  test( 'an alignment record refuses an IFC4X3_RC2 file (foreign records are released ' +
+      'versions only)', () => {
 
     expect( refusal( new Uint8Array( fs.readFileSync( INELIGIBLE ) ) ) ).toEqual( [
-      '#16: IFCALIGNMENT is read with its IFC4X3_ADD2 layout, and this file\'s ' +
-        'header does not declare IFC4X3_ADD2',
+      '#16: IFCALIGNMENT is alignment geometry, which conway reads only from a released ' +
+        'IFC 4.3 version, and this file is IFC4X3_RC2 (IFC 4.3 release candidate 2)',
     ] )
   } )
 

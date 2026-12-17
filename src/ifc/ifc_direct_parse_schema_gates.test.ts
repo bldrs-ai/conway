@@ -55,7 +55,7 @@ const SUBPROCESS_TIMEOUT_MS = 60000
  * catch instead of its explicit `exit(1)` gate. Generated from the ordinary
  * 4X3 fixture rather than committed as a second near-duplicate file.
  */
-const UNRECOGNIZED_4X3_SCHEMA = 'IFC4X3_TC1'
+const UNRECOGNIZED_4X3_SCHEMA = 'IFC4X3_RC5'
 
 /**
  * Runs a node script and returns its outcome without throwing on a
@@ -318,7 +318,7 @@ describe('direct-parse entry points fail closed on IFC4X3', () => {
 })
 
 describe('direct-parse entry points fail closed on an unrecognized 4X3-family ' +
-  'schema (e.g. IFC4X3_TC1)', () => {
+  'schema (e.g. IFC4X3_RC5)', () => {
 
   // `selectIfcSchemaKindForHeader` THROWS `UnrecognizedIfc4x3SchemaError` for
   // this case rather than returning 'ifc4x3', so it never reaches the

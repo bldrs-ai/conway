@@ -60,7 +60,7 @@ async function main() {
     // Setting exitCode rather than calling exit()/process.exit() here: this
     // catch is the ONLY thing standing between an uncaught throw (e.g.
     // selectIfcSchemaKindForHeader's UnrecognizedIfc4x3SchemaError for a
-    // schema identifier this repo hasn't verified, such as IFC4X3_TC1) and
+    // schema identifier conway does not know, such as IFC4X3_RC5) and
     // exiting 0 -- `exit()` with no argument uses process.exitCode, which
     // defaults to 0, so a caller/shell script driving this CLI could not
     // tell a crash from success. process.exitCode lets Node finish flushing

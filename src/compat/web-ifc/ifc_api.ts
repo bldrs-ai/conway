@@ -17,6 +17,7 @@ import { StepExternalByteStore } from '../../step/step_buffer_provider'
 import type { SourceHashAlgorithm } from '../../step/parsing/source_hash'
 import { IfcApiModelPassthrough } from './ifc_api_model_passthrough'
 import { IfcApiModelPassthroughFactory } from './ifc_api_model_passthrough_factory'
+import { OpenFailure, OpenFailureSink, openFailureFromStatistics } from './open_failure'
 import { Properties } from './properties'
 import type { PreviewMeshPayload } from './streamed_preview_channel'
 import type { GridAxes } from './grid_axes'
@@ -427,6 +428,32 @@ export class IfcAPI {
 
   properties = new Properties(this)
 
+  // See GetLastOpenFailure.
+  private lastOpenFailure_?: OpenFailure
+
+  /**
+   * Why this IfcAPI's last open returned -1 (conway extension, conway#720;
+   * feature-detect with `typeof api.GetLastOpenFailure === 'function'`), or
+   * undefined when it opened a model.
+   *
+   * Tells a schema refusal (`refused`, status `UNSUPPORTED_SCHEMA`, with the
+   * FILE_SCHEMA identifier and, for an IFC 4.3 file, what conway can't read
+   * in it) from a damaged file (`PARSE_FAIL`) and from every other failure,
+   * for one open, without reading `globalModelIDCounter` before it and the
+   * module-wide statistics after it. The record is built from what the open
+   * threw, not read back from those statistics, so a concurrent open in
+   * another IfcAPI (whose ids restart at 0 and share the statistics map)
+   * cannot change it. "Last" is the last open to finish on this IfcAPI;
+   * concurrent opens on ONE IfcAPI should each read it right after their own
+   * await. `describeOpenFailure` (open_failure.ts) words it for a load
+   * report.
+   *
+   * @return {OpenFailure | undefined} The failure, or undefined.
+   */
+  GetLastOpenFailure(): OpenFailure | undefined {
+    return this.lastOpenFailure_
+  }
+
   /**
    * Get the passthrough for a particular model id.
    *
@@ -505,16 +532,21 @@ export class IfcAPI {
     Logger.beginOpen( modelIdResult )
 
     let result: IfcApiModelPassthrough | undefined
+    const sink: OpenFailureSink = {}
 
     try {
       result = IfcApiModelPassthroughFactory.from(
             modelIdResult,
             data,
             this.wasmModule,
-            settings)
+            settings,
+            sink)
     } finally {
       Logger.endOpen( modelIdResult )
     }
+
+    this.lastOpenFailure_ = result === void 0 ?
+      sink.failure ?? openFailureFromStatistics( modelIdResult ) : void 0
 
     if ( result === void 0 ) {
       return -1
@@ -550,16 +582,21 @@ export class IfcAPI {
     Logger.beginOpen( modelIdResult )
 
     let result: IfcApiModelPassthrough | undefined
+    const sink: OpenFailureSink = {}
 
     try {
       result = await IfcApiModelPassthroughFactory.fromAsync(
             modelIdResult,
             data,
             this.wasmModule,
-            settings)
+            settings,
+            sink)
     } finally {
       Logger.endOpen( modelIdResult )
     }
+
+    this.lastOpenFailure_ = result === void 0 ?
+      sink.failure ?? openFailureFromStatistics( modelIdResult ) : void 0
 
     if ( result === void 0 ) {
       return -1
@@ -598,16 +635,21 @@ export class IfcAPI {
     Logger.beginOpen( modelIdResult )
 
     let result: IfcApiModelPassthrough | undefined
+    const sink: OpenFailureSink = {}
 
     try {
       result = await IfcApiModelPassthroughFactory.fromStreamed(
             modelIdResult,
             data,
             this.wasmModule,
-            settings)
+            settings,
+            sink)
     } finally {
       Logger.endOpen( modelIdResult )
     }
+
+    this.lastOpenFailure_ = result === void 0 ?
+      sink.failure ?? openFailureFromStatistics( modelIdResult ) : void 0
 
     if ( result === void 0 ) {
       return -1
@@ -649,16 +691,21 @@ export class IfcAPI {
     Logger.beginOpen( modelIdResult )
 
     let result: IfcApiModelPassthrough | undefined
+    const sink: OpenFailureSink = {}
 
     try {
       result = await IfcApiModelPassthroughFactory.fromStore(
             modelIdResult,
             store,
             this.wasmModule,
-            settings)
+            settings,
+            sink)
     } finally {
       Logger.endOpen( modelIdResult )
     }
+
+    this.lastOpenFailure_ = result === void 0 ?
+      sink.failure ?? openFailureFromStatistics( modelIdResult ) : void 0
 
     if ( result === void 0 ) {
       return -1
@@ -720,6 +767,7 @@ export class IfcAPI {
     Logger.beginOpen( modelIdResult )
 
     let result: IfcApiModelPassthrough | undefined
+    const sink: OpenFailureSink = {}
 
     try {
       result = await IfcApiModelPassthroughFactory.fromIndex(
@@ -727,10 +775,14 @@ export class IfcAPI {
             store,
             sidecar,
             this.wasmModule,
-            settings)
+            settings,
+            sink)
     } finally {
       Logger.endOpen( modelIdResult )
     }
+
+    this.lastOpenFailure_ = result === void 0 ?
+      sink.failure ?? openFailureFromStatistics( modelIdResult ) : void 0
 
     if ( result === void 0 ) {
       return -1

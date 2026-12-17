@@ -232,15 +232,32 @@ describe( 'IFC4X3 alignment geometry (ifc-111)', () => {
     expect( ( overlay as unknown as { builtOver_?: Uint8Array } ).builtOver_ ).toBeUndefined()
   } )
 
-  test( 'foreign records are refused under an IFC4X3_RC2 header', () => {
+  test.each( [ 'IFC4X3_RC1', 'IFC4X3_RC2', 'IFC4X3_RC3', 'IFC4X3_RC4' ] )(
+      'foreign records are refused under a release candidate\'s header (%s)', ( version ) => {
 
-    const build = () => buildIfc4x3CompatIndex(
-        new BufferByteSource( Buffer.from( fixture( 'IFC4X3_RC2' ), 'utf8' ) ), 1 << 20 )
+        const build = () => buildIfc4x3CompatIndex(
+            new BufferByteSource( Buffer.from( fixture( version ), 'utf8' ) ), 1 << 20 )
 
-    expect( build ).toThrow( Ifc4x3IneligibleError )
-    expect( build )
-        .toThrow( /IFCGRADIENTCURVE is read with its IFC4X3_ADD2 layout/ )
-  } )
+        expect( build ).toThrow( Ifc4x3IneligibleError )
+        expect( build ).toThrow( new RegExp(
+            'IFCGRADIENTCURVE is alignment geometry, which conway reads only from a ' +
+            `released IFC 4.3 version, and this file is ${version}` ) )
+      } )
+
+  // bldrs-ai/conway#881: the released versions' alignment layouts differ
+  // from ADD2's only where a record can show which one it holds
+  // (ifc4x3_versions.ts), and this fixture's records read the same.
+  test.each( [ 'IFC4X3', 'IFC4X3_TC1', 'IFC4X3_ADD1' ] )(
+      'a released version\'s header admits them like ADD2 (%s)', ( version ) => {
+
+        const build = ( schema: string ) => buildIfc4x3CompatIndex(
+            new BufferByteSource( Buffer.from( fixture( schema ), 'utf8' ) ), 1 << 20 )
+        const index = build( version )
+        const reference = build( 'IFC4X3_ADD2' )
+
+        expect( new Map( index.foreignTypes ) ).toEqual( new Map( reference.foreignTypes ) )
+        expect( new Map( index.fieldMasks ) ).toEqual( new Map( reference.fieldMasks ) )
+      } )
 
   test( 'an ADD2 header admits them, typed for the overlay', () => {
 

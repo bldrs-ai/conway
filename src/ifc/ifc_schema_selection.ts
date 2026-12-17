@@ -1,5 +1,6 @@
 import { StepHeader } from '../step/parsing/step_parser'
 import { extractFileSchemaEntries } from '../format_detection/model_format_detector'
+import { IFC4X3_VERSIONS } from './ifc4x3_versions'
 
 /**
  * Which generated IFC entity schema a file's `FILE_SCHEMA` header selects.
@@ -7,11 +8,9 @@ import { extractFileSchemaEntries } from '../format_detection/model_format_detec
  * 'ifc4' covers everything up to and including IFC4 (and is also the
  * fallback for anything unrecognised that ISN'T 4X3-family — matching this
  * repo's historical, only-ever-IFC4 behaviour). 'ifc4x3' covers the 4X3
- * spellings this repo has verified are covered by the ADD2 addendum it
- * generates from (see code-gen-ifc4x3 in package.json) — the released RC2
- * and ADD2 itself, but NOT the TC1 corrigendum, which fails closed until a
- * pinned TC1 schema or fixture verifies it (see `IFC4X3_IDENTIFIERS`
- * below).
+ * spellings whose layouts conway knows against the ADD2 addendum it
+ * generates from (see code-gen-ifc4x3 in package.json, and
+ * `IFC4X3_IDENTIFIERS` below).
  *
  * There is no third value for "4X3-family but unrecognised" — that case
  * throws {@link UnrecognizedIfc4x3SchemaError} instead of returning a kind.
@@ -22,22 +21,15 @@ import { extractFileSchemaEntries } from '../format_detection/model_format_detec
  */
 export type IfcSchemaKind = 'ifc4' | 'ifc4x3'
 
-// The 4X3-family identifiers this repo has verified are covered by the
-// ADD2-generated module. IFC4X3_TC1 is deliberately NOT in this set: the
-// generated module comes solely from IFC4X3_ADD2, and while ADD2 is meant
-// as a strict addendum to TC1's entity set, nothing in this repo has ever
-// checked that against a pinned TC1 schema or a TC1-labelled fixture. A
-// changed positional entity layout between TC1 and ADD2 would be read
-// with the wrong generated definitions and reported as correctly typed —
-// so TC1 falls through to the 4X3-family-prefix branch below and fails
-// closed with UnrecognizedIfc4x3SchemaError until that verification
-// exists (codex review of bldrs-ai/conway#713, P1, round 3 — explicitly
-// decided "fail closed" rather than left speculative).
-const IFC4X3_IDENTIFIERS: ReadonlySet<string> = new Set([
-  'IFC4X3',
-  'IFC4X3_RC2',
-  'IFC4X3_ADD2',
-])
+// The 4X3-family identifiers conway knows the layouts of: the four release
+// candidates, the first release and its corrigendum, and both addenda
+// (ifc4x3_versions.ts). Each is read as IFC4X3_ADD2 record by record, and a
+// record whose layout differs in its version is checked, and refused by
+// name if it would read differently (bldrs-ai/conway#881). Before #881 this
+// set was IFC4X3, IFC4X3_RC2 and IFC4X3_ADD2 alone, and TC1 failed closed
+// for want of exactly that layout comparison (codex review of
+// bldrs-ai/conway#713, P1, round 3).
+const IFC4X3_IDENTIFIERS: ReadonlySet<string> = new Set( Object.keys( IFC4X3_VERSIONS ) )
 
 // Any FILE_SCHEMA identifier in the 4X3 family shares this prefix,
 // including spellings this repo does not yet recognise (another
@@ -64,10 +56,10 @@ export class UnrecognizedIfc4x3SchemaError extends Error {
 
     super(
         `FILE_SCHEMA identifier '${fileSchema}' is IFC4X3-family but not ` +
-        'one of the spellings this repo has verified compatible ' +
-        '(IFC4X3_IDENTIFIERS in ifc_schema_selection.ts). Refusing to ' +
-        'silently fall back to IFC4 parsing, which would misidentify this ' +
-        "file's reordered 4X3 entity space under IFC4's ordinals." )
+        'an IFC 4.3 version conway knows the layouts of (IFC4X3_VERSIONS in ' +
+        'ifc4x3_versions.ts). Refusing to silently fall back to IFC4 ' +
+        "parsing, which would misidentify this file's reordered 4X3 entity " +
+        "space under IFC4's ordinals." )
     this.name = 'UnrecognizedIfc4x3SchemaError'
   }
 }

@@ -20,6 +20,7 @@ import { ParseResult } from '../../step/parsing/step_parser'
 import Logger, { DATA_DEFECT, LogEntry } from '../../logging/logger'
 import { IfcGeometryExtraction } from '../../ifc/ifc_geometry_extraction'
 import { IfcAPI } from './ifc_api'
+import { describeOpenFailure } from './open_failure'
 
 const SETTINGS = { COORDINATE_TO_ORIGIN: true, USE_FAST_BOOLS: true }
 const DEFER = { ...SETTINGS, DEFER_GEOMETRY: true, STREAMING_CONSUMER: true }
@@ -245,6 +246,14 @@ describe( 'a -1 open says why on its statistics', () => {
       expect( statistics.getLoadStatus() ).toBe( 'OPEN_FAIL' )
       expect( statistics.getLoadFailureReason() )
           .toBe( 'Value in STEP was incorrectly typed' )
+      expect( api.GetLastOpenFailure() ).toEqual( {
+        modelID: attemptedID,
+        status: 'OPEN_FAIL',
+        refused: false,
+        reason: 'Value in STEP was incorrectly typed',
+        schema: void 0,
+        reasons: void 0,
+      } )
     }
   } )
 
@@ -263,15 +272,57 @@ describe( 'a -1 open says why on its statistics', () => {
 
     expect( statistics.getLoadStatus() ).toBe( 'UNSUPPORTED_SCHEMA' )
     expect( statistics.getLoadFailureReason() ).toMatch( /IFC4X3/ )
+
+    // conway#720: the same refusal, for this one open, with its reasons.
+    const failure = api.GetLastOpenFailure()!
+
+    expect( failure.modelID ).toBe( attemptedID )
+    expect( failure.status ).toBe( 'UNSUPPORTED_SCHEMA' )
+    expect( failure.refused ).toBe( true )
+    expect( failure.schema ).toBe( 'IFC4X3_RC2' )
+    expect( failure.reasons!.length ).toBeGreaterThan( 0 )
+    expect( failure.reason ).toContain( failure.reasons![ 0 ] )
+    expect( describeOpenFailure( failure ) ).toMatch(
+        /^This IFC 4\.3 release candidate 2 file \(IFC4X3_RC2\) uses something conway can't read yet: / )
+
+    // And an open that succeeds clears it.
+    expect( api.OpenModel( bytes( INDEX_IFC ), SETTINGS ) ).not.toBe( -1 )
+    expect( api.GetLastOpenFailure() ).toBeUndefined()
   } )
 
-  test( 'an unverified IFC4X3 spelling (IFC4X3_RC4) records UNSUPPORTED_SCHEMA', async () => {
+  // conway#720 item 4: an IFC 4.3 file whose parse stops short is damaged,
+  // not unsupported, so a viewer can say so.
+  test( 'an IFC4X3 file cut short records PARSE_FAIL, not UNSUPPORTED_SCHEMA', async () => {
+
+    jest.spyOn( console, 'error' ).mockImplementation( () => {} )
+    jest.spyOn( console, 'warn' ).mockImplementation( () => {} )
+
+    const whole = fs.readFileSync( 'data/ifc4x3_road_entities.ifc' )
+    const data = new Uint8Array( whole.subarray( 0, Math.floor( whole.length * 0.6 ) ) )
+
+    for ( const open of [
+      () => api.OpenModel( data, SETTINGS ),
+      () => api.OpenModelAsync( data, SETTINGS ),
+    ] ) {
+
+      const attemptedID = api.globalModelIDCounter
+
+      expect( await open() ).toBe( -1 )
+      expect( api.getStatistics( attemptedID ).getLoadStatus() ).toBe( 'PARSE_FAIL' )
+      expect( api.GetLastOpenFailure() ).toMatchObject( {
+        modelID: attemptedID, status: 'PARSE_FAIL', refused: false, schema: 'IFC4X3_RC2' } )
+      expect( describeOpenFailure( api.GetLastOpenFailure()! ) )
+          .toBe( 'The file is damaged or cut short: it stops before its end.' )
+    }
+  } )
+
+  test( 'an unknown IFC4X3 spelling (IFC4X3_RC5) records UNSUPPORTED_SCHEMA', async () => {
 
     jest.spyOn( console, 'error' ).mockImplementation( () => {} )
     jest.spyOn( console, 'warn' ).mockImplementation( () => {} )
 
     const data = bytes(
-        INDEX_IFC.replace( /FILE_SCHEMA\(\('[^']*'\)\)/, 'FILE_SCHEMA((\'IFC4X3_RC4\'))' ) )
+        INDEX_IFC.replace( /FILE_SCHEMA\(\('[^']*'\)\)/, 'FILE_SCHEMA((\'IFC4X3_RC5\'))' ) )
 
     for ( const open of [
       () => api.OpenModel( data, SETTINGS ),
@@ -286,7 +337,11 @@ describe( 'a -1 open says why on its statistics', () => {
       const statistics = api.getStatistics( attemptedID )
 
       expect( statistics.getLoadStatus() ).toBe( 'UNSUPPORTED_SCHEMA' )
-      expect( statistics.getLoadFailureReason() ).toMatch( /'IFC4X3_RC4' is IFC4X3-family/ )
+      expect( statistics.getLoadFailureReason() ).toMatch( /'IFC4X3_RC5' is IFC4X3-family/ )
+      expect( api.GetLastOpenFailure() ).toMatchObject( {
+        modelID: attemptedID, status: 'UNSUPPORTED_SCHEMA', refused: true, schema: 'IFC4X3_RC5' } )
+      expect( describeOpenFailure( api.GetLastOpenFailure()! ) ).toBe(
+          'IFC4X3_RC5 is not an IFC 4.3 version conway knows, so its layouts can\'t be read safely.' )
     }
   } )
 } )

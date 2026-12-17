@@ -22,6 +22,13 @@ import {
   Ifc4x3Translation,
 } from './ifc4x3_ifc4_translation'
 import { selectIfcSchemaKindForHeader } from './ifc_schema_selection'
+import {
+  IFC4X3_REFERENCE_VERSION,
+  IFC4X3_VERSIONS,
+  Ifc4x3VersionKeyword,
+  checkVersionRecord,
+  versionLayouts,
+} from './ifc4x3_versions'
 import IfcStepModel from './ifc_step_model'
 import { Ifc4x3Overlay } from './ifc4x3_overlay'
 
@@ -69,9 +76,21 @@ import { Ifc4x3Overlay } from './ifc4x3_overlay'
  *     instance such a keyword refuses the file;
  *  6. an IFC4X3-only FOREIGN keyword (IFC4X3_FOREIGN_KEYWORDS: the
  *     alignment family, ifc-111), used as the keyword of a simple top-level
- *     record in a file whose header names IFC4X3_ADD2 or IFC4X3 and not
- *     RC2. It is indexed with no IFC4 type, its IFC4X3 type is recorded in
- *     `foreignTypes`, and the IFC4X3 overlay (ifc4x3_overlay.ts) reads it.
+ *     record in a file whose header names one released IFC 4.3 version
+ *     (IFC4X3, TC1, ADD1 or ADD2; not a release candidate, see
+ *     ifc4x3_versions.ts). It is indexed with no IFC4 type, its IFC4X3 type
+ *     is recorded in `foreignTypes`, and the IFC4X3 overlay
+ *     (ifc4x3_overlay.ts) reads it.
+ *
+ * And, on top of whichever of 1-6 admits it:
+ *
+ *  7. a record whose keyword's layout differs between the header's IFC 4.3
+ *     version and ADD2 is checked against that version's generated rules
+ *     (ifc4x3_versions.ts): it must read the same under ADD2's layout, or
+ *     it refuses the file with a reason naming the attribute and the
+ *     version. A record shorter or longer than ADD2's layout is masked to
+ *     ADD2's length. Such a keyword inside a complex instance refuses the
+ *     file. Under ADD2 itself nothing is checked.
  *
  * WHY THE WHOLE FILE IS INDEXED PRIVATELY FIRST. Eligibility needs the
  * file's full keyword set, and the header alone does not give it.
@@ -104,10 +123,25 @@ import { Ifc4x3Overlay } from './ifc4x3_overlay'
  */
 export class Ifc4x3IneligibleError extends Error {
 
+  /** The IFC 4.3 version the header names (an IFC4X3_VERSIONS key). */
+  public readonly schema?: string
+
+  /**
+   * Whether the parse stopped before the end of the file: a truncated or
+   * syntactically broken file, refused because nothing past the stop was
+   * checked, rather than one that uses something conway can't read.
+   */
+  public readonly incomplete: boolean
+
   /**
    * @param reasons Distinct reasons, in first-seen order.
+   * @param details The header's version, and whether the parse was cut short.
+   * @param details.schema The IFC 4.3 version the header names.
+   * @param details.incomplete Whether the parse stopped before the end.
    */
-  constructor( public readonly reasons: readonly string[] ) {
+  constructor(
+      public readonly reasons: readonly string[],
+      details?: { schema?: string, incomplete?: boolean } ) {
 
     const shown = reasons.slice( 0, MAX_REASONS_IN_MESSAGE ).join( '; ' )
     const more = reasons.length > MAX_REASONS_IN_MESSAGE ?
@@ -118,6 +152,8 @@ export class Ifc4x3IneligibleError extends Error {
         'geometry extraction is not yet implemented for the IFC4X3 schema ' +
         `itself (bldrs-ai/conway#280 phase 2b): ${shown}${more}` )
     this.name = 'Ifc4x3IneligibleError'
+    this.schema = details?.schema
+    this.incomplete = details?.incomplete === true
   }
 }
 
@@ -185,12 +221,6 @@ const FOREIGN_TYPE_IDS = new Map< string, EntityTypesIfc4x3 >(
       return [ keyword, typeID ]
     } ) )
 
-/**
- * Header schema identifiers under which foreign records are admitted (see
- * IFC4X3_FOREIGN_KEYWORDS for why not RC2).
- */
-const FOREIGN_RECORD_SCHEMAS: ReadonlySet< string > = new Set( [ 'IFC4X3', 'IFC4X3_ADD2' ] )
-
 const ALLOWED_IFC4_KEYWORDS = new Set< string >( [
   ...DECODE_COMPAT.compatible,
   ...IFC4_ONLY_KEYWORDS_ALLOWED_IN_IFC4X3,
@@ -199,6 +229,9 @@ const ALLOWED_IFC4_KEYWORDS = new Set< string >( [
 const ASCII = new TextDecoder( 'latin1' )
 
 const QUOTE = 0x27
+// Space, tab, line feed and carriage return.
+// eslint-disable-next-line no-magic-numbers
+const WHITESPACE: ReadonlySet< number > = new Set( [ 0x20, 0x09, 0x0a, 0x0d ] )
 const OPEN_PAREN = 0x28
 const CLOSE_PAREN = 0x29
 const COMMA = 0x2c
@@ -260,9 +293,10 @@ function attributeIndexAt( buffer: Uint8Array, from: number, at: number ): numbe
 
 
 /**
- * The bytes of top-level attribute `index` of a record whose attributes
- * start at `from`, trimmed of surrounding whitespace, under the same
- * comment and string rules as {@link attributeIndexAt}.
+ * The text of top-level attribute `index` of a record whose attributes
+ * start at `from`, with comments read as a space and trimmed of
+ * surrounding whitespace, under the same comment and string rules as
+ * {@link attributeIndexAt}.
  *
  * @param buffer The record's bytes.
  * @param from Start of the first attribute.
@@ -278,6 +312,81 @@ function attributeText(
   let at = 0
   let inString = false
   let start = at === index ? from : -1
+  // The attribute's text read so far, up to `start`, with each comment
+  // replaced by a space: the parser skips comments as whitespace, so the
+  // version rules must neither see a comment as a value (`/* x */ $` is
+  // absent) nor let one hide a value from them.
+  let text = ''
+
+  for ( let cursor = from; cursor < end; ++cursor ) {
+
+    const byte = buffer[ cursor ]
+
+    if ( !inString && byte === SLASH && buffer[ cursor + 1 ] === STAR ) {
+
+      if ( start >= 0 ) {
+        text += `${ASCII.decode( buffer.subarray( start, cursor ) )} `
+      }
+
+      cursor += 2
+
+      while ( cursor + 1 < end &&
+        !( buffer[ cursor ] === STAR && buffer[ cursor + 1 ] === SLASH ) ) {
+        ++cursor
+      }
+
+      ++cursor
+
+      if ( start >= 0 ) {
+        start = cursor + 1
+      }
+      continue
+    }
+
+    if ( byte === QUOTE ) {
+      inString = !inString
+    } else if ( !inString ) {
+      if ( byte === OPEN_PAREN ) {
+        ++depth
+      } else if ( ( byte === COMMA && depth === 0 ) || ( byte === CLOSE_PAREN && depth === 0 ) ) {
+
+        if ( start >= 0 ) {
+          return ( text + ASCII.decode( buffer.subarray( start, cursor ) ) ).trim()
+        }
+
+        if ( byte === CLOSE_PAREN ) {
+          return void 0
+        }
+
+        if ( ++at === index ) {
+          start = cursor + 1
+        }
+      } else if ( byte === CLOSE_PAREN ) {
+        --depth
+      }
+    }
+  }
+
+  return void 0
+}
+
+
+/**
+ * The number of top-level attributes of a record whose attributes start at
+ * `from`, under the same comment and string rules as
+ * {@link attributeIndexAt}.
+ *
+ * @param buffer The record's bytes.
+ * @param from Start of the first attribute.
+ * @param end End of the record (past its closing parenthesis).
+ * @return {number} The attribute count (0 for `()`).
+ */
+function attributeCount( buffer: Uint8Array, from: number, end: number ): number {
+
+  let depth = 0
+  let count = 0
+  let inString = false
+  let empty = true
 
   for ( let cursor = from; cursor < end; ++cursor ) {
 
@@ -301,26 +410,22 @@ function attributeText(
     } else if ( !inString ) {
       if ( byte === OPEN_PAREN ) {
         ++depth
-      } else if ( ( byte === COMMA && depth === 0 ) || ( byte === CLOSE_PAREN && depth === 0 ) ) {
-
-        if ( start >= 0 ) {
-          return ASCII.decode( buffer.subarray( start, cursor ) ).trim()
-        }
-
-        if ( byte === CLOSE_PAREN ) {
-          return void 0
-        }
-
-        if ( ++at === index ) {
-          start = cursor + 1
-        }
       } else if ( byte === CLOSE_PAREN ) {
+        if ( depth === 0 ) {
+          return empty ? 0 : count + 1
+        }
         --depth
+      } else if ( byte === COMMA && depth === 0 ) {
+        ++count
       }
+    }
+
+    if ( !WHITESPACE.has( byte ) ) {
+      empty = false
     }
   }
 
-  return void 0
+  return empty ? 0 : count + 1
 }
 
 
@@ -377,6 +482,15 @@ interface PendingLookup {
 
   /** Set for a known IFC4 keyword with widened enumerations (rule 5). */
   widened?: readonly Ifc4x3WidenedEnumField[]
+
+  /**
+   * Set when the keyword's layout in the file's IFC 4.3 version differs
+   * from ADD2's (rule 7).
+   */
+  layout?: Ifc4x3VersionKeyword
+
+  /** Whether IFC4's schema knows the keyword. */
+  known?: boolean
 }
 
 
@@ -407,6 +521,7 @@ class Ifc4x3EligibilityCollector {
   private readonly seen_ = new Uint8Array( EntityTypesIfcCount )
   private pending_: PendingLookup[] = []
   private readonly reasons_ = new Set< string >()
+  private incomplete_ = false
   private window_?: Uint8Array
 
   /** Decoded-field counts for translated records, by express ID. */
@@ -431,9 +546,21 @@ class Ifc4x3EligibilityCollector {
   public readonly sharedTailRecords = new Set< number >()
 
   // Set from the header (see onHeaderParsed). The header precedes every
-  // record and a grow-and-restart parses the same header again, so this is
-  // not part of what discardAbandonedParse forgets.
+  // record and a grow-and-restart parses the same header again, so these
+  // are not part of what discardAbandonedParse forgets.
   private admitsForeign_ = false
+  private version_ = IFC4X3_REFERENCE_VERSION
+  private layouts_?: Readonly< Record< string, Ifc4x3VersionKeyword > >
+  private headerProblem_?: string
+
+  /**
+   * The IFC 4.3 version the header names.
+   *
+   * @return {string} An IFC4X3_VERSIONS key.
+   */
+  public get version(): string {
+    return this.version_
+  }
 
   /**
    * The private build's `onHeaderParsed` hook: {@link assertIfc4x3Header},
@@ -445,11 +572,18 @@ class Ifc4x3EligibilityCollector {
 
     assertIfc4x3Header( header )
 
-    const entries = extractFileSchemaEntries( header.headers.get( 'FILE_SCHEMA' ) )
-        .map( ( entry ) => entry.toUpperCase() )
+    const versions = [ ...new Set(
+        extractFileSchemaEntries( header.headers.get( 'FILE_SCHEMA' ) )
+            .map( ( entry ) => entry.toUpperCase() )
+            .filter( ( entry ) => IFC4X3_VERSIONS[ entry ] !== void 0 ) ) ]
 
-    this.admitsForeign_ = entries.some( ( entry ) => FOREIGN_RECORD_SCHEMAS.has( entry ) ) &&
-      !entries.includes( 'IFC4X3_RC2' )
+    // assertIfc4x3Header has established there is at least one. Two
+    // versions of one schema can't both describe the file's layouts.
+    this.version_ = versions[ 0 ]
+    this.headerProblem_ = versions.length > 1 ?
+      `the header names more than one IFC 4.3 version (${versions.join( ', ' )})` : void 0
+    this.layouts_ = versionLayouts( this.version_ )
+    this.admitsForeign_ = versions.length === 1 && IFC4X3_VERSIONS[ this.version_ ].foreignRecords
   }
 
   public readonly typeIndex: TypeIndex< EntityTypesIfc > = {
@@ -473,13 +607,15 @@ class Ifc4x3EligibilityCollector {
 
         const override = SHARED_OVERRIDES.get( known )
         const widened = WIDENED_ENUMS.get( known )
+        const name = EntityTypesIfc[ known ]
+        const layout = this.layouts_?.[ name ]
 
         // Kept for attribution like an unknown keyword: an overridden or
-        // widened keyword is admitted per record, once its fields are
-        // checked.
-        if ( override !== void 0 || widened !== void 0 ) {
+        // widened keyword, or one whose layout differs in the file's
+        // version, is admitted per record, once its fields are checked.
+        if ( override !== void 0 || widened !== void 0 || layout !== void 0 ) {
           this.pending_.push( {
-            buffer, start, end: stop, name: EntityTypesIfc[ known ], override, widened } )
+            buffer, start, end: stop, name, override, widened, layout, known: true } )
         }
 
         return known
@@ -488,7 +624,8 @@ class Ifc4x3EligibilityCollector {
       const name = ASCII.decode( buffer.subarray( start, stop ) )
       const translation = IFC4X3_TO_IFC4_TRANSLATIONS[ name ]
 
-      this.pending_.push( { buffer, start, end: stop, name, translation } )
+      this.pending_.push( {
+        buffer, start, end: stop, name, translation, layout: this.layouts_?.[ name ] } )
 
       return translation !== void 0 ? TRANSLATION_TARGET_IDS.get( name ) : void 0
     },
@@ -557,12 +694,17 @@ class Ifc4x3EligibilityCollector {
         if ( this.admitsForeign_ ) {
           this.foreignTypes.set( expressID, FOREIGN_TYPE_IDS.get( own.name )! )
         } else {
-          this.refuse( `#${expressID}: ${own.name} is read with its IFC4X3_ADD2 layout, ` +
-            'and this file\'s header does not declare IFC4X3_ADD2' )
+          this.refuse( `#${expressID}: ${own.name} is alignment geometry, which conway ` +
+            `reads only from a released IFC 4.3 version, and this file is ${this.versionLabel()}` )
         }
-      } else {
+      } else if ( own.known !== true ) {
         this.refuse( `#${expressID}: keyword ${own.name} is unknown to IFC4 and ` +
           'has no IFC4X3 translation' )
+      }
+
+      if ( own.layout !== void 0 && typeID !== 0 ) {
+        this.admitVersion(
+            expressID, own, translation, buffer, byteOffset, byteOffset + byteLength )
       }
     }
 
@@ -587,6 +729,17 @@ class Ifc4x3EligibilityCollector {
       const masked =
         translation !== void 0 && lookup.translation === void 0 &&
         attributeIndexAt( buffer, byteOffset, lookup.start ) >= translation.decodedPrefix
+
+      if ( lookup.known === true ) {
+
+        // Here only for its version's layout (rule 7).
+        if ( !masked ) {
+          this.refuse( `#${expressID}: ${lookup.name}'s layout differs in ` +
+            `${this.versionLabel()}, which is checked only on a simple top-level record` )
+        }
+
+        continue
+      }
 
       if ( !masked ) {
         this.refuse( `#${expressID}: inline keyword ${lookup.name} is unknown to IFC4 ` +
@@ -650,6 +803,64 @@ class Ifc4x3EligibilityCollector {
       this.fieldMasks.set( expressID, override.decodedPrefix )
       this.sharedTailRecords.add( expressID )
     }
+  }
+
+  /**
+   * Admit one record whose keyword's layout differs in the file's version
+   * (rule 7, ifc4x3_versions.ts), and mask it to ADD2's length if its own
+   * differs.
+   *
+   * @param expressID The record's express ID.
+   * @param own The record's own keyword lookup.
+   * @param translation The record's translation, if any.
+   * @param buffer The parse window.
+   * @param from Start of the record's first attribute.
+   * @param end End of the record.
+   */
+  private admitVersion(
+      expressID: number,
+      own: PendingLookup,
+      translation: Ifc4x3Translation | undefined,
+      buffer: Uint8Array,
+      from: number,
+      end: number ): void {
+
+    const check = checkVersionRecord(
+        own.layout!,
+        attributeCount( buffer, from, end ),
+        ( index ) => attributeText( buffer, from, end, index ),
+        {
+          before: translation?.decodedPrefix,
+          // A shared override that keeps only a prefix (IfcAnnotation's 7)
+          // has already discarded the rest, so a version difference there
+          // misreads nothing.
+          kept: own.override?.decodedPrefix,
+          skip: own.override?.parameterValueFields,
+          ifc4Reader: own.known === true,
+        } )
+
+    for ( const problem of check.problems ) {
+      this.refuse( `#${expressID}: ${own.name} ${problem} in ${this.versionLabel()}, ` +
+        'which conway reads as IFC4X3_ADD2' )
+    }
+
+    if ( check.mask !== void 0 ) {
+
+      const existing = this.fieldMasks.get( expressID )
+
+      this.fieldMasks.set( expressID, Math.min( existing ?? check.mask, check.mask ) )
+      // The overlay can no longer read past the record's own end.
+      this.sharedTailRecords.delete( expressID )
+    }
+  }
+
+  /**
+   * The file's IFC 4.3 version, as a refusal names it.
+   *
+   * @return {string} e.g. `IFC4X3_RC2 (IFC 4.3 release candidate 2)`.
+   */
+  private versionLabel(): string {
+    return `${this.version_} (${IFC4X3_VERSIONS[ this.version_ ].label})`
   }
 
   /**
@@ -726,8 +937,13 @@ class Ifc4x3EligibilityCollector {
   public decide( result: ParseResult ): void {
 
     if ( result !== ParseResult.COMPLETE ) {
+      this.incomplete_ = true
       this.refuse( `the parse ended ${ParseResult[ result ]} before the whole file ` +
         'was checked' )
+    }
+
+    if ( this.headerProblem_ !== void 0 ) {
+      this.refuse( this.headerProblem_ )
     }
 
     // After a complete parse every lookup has been attributed by a later
@@ -760,7 +976,8 @@ class Ifc4x3EligibilityCollector {
     }
 
     if ( this.reasons_.size > 0 ) {
-      throw new Ifc4x3IneligibleError( [ ...this.reasons_ ] )
+      throw new Ifc4x3IneligibleError(
+          [ ...this.reasons_ ], { schema: this.version_, incomplete: this.incomplete_ } )
     }
   }
 }

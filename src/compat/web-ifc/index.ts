@@ -51,3 +51,12 @@ export {
   storeOpenRequirement,
   storeOpenRequirementOf,
 } from './store_open_support'
+
+// Conway extension (conway#720): why an open returned -1, as
+// `IfcAPI.GetLastOpenFailure` reports it, and one load-report sentence for
+// it, so an embedder can tell a schema refusal from a damaged file or any
+// other failure and say which.
+export {
+  OpenFailure,
+  describeOpenFailure,
+} from './open_failure'

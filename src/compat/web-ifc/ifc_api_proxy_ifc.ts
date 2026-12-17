@@ -1119,7 +1119,9 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
     } catch ( error ) {
 
       if ( error instanceof Ifc4x3IneligibleError ) {
-        Logger.getStatistics(modelID)?.setLoadStatus('UNSUPPORTED_SCHEMA')
+        // A parse cut short is a damaged file, not an unsupported one.
+        Logger.getStatistics(modelID)?.setLoadStatus(
+            error.incomplete ? 'PARSE_FAIL' : 'UNSUPPORTED_SCHEMA')
       }
 
       throw error
@@ -1141,7 +1143,9 @@ export class IfcApiProxyIfc implements IfcApiModelPassthrough {
     } catch ( error ) {
 
       if ( error instanceof Ifc4x3IneligibleError ) {
-        Logger.getStatistics(modelID)?.setLoadStatus('UNSUPPORTED_SCHEMA')
+        // A parse cut short is a damaged file, not an unsupported one.
+        Logger.getStatistics(modelID)?.setLoadStatus(
+            error.incomplete ? 'PARSE_FAIL' : 'UNSUPPORTED_SCHEMA')
       }
 
       throw error
