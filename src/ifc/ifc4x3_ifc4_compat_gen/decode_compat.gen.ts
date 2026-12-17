@@ -3018,6 +3018,17 @@ const DECODE_COMPAT: Ifc4x3DecodeCompat = {
         "ParentCurve"
       ]
     },
+    "IFCDIRECTRIXDERIVEDREFERENCESWEPTAREASOLID": {
+      "typeCode": 4234616927,
+      "attributes": [
+        "SweptArea",
+        "Position",
+        "Directrix",
+        "StartParam",
+        "EndParam",
+        "FixedReference"
+      ]
+    },
     "IFCGRADIENTCURVE": {
       "typeCode": 2898700619,
       "attributes": [
@@ -3033,6 +3044,18 @@ const DECODE_COMPAT: Ifc4x3DecodeCompat = {
         "PlacementRelTo",
         "RelativePlacement",
         "CartesianPosition"
+      ]
+    },
+    "IFCOPENCROSSPROFILEDEF": {
+      "typeCode": 182550632,
+      "attributes": [
+        "ProfileType",
+        "ProfileName",
+        "HorizontalWidths",
+        "Widths",
+        "Slopes",
+        "Tags",
+        "OffsetPoint"
       ]
     },
     "IFCPOINTBYDISTANCEEXPRESSION": {
@@ -3091,6 +3114,14 @@ const DECODE_COMPAT: Ifc4x3DecodeCompat = {
         "Directrix",
         "CrossSections",
         "CrossSectionPositions"
+      ]
+    },
+    "IFCSECTIONEDSURFACE": {
+      "typeCode": 1356537516,
+      "attributes": [
+        "Directrix",
+        "CrossSectionPositions",
+        "CrossSections"
       ]
     },
     "IFCSEGMENTEDREFERENCECURVE": {

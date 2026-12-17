@@ -247,8 +247,13 @@ import { IfcSceneBuilder, IfcSceneTransform } from './ifc_scene_builder'
 import IfcStepModel from './ifc_step_model'
 import * as Ifc4x3 from './ifc4x3_gen'
 import EntityTypesIfc4x3 from './ifc4x3_gen/entity_types_ifc4x3.gen'
-import { AlignmentCurves, sectionedSolidSections } from './ifc4x3_alignment'
-import { loftSections, sampleDistances } from '../core/alignment/sectioned_solid'
+import { AlignmentCurves, sectionedSections } from './ifc4x3_alignment'
+import {
+  LoftMesh,
+  ReferenceSweepCurve,
+  loftSections,
+  sampleDistances,
+} from '../core/alignment/sectioned_solid'
 import { Point2 } from '../core/polygon_triangulation'
 import Logger, { DATA_DEFECT } from '../logging/logger'
 import {
@@ -10722,7 +10727,24 @@ export class IfcGeometryExtraction {
    * @return {AlignmentCurves} The builder.
    */
   private get alignmentCurves(): AlignmentCurves {
-    return this.alignmentCurves_ ??= new AlignmentCurves()
+    // A directrix no alignment curve reads (a 3D IfcIndexedPolyCurve, …)
+    // is sampled by the IFC4 curve pipeline (`AlignmentCurves.directrix`).
+    return this.alignmentCurves_ ??= new AlignmentCurves((curve) => {
+      const shared = this.model.getElementByExpressID(curve.expressID!)
+      if (!(shared instanceof IfcCurve)) {
+        return `#${curve.expressID} is not an IFC4 curve`
+      }
+      const sampled = this.extractCurve(shared)
+      if (sampled === void 0) {
+        return `#${curve.expressID} could not be sampled`
+      }
+      const points: [number, number, number][] = []
+      for (let index = 0; index < sampled.getPointsSize(); ++index) {
+        const {x, y, z} = sampled.get3d(index)
+        points.push([x, y, z])
+      }
+      return points
+    })
   }
 
   /**
@@ -10968,25 +10990,15 @@ export class IfcGeometryExtraction {
 
       this.countGeometryType(EntityTypesIfc4x3[item.type])
 
-      if (!(item instanceof Ifc4x3.IfcSectionedSolidHorizontal)) {
+      const geometry = this.foreignItemGeometry_(item)
 
-        Logger.warning(`Unsupported type: ${EntityTypesIfc4x3[item.type]} ` +
-          `expressID: ${item.expressID}`)
-        return
-      }
-
-      const read = sectionedSolidSections(
-          item, this.alignmentCurves, (profile) => this.profileLoops_(profile))
-      const mesh = typeof read === 'string' ? read : loftSections(read.curve, read.sections)
-
-      if (typeof mesh === 'string') {
-        Logger.warning(`IfcSectionedSolidHorizontal #${item.expressID}: ${mesh}`)
+      if (geometry === void 0) {
         return
       }
 
       store.add({
         type: CanonicalMeshType.BUFFER_GEOMETRY,
-        geometry: this.triangleMeshGeometry_(mesh),
+        geometry,
         localID,
         model: this.model,
         temporary: false,
@@ -11014,6 +11026,119 @@ export class IfcGeometryExtraction {
     }
 
     this.scene.addGeometry(localID, owningElementLocalID, isSpace)
+  }
+
+  /**
+   * The geometry of a foreign representation item: an
+   * IfcSectionedSolidHorizontal or IfcSectionedSurface lofted from its
+   * sections, or an IfcDirectrixDerivedReferenceSweptAreaSolid lofted along
+   * its reference frame (core/alignment/sectioned_solid.ts). Anything else,
+   * or one that can't be read, is warned and skipped.
+   *
+   * @param item The item, read through the overlay.
+   * @return {GeometryObject | undefined} A new geometry, or undefined.
+   */
+  private foreignItemGeometry_(item: Ifc4x3.IfcRepresentationItem): GeometryObject | undefined {
+
+    const name = `${EntityTypesIfc4x3[item.type]} #${item.expressID}`
+
+    if (item instanceof Ifc4x3.IfcSectionedSolidHorizontal ||
+        item instanceof Ifc4x3.IfcSectionedSurface) {
+
+      const read = sectionedSections(
+          item, this.alignmentCurves, (profile) => this.profileLoops_(profile),
+          this.planeAngleRadiansPerUnit ?? 1)
+      const mesh = typeof read === 'string' ? read :
+        loftSections(read.curve, read.sections, void 0, { open: read.open })
+
+      if (typeof mesh === 'string') {
+        Logger.warning(`${name}: ${mesh}`)
+        return
+      }
+
+      return this.triangleMeshGeometry_(mesh)
+    }
+
+    if (item instanceof Ifc4x3.IfcDirectrixDerivedReferenceSweptAreaSolid) {
+
+      const mesh = this.directrixDerivedSweep_(item)
+
+      if (typeof mesh === 'string') {
+        Logger.warning(`${name}: ${mesh}`)
+        return
+      }
+
+      const geometry = this.triangleMeshGeometry_(mesh)
+      const position = item.Position
+      const shared = position !== null ?
+        this.model.getElementByExpressID(position.expressID!) : void 0
+
+      if (shared instanceof IfcAxis2Placement3D) {
+        const placement = this.conwayModel.getAxis2Placement3D(
+            this.extractAxis2Placement3D(shared, item.localID, true))
+        geometry.applyTransform(placement)
+        // applyTransform reads the matrix; nothing keeps the handle (conway#816).
+        placement.delete()
+      }
+
+      return geometry
+    }
+
+    Logger.warning(`Unsupported type: ${EntityTypesIfc4x3[item.type]} ` +
+      `expressID: ${item.expressID}`)
+  }
+
+  /**
+   * An IfcDirectrixDerivedReferenceSweptAreaSolid, as a loft of its profile
+   * from StartParam to EndParam along `ReferenceSweepCurve`: the fixed
+   * reference, turned by the directrix's change in roll since its start.
+   * The range is a distance along, as for the other reference sweeps on an
+   * alignment (`alongCurveDirectrix_`); an absent bound is the directrix's
+   * end, and an IfcParameterValue is refused.
+   *
+   * @param item The solid.
+   * @return {LoftMesh | string} The mesh, in the solid's Position frame, or
+   * why not.
+   */
+  private directrixDerivedSweep_(
+      item: Ifc4x3.IfcDirectrixDerivedReferenceSweptAreaSolid): LoftMesh | string {
+
+    const curve = this.alignmentCurves.directrix(item.Directrix)
+
+    if (typeof curve === 'string') {
+      return curve
+    }
+
+    const bounds = curve.breakpoints()
+    const range: number[] = []
+
+    for (const [param, fallback] of [
+      [item.StartParam, bounds[0]],
+      [item.EndParam, bounds[bounds.length - 1]],
+    ] as const) {
+      if (param === null) {
+        range.push(fallback)
+      } else if (param instanceof Ifc4x3.IfcLengthMeasure) {
+        range.push(param.Value)
+      } else {
+        return 'an IfcParameterValue range is not read; only a distance along (IfcLengthMeasure) is'
+      }
+    }
+
+    const loops = this.profileLoops_(item.SweptArea)
+
+    if (typeof loops === 'string') {
+      return loops
+    }
+
+    const reference = item.FixedReference.DirectionRatios
+    const frames = new ReferenceSweepCurve(
+        curve, [reference[0] ?? 0, reference[1] ?? 0, reference[2] ?? 0], bounds[0])
+
+    return loftSections(frames, [
+      { distance: range[0], loops },
+      { distance: range[1], loops },
+    ])
   }
 
   /**
