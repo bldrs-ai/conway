@@ -492,6 +492,26 @@ function doWork() {
             default: true,
           })
 
+          yargs2.option('cutter-batching', {
+
+            describe:
+              'Batch mutually disjoint cutters of one difference into one kernel pass ' +
+              '(conway-geom cutter_batching.h); --no-cutter-batching gives every cutter ' +
+              'its own pass, for A/B runs',
+            type: 'boolean',
+            default: true,
+          })
+
+          yargs2.option('csg-flatten', {
+
+            describe:
+              'Evaluate a chain of DIFFERENCE booleans as one subtraction (conway#800); ' +
+              '--no-csg-flatten evaluates it link by link under the CSG depth budget, ' +
+              'for A/B runs',
+            type: 'boolean',
+            default: true,
+          })
+
           yargs2.option('manifold-booleans', {
 
             describe:
@@ -526,6 +546,9 @@ function doWork() {
           conwayGeom.setBooleanDiagnostics( booleanDiagnostics )
           conwayGeom.setPrismOpeningFastPath(
               (argv['prism-openings'] as boolean | undefined) ?? true )
+          conwayGeom.setCutterBatching(
+              (argv['cutter-batching'] as boolean | undefined) ?? true )
+          flattenCsgChains = (argv['csg-flatten'] as boolean | undefined) ?? true
 
           const manifoldBooleans = (argv['manifold-booleans'] as boolean | undefined) ?? false
 
@@ -782,6 +805,23 @@ function doWork() {
                   `hosts=${prism.hosts} openings=${prism.openings}`)
             }
 
+            const batching = conwayGeom.takeCutterBatchingCounts()
+
+            if ( batching !== void 0 ) {
+              console.log(
+                  `[cutter-batching] ${path.basename(ifcFile)}: ` +
+                  `subtractions=${batching.subtractions} cutters=${batching.cutters} ` +
+                  `passes=${batching.passes}`)
+            }
+
+            if ( releaseGate !== void 0 ) {
+              console.log(
+                  `[csg-chains] ${path.basename(ifcFile)}: ` +
+                  `flattened=${releaseGate.flattenedCsgChainCount} ` +
+                  `cutters=${releaseGate.flattenedCsgCutterCount} ` +
+                  `depth-skipped=${releaseGate.csgDepthLimitSkipCount}`)
+            }
+
             const totals = conwayGeom.takeBooleanDiagnostics()
 
             // One greppable line per model. `kernel-open` is the count to
@@ -924,6 +964,9 @@ function doWork() {
 /** The extraction whose released-topology count the run gates on. */
 let releaseGate: IfcGeometryExtraction | undefined
 
+// --csg-flatten, read in doWork() and applied to each extraction.
+let flattenCsgChains = true
+
 /**
  * Fail the run if anything read a geometry's canonical topology after the
  * walk released it (conway#818). Such a read threw, and the item catches
@@ -979,6 +1022,7 @@ function geometryExtraction(model: IfcStepModel): IfcSceneBuilder | undefined {
   // the item's digest row goes missing or changes — a visible regression
   // diff, where an unguarded empty read would have been a quiet one.
   conwayModel.releaseCanonicalTopology = true
+  conwayModel.flattenCsgChains = flattenCsgChains
 
   // Set before the walk: the per-product temporary release (#871) and the
   // end-of-walk deleteTemporaries() read it as they go. At OPTIMAL, the
