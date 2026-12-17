@@ -457,6 +457,53 @@ export function isTransformFinite( transform: NativeTransform4x4 ): boolean {
 }
 
 /**
+ * Signed area a closed loop encloses, projected on the plane with the given
+ * normal (Newell's method). The sign follows the loop's direction around the
+ * normal; take the absolute value to compare sizes.
+ *
+ * Used to find a planar face's outer loop by geometry (conway#734), so it
+ * reads the loop exactly as it was handed to native: the curve's own points,
+ * in the face's representation frame, closing segment included.
+ *
+ * @param loop The loop's native curve.
+ * @param nx Plane normal, x.
+ * @param ny Plane normal, y.
+ * @param nz Plane normal, z.
+ * @return {number} Signed area, in file units squared.
+ */
+export function projectedLoopArea(
+    loop: Pick< CurveObject, 'getPointsSize' | 'get3d' >,
+    nx: number,
+    ny: number,
+    nz: number ): number {
+
+  const pointCount = loop.getPointsSize()
+
+  if ( pointCount < 3 ) {
+    return 0
+  }
+
+  let sx = 0
+  let sy = 0
+  let sz = 0
+
+  let previous = loop.get3d( pointCount - 1 )
+
+  for ( let where = 0; where < pointCount; ++where ) {
+
+    const current = loop.get3d( where )
+
+    sx += ( previous.y - current.y ) * ( previous.z + current.z )
+    sy += ( previous.z - current.z ) * ( previous.x + current.x )
+    sz += ( previous.x - current.x ) * ( previous.y + current.y )
+
+    previous = current
+  }
+
+  return ( ( sx * nx ) + ( sy * ny ) + ( sz * nz ) ) / 2
+}
+
+/**
  * Render something thrown that is not an Error, for a log message.
  *
  * Interpolating a thrown value straight into a template string is how the
@@ -5452,6 +5499,49 @@ export class AP214GeometryExtraction {
       nativeEdgeCurves.delete()
     }
 
+    const faceSurface = from.face_geometry
+
+    // A planar face's outer loop is found by geometry, never taken from the
+    // file's FACE_OUTER_BOUND. Some exporters put the tag on the wrong loop:
+    // nist_stc_06_asme1_ap242-e3 tags the smaller circle of 23 annular faces
+    // (face #2180, conway#734). Trusting the tag turns the true boundary into
+    // a "hole" outside the outer ring, earcut drops it, and the face becomes
+    // the small disc, 158 mm² against 174 for the annulus.
+    //
+    // On a plane, containment implies area. Every hole lies inside the outer
+    // loop, so the outer loop encloses the strictly largest area projected on
+    // the plane. This is a containment test the bounding-box diagonal is not.
+    // It is only sound on a plane: on a closed surface (cylinder, torus) two
+    // loops can bound a band with neither inside the other, and those keep
+    // the tag.
+    if ( loopCurves.length > 1 && faceSurface instanceof plane ) {
+
+      const ratios = faceSurface.position.axis?.direction_ratios
+      const nx = ratios?.[ 0 ] ?? 0
+      const ny = ratios?.[ 1 ] ?? 0
+      const nz = ratios?.[ 2 ] ?? 1
+
+      let largestIndex = -1
+      let largestArea = 0
+
+      for ( let loopIndex = 0; loopIndex < loopCurves.length; ++loopIndex ) {
+
+        const area = Math.abs( projectedLoopArea( loopCurves[ loopIndex ], nx, ny, nz ) )
+
+        if ( area > largestArea ) {
+          largestArea = area
+          largestIndex = loopIndex
+        }
+      }
+
+      // A loop with no enclosed area (all loops degenerate) gives no answer;
+      // the tag, or the extent fallback below, stands.
+      if ( largestIndex >= 0 ) {
+        loopIsOuter.fill( false )
+        loopIsOuter[ largestIndex ] = true
+      }
+    }
+
     // STEP allows a face's loops to all be plain FACE_BOUNDs; without a
     // FACE_OUTER_BOUND the native triangulators would warn ("Expected outer
     // bound, using fallback tesselation") and treat loops[0] as outer, which
@@ -5525,7 +5615,7 @@ export class AP214GeometryExtraction {
       loopCurves[ loopIndex ].delete()
     }
 
-    const surface = from.face_geometry
+    const surface = faceSurface
 
     // add face to geometry
     const nativeSurface = (new (this.wasmModule.IfcSurface)) as SurfaceObject
