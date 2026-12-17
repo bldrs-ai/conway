@@ -6,6 +6,7 @@
 import { describe, expect, test } from '@jest/globals'
 
 import {
+  CantedCurve,
   CircleCurve,
   CurveSegment2,
   GradientCurve,
@@ -15,6 +16,7 @@ import {
   PolynomialCurve,
   SpiralCurve,
   axis2PlacementLinearMatrix,
+  cantShape,
   cosineSpiralFunctions,
   pointByDistance,
   polynomialSpiralFunctions,
@@ -436,6 +438,74 @@ describe( 'Gradient curve', () => {
         .toEqual( frame.tangent.map( ( v ) => +v.toFixed( 12 ) ) )
     expect( matrix[ 9 ] ).toBeCloseTo( 0, 12 )
     expect( matrix[ 10 ] ).toBeCloseTo( frame.up[ 2 ], 12 )
+  } )
+} )
+
+
+describe( 'Cant (IfcSegmentedReferenceCurve)', () => {
+
+  const straight = new HorizontalCurve(
+      [ new CurveSegment2( ORIGIN, 0, 1000, new LineCurve( 0, 0, 1, 0 ) ) ] )
+  const flat = new GradientCurve( straight, [ new CurveSegment2(
+      { x: 0, y: 10, dx: 1, dy: 0 }, 0, 1000, new LineCurve( 0, 0, 1, 0 ) ) ] )
+
+  // Rail head distance b and cant D: the frame rolls by ψ = atan(D / b) (the
+  // placement Axis (0, sin ψ, cos ψ) ADD2 writes) and rises by the deviating
+  // elevation, here half the cant as bSI's sample has it.
+  const b = 1.5
+
+  test( 'a cosine transition rolls the frame by ½(1 − cos πξ) of the cant', () => {
+
+    const length = 100
+    const cant = 0.16
+    // An IfcCosineSpiral parent: κ = 1/A0 + cos(πs/L)/A1.
+    const shape = cantShape( ( s ) => ( 1 / 2500 ) + ( Math.cos( Math.PI * s / length ) / 2500 ), length )
+    expect( typeof shape ).toBe( 'function' )
+
+    const canted = new CantedCurve( flat, [ {
+      startDistance: 200,
+      endDistance: 200 + length,
+      startElevation: 0,
+      endElevation: cant / 2,
+      startRoll: 0,
+      endRoll: cant / b,
+      shape: shape as ( s: number ) => number,
+    } ] )
+
+    for ( const d of [ 0, 200, 225, 250, 290, 300, 600 ] ) {
+      const xi = Math.min( Math.max( ( d - 200 ) / length, 0 ), 1 )
+      const cantHere = cant * 0.5 * ( 1 - Math.cos( Math.PI * xi ) )
+      const psi = Math.atan( cantHere / b )
+      const frame = canted.frameAt( d )
+
+      expect( frame.point[ 0 ] ).toBeCloseTo( d, 12 )
+      expect( frame.point[ 1 ] ).toBeCloseTo( 0, 12 )
+      expect( frame.point[ 2 ] ).toBeCloseTo( 10 + ( cantHere / 2 ), 12 )
+      // Positive cant raises the right rail: up leans left (+Y here).
+      expect( frame.up[ 1 ] ).toBeCloseTo( Math.sin( psi ), 12 )
+      expect( frame.up[ 2 ] ).toBeCloseTo( Math.cos( psi ), 12 )
+      expect( frame.lateral[ 2 ] ).toBeCloseTo( -Math.sin( psi ), 12 )
+      expect( frame.tangent ).toEqual( flat.frameAt( d ).tangent )
+    }
+
+    expect( canted.breakpoints() ).toEqual( expect.arrayContaining( [ 200, 300 ] ) )
+  } )
+
+  test( 'a line or circle parent is a linear transition', () => {
+
+    const shape = cantShape( () => 1 / 300, 40 ) as ( s: number ) => number
+    expect( shape( 10 ) ).toBeCloseTo( 0.25, 15 )
+
+    const canted = new CantedCurve( flat, [ {
+      startDistance: 0, endDistance: 40, startElevation: 0.1, endElevation: 0.1,
+      startRoll: 0.1 / b, endRoll: 0.1 / b, shape,
+    } ] )
+    expect( canted.frameAt( 20 ).up[ 1 ] ).toBeCloseTo( Math.sin( Math.atan( 0.1 / b ) ), 12 )
+  } )
+
+  test( 'a parent whose curvature varies and returns is refused, not drawn', () => {
+
+    expect( typeof cantShape( ( s ) => Math.sin( Math.PI * s / 50 ), 100 ) ).toBe( 'string' )
   } )
 } )
 

@@ -253,10 +253,13 @@ export interface Ifc4x3SharedOverride {
    * written typed: `IFCPARAMETERVALUE(0.)` or `IFCLENGTHMEASURE(2.5)`.
    * The gate admits `$`, a bare REAL and `IFCPARAMETERVALUE(<real>)` here,
    * and the model strips the wrapper before IFC4's `extractNumber` reads it
-   * (StepModelBase.setTypedValueFields). `IFCLENGTHMEASURE` refuses the
-   * file: it is a distance along the directrix, not a curve parameter, and
-   * IFC4 has no way to say so. Converting it needs the directrix's arc
-   * length, which is §6 step 2's alignment evaluator, not this table.
+   * (StepModelBase.setTypedValueFields). `IFCLENGTHMEASURE` is a
+   * distance along the directrix, not a curve parameter, and IFC4 has no
+   * way to say so: under a header that admits foreign records (IFC4X3_ADD2)
+   * the field is masked for IFC4, which reads it as `$`, and the record is
+   * listed in `Ifc4x3CompatIndex.alongCurveRecords`, so the extractor
+   * sweeps it through the IFC4X3 overlay by distance along (ifc-111).
+   * Under any other header it refuses the file.
    */
   readonly parameterValueFields?: readonly number[]
 

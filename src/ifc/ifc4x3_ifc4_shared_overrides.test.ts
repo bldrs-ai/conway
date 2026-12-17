@@ -137,19 +137,31 @@ describe( 'IFC4X3 shared-keyword overrides: eligibility', () => {
     }
   } )
 
-  test( 'an IfcLengthMeasure in a sweep\'s StartParam refuses the file', () => {
+  test( 'an IfcLengthMeasure in a sweep\'s StartParam refuses a pre-ADD2 file', () => {
 
     // A distance along the directrix, which IFC4's curve parameter cannot
     // express (Ifc4x3SharedOverride.parameterValueFields).
     expect( refusal( stepFile( SWEEP(
-        'IFCFIXEDREFERENCESWEPTAREASOLID', 'IFCLENGTHMEASURE(2.5)', 'IFCPARAMETERVALUE(1.)' ) ) ) )
+        'IFCFIXEDREFERENCESWEPTAREASOLID', 'IFCLENGTHMEASURE(2.5)', 'IFCPARAMETERVALUE(1.)' ),
+    'IFC4X3_RC2' ) ) )
         .toEqual( [ expect.stringMatching(
             /^#3: IFCFIXEDREFERENCESWEPTAREASOLID attribute 3 is IFCLENGTHMEASURE/ ) ] )
 
     expect( refusal( stepFile( SWEEP(
-        'IFCSURFACECURVESWEPTAREASOLID', '0.', 'IFCLENGTHMEASURE(2.5)' ) ) ) )
+        'IFCSURFACECURVESWEPTAREASOLID', '0.', 'IFCLENGTHMEASURE(2.5)' ), 'IFC4X3_RC2' ) ) )
         .toEqual( [ expect.stringMatching(
             /^#3: IFCSURFACECURVESWEPTAREASOLID attribute 4 is IFCLENGTHMEASURE/ ) ] )
+  } )
+
+  test( 'under ADD2 it is masked and listed to sweep along the curve (#879)', () => {
+
+    const bytes = stepFile( SWEEP(
+        'IFCSURFACECURVESWEPTAREASOLID', '0.', 'IFCLENGTHMEASURE(2.5)' ) )
+    const index = buildIfc4x3CompatIndex( new BufferByteSource( bytes ), 1 << 20 )
+
+    expect( [ ...index.alongCurveRecords ] ).toEqual( [ 3 ] )
+    // Attribute 4 (EndParam) masked.
+    expect( index.maskedFields.get( 3 ) ).toEqual( [ 4 ] )
   } )
 
   test( 'an overridden keyword inside a complex instance refuses the file', () => {

@@ -16,6 +16,8 @@ export interface ProductBounds {
   vertexCount: number
   min: number[]
   max: number[]
+  /** Signed volume of the placed triangles (divergence theorem). */
+  volume: number
 }
 
 
@@ -82,11 +84,24 @@ export async function extractFixture(
       }
     }
 
+    const indices =
+      conwayGeometry.uint32HeapSlice(placed.GetIndexData(), placed.GetIndexDataSize())
+    let volume = 0
+
+    for (let offset = 0; offset < indices.length; offset += 3) {
+      const [a, b, c] = [0, 1, 2].map((corner) => indices[offset + corner] * 6)
+      volume += (
+        (vertices[a] * ((vertices[b + 1] * vertices[c + 2]) - (vertices[b + 2] * vertices[c + 1]))) -
+        (vertices[a + 1] * ((vertices[b] * vertices[c + 2]) - (vertices[b + 2] * vertices[c]))) +
+        (vertices[a + 2] * ((vertices[b] * vertices[c + 1]) - (vertices[b + 1] * vertices[c])))
+      ) / 6
+    }
+
     placed.delete()
 
     const name = (entity as unknown as { Name: string | null } | undefined)?.Name ?? ''
 
-    products.set(name, { vertexCount: vertices.length / 6, min, max })
+    products.set(name, { vertexCount: vertices.length / 6, min, max, volume })
   }
 
   return result

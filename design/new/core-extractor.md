@@ -140,7 +140,7 @@ extractor does name are:
 | `IfcGridPlacement` | inherits `PlacementRelTo` at 0, so its own two attributes shift right | **A positional override**, the only one in the set |
 | `IfcCartesianPointList2D/3D` | appends `TagList` | Drop the optional tail |
 | `IfcDerivedUnit` | appends `Name` | Drop the optional tail |
-| `IfcFixedReferenceSweptAreaSolid`, `IfcSurfaceCurveSweptAreaSolid` | `StartParam`/`EndParam` retyped `IfcParameterValue` → `IfcCurveMeasureSelect` | Unwrap a typed `IFCPARAMETERVALUE`. `IFCLENGTHMEASURE` needs the directrix's arc length (§6 step 2) |
+| `IfcFixedReferenceSweptAreaSolid`, `IfcSurfaceCurveSweptAreaSolid` | `StartParam`/`EndParam` retyped `IfcParameterValue` → `IfcCurveMeasureSelect` | Unwrap a typed `IFCPARAMETERVALUE`. `IFCLENGTHMEASURE` is a distance along: masked for IFC4 under ADD2 and swept through the overlay (§6, conway#879) |
 
 `IfcAnnotation` appends `PredefinedType`, an optional tail like `TagList`.
 
@@ -272,14 +272,14 @@ Order, with what each step proves:
   (Fresnel series for the clothoid and the R1000→R500 ovoid of web-ifc #2463, the parabolic
   vertical curve on a straight of #2464, circle chords, the spirals' θ against the ADD2
   formulas). It evaluates by arc length; the chord tolerance is the sampler's (1° of turn
-  between rings), not the context precision yet. Cant is not in it.
+  between rings), not the context precision yet. Cant came in the third slice (below).
 - **Step 3** reads the curves through an *IFC4X3 overlay* (`src/ifc/ifc4x3_overlay.ts`)
   rather than a native 4X3 adapter. The compat route admits the alignment family as
   FOREIGN records (`IFC4X3_FOREIGN_KEYWORDS`): indexed with no IFC4 type, their 4X3 type
   recorded by express ID. The overlay is a lazily built `Ifc4x3StepModel` over the same
   index rows with the types mapped, so a record has one local ID in both models and nothing
   is parsed twice. `src/ifc/ifc4x3_alignment.ts` reads 4X3 entities into the core curves.
-  `IfcSegmentedReferenceCurve` is read as its base curve, without cant, and says so.
+  `IfcSegmentedReferenceCurve` was read as its base curve until the third slice added cant.
 - **Step 4** is `IfcLinearPlacement` in `extractProductGeometry`, through the product's
   overlay twin; a curve that can't be read falls back to the record's `CartesianPosition`.
 - **Step 5** does not use conway-geom's `SweepWithReference`. A sectioned solid's profile
@@ -289,6 +289,19 @@ Order, with what each step proves:
   caps from `src/core/polygon_triangulation.ts`), handed to conway-geom as a triangulated
   face set. Profiles come from the IFC4 profile pipeline, so every profile kind it reads is
   available. Tag-matched profiles (`TagList`) and `IfcSectionedSurface` are not done.
+
+*Third slice (conway#879):* cant and reference sweeps by distance along.
+
+- **Cant** is `CantedCurve` in `alignment_curves.ts`: the base frame raised by the deviating
+  elevation along `up` and rolled by ψ about the tangent. `ifc4x3_alignment.ts` reads each
+  segment's (distance, elevation, Axis) from its placement, and the end values from the next
+  segment or `EndPoint`. The transition is the parent curve's curvature normalised to 0..1 over
+  the segment (`cantShape`), so the spiral table serves the cant layout too.
+- **Reference sweeps along an alignment.** `IfcFixedReferenceSweptAreaSolid` and
+  `IfcSurfaceCurveSweptAreaSolid` with an `IfcLengthMeasure` range, or a foreign directrix, are
+  swept with conway-geom's `SweepWithReference` as before. Their directrix is the alignment curve
+  sampled between the two distances (`sampleDistances`) instead of an IFC4 curve trimmed by
+  parameter. An `IfcParameterValue` range on such a directrix is refused rather than guessed.
 
 Steps 1, 5 and 6 use shared code from the start. Steps 2–4 are IFC-only by content but sit
 in core, so a later schema with linear referencing (a future AP or IFCX's alignment layer)

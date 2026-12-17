@@ -6,10 +6,12 @@ import { describe, expect, test } from '@jest/globals'
 
 import { triangulatePolygon } from '../polygon_triangulation'
 import {
+  CantedCurve,
   CircleCurve,
   CurveSegment2,
   HorizontalCurve,
   LevelCurve,
+  LineCurve,
   PolylineCurve,
 } from './alignment_curves'
 import { LoftMesh, loftSections, sampleDistances, sectionRotation } from './sectioned_solid'
@@ -264,6 +266,33 @@ describe( 'Loft', () => {
 
     for ( let i = 1; i < distances.length; ++i ) {
       expect( ( distances[ i ] - distances[ i - 1 ] ) / radius ).toBeLessThanOrEqual( Math.PI / 180 * 2 + 1e-9 )
+    }
+  } )
+
+  test( 'a canted curve\'s elevation is sampled to 1 mm of its ramp, though the frame barely turns', () => {
+
+    // A straight with a 100 m cosine transition from elevation 0 to 0.1 m
+    // and roll 0 to 0.01: the tangent never turns, `up` by 0.6°.
+    const straight = new LevelCurve( new HorizontalCurve( [ new CurveSegment2(
+        { x: 0, y: 0, dx: 1, dy: 0 }, 0, 100, new LineCurve( 0, 0, 1, 0 ) ) ] ) )
+    const cosine = ( s: number ) => 0.5 * ( 1 - Math.cos( Math.PI * s / 100 ) )
+    const canted = new CantedCurve( straight, [ {
+      startDistance: 0, endDistance: 100, startElevation: 0, endElevation: 0.1,
+      startRoll: 0, endRoll: 0.01, shape: cosine,
+    } ] )
+    const distances = sampleDistances( canted, 0, 100 )
+
+    // The straight alone needs no samples between its ends.
+    expect( sampleDistances( straight, 0, 100 ) ).toEqual( [ 0, 100 ] )
+    expect( distances.length ).toBeGreaterThan( 2 )
+
+    for ( let i = 1; i < distances.length; ++i ) {
+      const [ a, b ] = [ distances[ i - 1 ], distances[ i ] ]
+      for ( const t of [ 0.25, 0.5, 0.75 ] ) {
+        const d = a + ( ( b - a ) * t )
+        const ramp = ( 0.1 * cosine( a ) ) + ( ( 0.1 * ( cosine( b ) - cosine( a ) ) ) * t )
+        expect( Math.abs( ( 0.1 * cosine( d ) ) - ramp ) ).toBeLessThanOrEqual( 1e-3 )
+      }
     }
   } )
 } )
