@@ -60,11 +60,12 @@ interface BufferedOpen {
  * comes back besides the model is a WeakRef to the ArrayBuffer the MODEL
  * holds, read from the model rather than assumed to be the one passed in.
  *
- * One IfcAPI per open. Two deferred loads of index.ifc through ONE IfcAPI
- * do not place their geometry identically even with no spill anywhere —
- * the second load's placements come out at the origin — so comparing a
- * spilled load against a reference only means something when each has an
- * API of its own. That is a separate defect from the one tested here.
+ * One IfcAPI per open. Each open here is closed before the next, and a
+ * CloseModel used to free the geometry processor every later open on the
+ * same IfcAPI relies on, so the next load's placements came out at the
+ * origin (conway#782, the same cause as conway#768; fixed, and tested in
+ * close_model_reopen.test.ts). A separate API per open keeps each
+ * comparison here independent of that.
  *
  * @param path The fixture.
  * @return {Promise<BufferedOpen>} The open.
