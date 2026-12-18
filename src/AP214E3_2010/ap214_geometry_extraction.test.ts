@@ -152,7 +152,11 @@ describe('AP214 Geometry Extraction', () => {
     // Dropped from 9108 with conway-geom#153: cylindrical faces CDT their
     // trim loops in a (theta, z) unwrap instead of refining earcut chords
     // until the triangle budget ran out.
-    const testParameter:number = 828
+    //
+    // Raised from 828 with conway#736's chord-sag cap on edge circles: the
+    // tube's boundary circles are densified past the old 24-point ceiling,
+    // and its area ratio against OCCT goes from 0.99756 to 0.99955.
+    const testParameter:number = 1476
     expect(getTubeMeshSize()).toBe(testParameter)
 
   })
