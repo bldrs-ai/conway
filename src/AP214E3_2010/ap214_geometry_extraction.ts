@@ -781,6 +781,32 @@ export class AP214GeometryExtraction {
 
   private circleSegments: number = 12
 
+  /**
+   * The largest chord sag an edge circle may have, as a fraction of the
+   * extent of the representation its face belongs to (conway#736).
+   *
+   * Native samples a circle with at most 24 points whatever its size, which
+   * on a large circle is a large sag in absolute terms: nist_ftc_11's 28.5 mm
+   * circles sag about 0.25 mm, more than the width of the 0.124 mm fillet
+   * they bound, and that face came out at three times its area. With this
+   * cap native densifies such a circle (only ever adding samples; see
+   * conway-geom's operations/circle_sampling.h).
+   *
+   * 3e-4 was chosen by a sweep over the T0-T2 kernel-compare corpus: it
+   * fixes ftc_11 (area ratio 1.0104 -> 1.00001) for +1.2% triangles over the
+   * corpus, where raising the flat 24-point ceiling to 96 fixed it for +22%.
+   * 1e-4 cost +6% for a mean error of 0.00054 against 3e-4's 0.00060.
+   * Measurements are in the PR that added this.
+   */
+  private static readonly EDGE_CIRCLE_SAG_PER_EXTENT = 3e-4
+
+  /**
+   * The advanced face being extracted, for `edgeCircleMaxSag`: an edge
+   * curve is extracted from inside its face's bounds walk, and the cap is
+   * read from that face's representation.
+   */
+  private currentAdvancedFaceLocalID_: number | undefined
+
   private paramsGetBooleanResultPool: ObjectPool<ParamsGetBooleanResult> | undefined
   private paramsTransformProfilePool: ObjectPool<ParamsTransformProfile> | undefined
   private paramsGetTriangulatedFaceSetPool:
@@ -3710,6 +3736,33 @@ export class AP214GeometryExtraction {
 
 
   /**
+   * The chord-sag cap for an edge circle of the face being extracted, in
+   * file units (see EDGE_CIRCLE_SAG_PER_EXTENT).
+   *
+   * Both faces of an edge get the same polyline either way - the
+   * extraction is memoised (under the basis curve when untrimmed, the
+   * EDGE_CURVE when trimmed), so whichever face extracts it first fixes it
+   * - and the faces of one solid share one representation and so one cap
+   * in any case. The mesh stays closed.
+   *
+   * @return {number} The cap; 0 - legacy sampling - outside a face or when
+   * the face's representation has no extent.
+   */
+  private edgeCircleMaxSag(): number {
+
+    const faceLocalID = this.currentAdvancedFaceLocalID_
+
+    if ( faceLocalID === void 0 ) {
+      return 0
+    }
+
+    const extent = this.representationExtentForFace( faceLocalID )
+
+    return extent > 0 ?
+      extent * AP214GeometryExtraction.EDGE_CIRCLE_SAG_PER_EXTENT : 0
+  }
+
+  /**
    *
    * @param from
    * @param isEdge
@@ -3764,7 +3817,10 @@ export class AP214GeometryExtraction {
       radius: radius,
       radius2: radius,
       paramsGetIfcTrimmedCurve: parametersTrimmedCurve,
-      isEdge: isEdge
+      isEdge: isEdge,
+      // Only edge circles are capped: a circle in a profile or a swept
+      // directrix keeps the legacy sampling (conway#736).
+      maxSag: isEdge ? this.edgeCircleMaxSag() : 0,
     }   
     
     parametersTrimmedCurve.trim1Cartesian2D ??= { x: 0, y: 0 }
@@ -5030,6 +5086,11 @@ export class AP214GeometryExtraction {
    * @param parentLocalID
    */
   extractAdvancedFace(from: advanced_face, geometry: GeometryObject, parentLocalID?: number) {
+
+    // Read by edgeCircleMaxSag while this face's bounds are extracted.
+    // Synchronous, so the next face's call is the next writer; no reset on
+    // the many early returns below is needed.
+    this.currentAdvancedFaceLocalID_ = from.localID
 
     const bounds = from.bounds
     const previousFaceGeometry = this.model.geometry.getByLocalID(from.localID)
